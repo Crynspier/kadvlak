@@ -1,0 +1,295 @@
+import {
+  enrichAlertsWithCorridorsAndRoads,
+  type BusRouteCacheEntry,
+} from '../lib/alerts/enrichAlerts';
+import { parseHzppInfoHtml } from '../lib/alerts/hzppParser';
+import { createRealtimeProvider } from '../lib/realtime/provider';
+import { getZagrebNow } from '../lib/transit/calendar';
+import type { LiveTrainTelemetry, ScheduleBundle, ServiceAlert } from '../lib/transit/types';
+
+export interface WorkerEnv {
+  ASSETS: Fetcher;
+  DB: D1Database;
+  HZPP_ALERTS_URL?: string;
+  NPT_PROVIDER_ENABLED?: string;
+  NPT_FEED_URL?: string;
+  NPT_API_KEY?: string;
+}
+
+export interface SyncResult {
+  alertsCount: number;
+  liveCount: number;
+  updatedAt: string;
+}
+
+export async function runAlertsAndRealtimeSync(env: WorkerEnv): Promise<SyncResult> {
+  const alertsUrl = env.HZPP_ALERTS_URL || 'https://www.hzpp.hr/hr/informacije?type=info';
+  const nowIso = new Date().toISOString();
+  const serviceDate = getZagrebNow().dateStr;
+
+  let alerts: ServiceAlert[] = [];
+  try {
+    const res = await fetch(alertsUrl, {
+      headers: { 'User-Agent': 'Kadvlak-Worker/1.0 (+https://github.com/kadvlak)' },
+    });
+    if (res.ok) {
+      const html = await res.text();
+      alerts = parseHzppInfoHtml(html, alertsUrl, nowIso);
+    }
+  } catch {
+    // Keep previously stored alerts active if upstream fetch temporarily fails
+  }
+
+  if (alerts.length > 0 && env.DB) {
+    // Auto-enrich brand-new HŽPP notices with full corridor stops & paved OSRM bus routes on the fly!
+    let newBusCacheEntries = new Map<string, BusRouteCacheEntry>();
+    if (env.ASSETS) {
+      try {
+        const schedRes = await env.ASSETS.fetch(new Request('https://assets.local/data/schedule.json'));
+        if (schedRes.ok) {
+          const bundle = (await schedRes.json()) as ScheduleBundle;
+          const existingCache = new Map<string, BusRouteCacheEntry | null>();
+          try {
+            const cachedRows = await env.DB.prepare(
+              `SELECT corridor_key, bus_route_coords_json, bus_distance_km, bus_duration_min
+               FROM corridor_bus_cache`,
+            ).all();
+            for (const row of cachedRows.results ?? []) {
+              const r = row as Record<string, unknown>;
+              existingCache.set(String(r.corridor_key), {
+                coords: JSON.parse(String(r.bus_route_coords_json || '[]')) as [number, number][],
+                distanceKm: Number(r.bus_distance_km ?? 0),
+                durationMin: Number(r.bus_duration_min ?? 0),
+              });
+            }
+          } catch {
+            // corridor_bus_cache may not exist yet before migration 0002
+          }
+          // Cap fresh OSRM calls to 4 per 15-min Cron invocation to stay well inside Worker subrequest budget
+          const enriched = await enrichAlertsWithCorridorsAndRoads(alerts, bundle, existingCache, 4);
+          newBusCacheEntries = enriched.newCacheEntries;
+        }
+      } catch {
+        // Proceed even if static schedule asset is unavailable
+      }
+    }
+
+    const runBatch = async (useRichColumns: boolean) => {
+      const batch: D1PreparedStatement[] = [];
+      batch.push(env.DB.prepare('UPDATE service_alerts SET active = 0 WHERE active = 1'));
+
+      for (const a of alerts) {
+        if (useRichColumns) {
+          batch.push(
+            env.DB.prepare(
+              `INSERT INTO service_alerts (
+                id, category, title, summary, corridor, is_replacement_bus,
+                train_numbers_json, stop_names_json, delay_minutes, valid_from, valid_to,
+                source_url, first_seen_at, last_seen_at, active,
+                changes_json, time_window, impact_type,
+                corridor_stop_ids_json, corridor_stop_names_json, bus_stop_locations_json,
+                bus_route_coords_json, bus_distance_km, bus_duration_min
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              ON CONFLICT(id) DO UPDATE SET
+                category = excluded.category,
+                title = excluded.title,
+                summary = excluded.summary,
+                corridor = excluded.corridor,
+                is_replacement_bus = excluded.is_replacement_bus,
+                train_numbers_json = excluded.train_numbers_json,
+                stop_names_json = excluded.stop_names_json,
+                delay_minutes = excluded.delay_minutes,
+                valid_from = excluded.valid_from,
+                valid_to = excluded.valid_to,
+                last_seen_at = excluded.last_seen_at,
+                active = 1,
+                changes_json = excluded.changes_json,
+                time_window = excluded.time_window,
+                impact_type = excluded.impact_type,
+                corridor_stop_ids_json = excluded.corridor_stop_ids_json,
+                corridor_stop_names_json = excluded.corridor_stop_names_json,
+                bus_stop_locations_json = excluded.bus_stop_locations_json,
+                bus_route_coords_json = COALESCE(excluded.bus_route_coords_json, service_alerts.bus_route_coords_json),
+                bus_distance_km = COALESCE(excluded.bus_distance_km, service_alerts.bus_distance_km),
+                bus_duration_min = COALESCE(excluded.bus_duration_min, service_alerts.bus_duration_min)`,
+            ).bind(
+              a.id,
+              a.category,
+              a.title,
+              a.summary,
+              a.corridor,
+              a.isReplacementBus ? 1 : 0,
+              JSON.stringify(a.trainNumbers),
+              JSON.stringify(a.stopNames),
+              a.delayMinutes,
+              a.validFrom,
+              a.validTo,
+              a.sourceUrl,
+              nowIso,
+              nowIso,
+              JSON.stringify(a.changes ?? []),
+              a.timeWindow ?? null,
+              a.impactType ?? null,
+              JSON.stringify(a.corridorStopIds ?? []),
+              JSON.stringify(a.corridorStopNames ?? []),
+              JSON.stringify(a.busStopLocations ?? []),
+              a.busRouteCoords ? JSON.stringify(a.busRouteCoords) : null,
+              a.busDistanceKm ?? null,
+              a.busDurationMin ?? null,
+            ),
+          );
+        } else {
+          batch.push(
+            env.DB.prepare(
+              `INSERT INTO service_alerts (
+                id, category, title, summary, corridor, is_replacement_bus,
+                train_numbers_json, stop_names_json, delay_minutes, valid_from, valid_to,
+                source_url, first_seen_at, last_seen_at, active
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+              ON CONFLICT(id) DO UPDATE SET
+                category = excluded.category,
+                title = excluded.title,
+                summary = excluded.summary,
+                corridor = excluded.corridor,
+                is_replacement_bus = excluded.is_replacement_bus,
+                train_numbers_json = excluded.train_numbers_json,
+                stop_names_json = excluded.stop_names_json,
+                delay_minutes = excluded.delay_minutes,
+                valid_from = excluded.valid_from,
+                valid_to = excluded.valid_to,
+                last_seen_at = excluded.last_seen_at,
+                active = 1`,
+            ).bind(
+              a.id,
+              a.category,
+              a.title,
+              a.summary,
+              a.corridor,
+              a.isReplacementBus ? 1 : 0,
+              JSON.stringify(a.trainNumbers),
+              JSON.stringify(a.stopNames),
+              a.delayMinutes,
+              a.validFrom,
+              a.validTo,
+              a.sourceUrl,
+              nowIso,
+              nowIso,
+            ),
+          );
+        }
+
+        // Record one observation per day per affected corridor/train for 30-day statistics
+        if (a.corridor || a.trainNumbers.length > 0 || a.delayMinutes) {
+          const targets = a.trainNumbers.length > 0 ? a.trainNumbers.slice(0, 8) : [null];
+          for (const tn of targets) {
+            batch.push(
+              env.DB.prepare(
+                `INSERT INTO delay_observations (
+                  observed_at, service_date, train_number, corridor,
+                  delay_minutes, is_replacement_bus, source, note
+                )
+                SELECT ?, ?, ?, ?, ?, ?, 'hzpp_notice', ?
+                WHERE NOT EXISTS (
+                  SELECT 1 FROM delay_observations
+                  WHERE service_date = ?
+                    AND COALESCE(train_number, '') = COALESCE(?, '')
+                    AND COALESCE(corridor, '') = COALESCE(?, '')
+                    AND source = 'hzpp_notice'
+                )`,
+              ).bind(
+                nowIso,
+                serviceDate,
+                tn,
+                a.corridor,
+                a.delayMinutes ?? 0,
+                a.isReplacementBus ? 1 : 0,
+                a.title,
+                serviceDate,
+                tn,
+                a.corridor,
+              ),
+            );
+          }
+        }
+      }
+
+      if (useRichColumns) {
+        for (const [key, entry] of newBusCacheEntries) {
+          batch.push(
+            env.DB.prepare(
+              `INSERT INTO corridor_bus_cache (
+                corridor_key, bus_route_coords_json, bus_distance_km, bus_duration_min, updated_at
+              ) VALUES (?, ?, ?, ?, ?)
+              ON CONFLICT(corridor_key) DO UPDATE SET
+                bus_route_coords_json = excluded.bus_route_coords_json,
+                bus_distance_km = excluded.bus_distance_km,
+                bus_duration_min = excluded.bus_duration_min,
+                updated_at = excluded.updated_at`,
+            ).bind(
+              key,
+              JSON.stringify(entry.coords),
+              entry.distanceKm,
+              entry.durationMin,
+              nowIso,
+            ),
+          );
+        }
+      }
+
+      batch.push(
+        env.DB.prepare(
+          `INSERT INTO sync_meta (key, value, updated_at)
+           VALUES ('alerts_last_sync', ?, ?)
+           ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+        ).bind(String(alerts.length), nowIso),
+      );
+
+      // Prune observations older than 35 days to keep D1 lean
+      batch.push(
+        env.DB.prepare(
+          `DELETE FROM delay_observations WHERE service_date < date('now', '-35 days')`,
+        ),
+      );
+
+      await env.DB.batch(batch);
+    };
+
+    try {
+      await runBatch(true);
+    } catch {
+      // Backwards-compatible fallback if migration 0002 has not been applied yet
+      await runBatch(false);
+    }
+  }
+
+  // Optional NPT real-time provider (Opcija C)
+  const provider = createRealtimeProvider(env);
+  let liveMap: Record<string, LiveTrainTelemetry> = {};
+  if (provider.enabled) {
+    liveMap = await provider.fetchAll();
+    if (env.DB && Object.keys(liveMap).length > 0) {
+      const rtBatch: D1PreparedStatement[] = [];
+      for (const item of Object.values(liveMap)) {
+        if (item.delayMinutes !== null && item.delayMinutes > 0) {
+          rtBatch.push(
+            env.DB.prepare(
+              `INSERT INTO delay_observations (
+                observed_at, service_date, train_number, corridor,
+                delay_minutes, is_replacement_bus, source, note
+              ) VALUES (?, ?, ?, NULL, ?, 0, 'npt_rt', 'NPT live telemetry')`,
+            ).bind(nowIso, serviceDate, item.trainNumber, item.delayMinutes),
+          );
+        }
+      }
+      if (rtBatch.length > 0) {
+        await env.DB.batch(rtBatch.slice(0, 80));
+      }
+    }
+  }
+
+  return {
+    alertsCount: alerts.length,
+    liveCount: Object.keys(liveMap).length,
+    updatedAt: nowIso,
+  };
+}

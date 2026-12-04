@@ -1,0 +1,798 @@
+import { useEffect, useMemo, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
+import {
+  Accessibility,
+  AlertTriangle,
+  ArrowLeftRight,
+  Bike,
+  Bus,
+  ChevronDown,
+  ChevronUp,
+  Clock,
+  Gauge,
+  Map as MapIcon,
+  Search,
+  TrainFront,
+} from 'lucide-react';
+import { formatHumanDate, formatTransfersCount } from '../../lib/i18n';
+import {
+  addDaysToDateStr,
+  formatDuration,
+  formatMinutesHHMM,
+  getZagrebExactMinutes,
+} from '../../lib/transit/calendar';
+import { splitRailAndBusForSlice } from '../../lib/transit/geometry';
+import { computeTrainSnapshot, type ActiveMapTrain } from '../../lib/transit/position';
+import { findJourneys } from '../../lib/transit/raptor';
+import type { JourneyOption } from '../../lib/transit/types';
+import { RailMap, type MapRouteStop, type MapTransferStop } from '../components/RailMap';
+import { StationAutocomplete } from '../components/StationAutocomplete';
+import { TransferGauge } from '../components/TransferGauge';
+import { useApp } from '../context/AppContext';
+
+type JourneyTemporalState = 'past' | 'active' | 'upcoming';
+
+export function RoutePage() {
+  const {
+    lang,
+    t,
+    theme,
+    schedule,
+    railNetwork,
+    railSegments,
+    scheduleLoading,
+    alerts,
+    clock,
+    addRecentSearch,
+  } = useApp();
+  const [searchParams, setSearchParams] = useSearchParams();
+
+  const stops = schedule?.stops ?? [];
+  const fromParam = searchParams.get('from');
+  const toParam = searchParams.get('to');
+  const dateParam = searchParams.get('date') || clock.dateStr;
+
+  const initialFromIdx = useMemo(() => {
+    if (!fromParam) return null;
+    const idx = stops.findIndex((s) => s.id === fromParam || s.name === fromParam);
+    return idx >= 0 ? idx : null;
+  }, [stops, fromParam]);
+
+  const initialToIdx = useMemo(() => {
+    if (!toParam) return null;
+    const idx = stops.findIndex((s) => s.id === toParam || s.name === toParam);
+    return idx >= 0 ? idx : null;
+  }, [stops, toParam]);
+
+  const [draftFromIdx, setDraftFromIdx] = useState<number | null>(initialFromIdx);
+  const [draftToIdx, setDraftToIdx] = useState<number | null>(initialToIdx);
+  const [draftDate, setDraftDate] = useState(dateParam);
+  const [simDelayMin, setSimDelayMin] = useState(0);
+  const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [mapJourneyId, setMapJourneyId] = useState<string | null>(null);
+  const [showPast, setShowPast] = useState(false);
+  const [liveExactMin, setLiveExactMin] = useState<number>(() => getZagrebExactMinutes());
+
+  const activeFromIdx = initialFromIdx;
+  const activeToIdx = initialToIdx;
+  const isToday = dateParam === clock.dateStr;
+  const tomorrowStr = addDaysToDateStr(clock.dateStr, 1);
+
+  // Smooth 1s client-side motion ticker ONLY when an inline full-journey map is open on today's date
+  useEffect(() => {
+    if (!mapJourneyId || !isToday) return;
+    setLiveExactMin(getZagrebExactMinutes());
+    const id = window.setInterval(() => setLiveExactMin(getZagrebExactMinutes()), 1000);
+    return () => window.clearInterval(id);
+  }, [mapJourneyId, isToday]);
+
+  // Full-day RAPTOR search (00:00..23:59) with zero artificial min-transfer cutoff
+  const allJourneys = useMemo(() => {
+    if (!schedule || activeFromIdx === null || activeToIdx === null) return [];
+    return findJourneys(schedule, {
+      fromStopIdx: activeFromIdx,
+      toStopIdx: activeToIdx,
+      dateStr: dateParam,
+      departureMin: 0,
+      minTransferMin: 0,
+      maxTransfers: 3,
+      maxResults: 40,
+      alerts,
+      simulatedFirstLegDelayMin: simDelayMin,
+    });
+  }, [schedule, activeFromIdx, activeToIdx, dateParam, alerts, simDelayMin]);
+
+  const classified = useMemo(() => {
+    const past: JourneyOption[] = [];
+    const active: JourneyOption[] = [];
+    const upcoming: JourneyOption[] = [];
+
+    for (const j of allJourneys) {
+      if (!isToday) {
+        upcoming.push(j);
+      } else if (j.arrMin < clock.minutesOfDay) {
+        past.push(j);
+      } else if (j.depMin <= clock.minutesOfDay && j.arrMin >= clock.minutesOfDay) {
+        active.push(j);
+      } else {
+        upcoming.push(j);
+      }
+    }
+    return { past, active, upcoming };
+  }, [allJourneys, isToday, clock.minutesOfDay]);
+
+  const fromStop = activeFromIdx !== null ? stops[activeFromIdx] : null;
+  const toStop = activeToIdx !== null ? stops[activeToIdx] : null;
+
+  const submitSearch = (e: React.FormEvent) => {
+    e.preventDefault();
+    const f = draftFromIdx ?? activeFromIdx;
+    const to = draftToIdx ?? activeToIdx;
+    if (f === null || to === null || f === to) return;
+    const fStop = stops[f];
+    const tStop = stops[to];
+    if (!fStop || !tStop) return;
+    const next = new URLSearchParams({
+      from: fStop.id,
+      to: tStop.id,
+      date: draftDate,
+    });
+    setSearchParams(next);
+    setMapJourneyId(null);
+    addRecentSearch({
+      type: 'route',
+      label: `${fStop.name} → ${tStop.name}`,
+      url: `/relacija?${next.toString()}`,
+      dateStr: draftDate,
+    });
+  };
+
+  const buildJourneyMapData = (journey: JourneyOption) => {
+    if (!schedule) {
+      return {
+        highlightLines: [] as [number, number][][],
+        contextLines: [] as [number, number][][],
+        busLines: [] as [number, number][][],
+        routeStops: [] as MapRouteStop[],
+        transferStops: [] as MapTransferStop[],
+        liveTrains: [] as ActiveMapTrain[],
+      };
+    }
+
+    const highlightLines: [number, number][][] = [];
+    const contextLines: [number, number][][] = [];
+    const busLines: [number, number][][] = [];
+    const routeStops: MapRouteStop[] = [];
+    const seenStopIds = new Set<string>();
+    const liveTrains: ActiveMapTrain[] = [];
+
+    for (let legIdx = 0; legIdx < journey.legs.length; legIdx++) {
+      const leg = journey.legs[legIdx];
+      const trip = schedule.trips[leg.tripIndex];
+      if (!trip) continue;
+
+      const split = splitRailAndBusForSlice(
+        schedule,
+        railSegments,
+        leg.stopSliceIndices,
+        leg.matchedAlerts,
+        false,
+      );
+      highlightLines.push(...split.highlightLines);
+      busLines.push(...split.busLines);
+      contextLines.push(...split.contextLines);
+
+      const boardPos = trip.s.indexOf(leg.fromStopIdx);
+      for (let i = 0; i < leg.stopSliceIndices.length; i++) {
+        const sIdx = leg.stopSliceIndices[i];
+        const s = schedule.stops[sIdx];
+        if (!s || seenStopIds.has(s.id)) continue;
+        seenStopIds.add(s.id);
+        const timeAtStop = boardPos >= 0 ? trip.d[boardPos + i] : leg.depMin;
+        routeStops.push({
+          id: s.id,
+          name: s.name,
+          lat: s.lat,
+          lon: s.lon,
+          timeLabel: formatMinutesHHMM(timeAtStop),
+          status: isToday && liveExactMin >= timeAtStop ? 'passed' : 'upcoming',
+          isEndpoint:
+            (legIdx === 0 && i === 0) ||
+            (legIdx === journey.legs.length - 1 && i === leg.stopSliceIndices.length - 1),
+        });
+      }
+
+      if (isToday) {
+        const snap = computeTrainSnapshot(
+          schedule,
+          leg.tripIndex,
+          dateParam,
+          liveExactMin,
+          true,
+          alerts,
+          null,
+          railSegments,
+        );
+        if (snap.runState === 'running') {
+          liveTrains.push({
+            tripIndex: snap.tripIndex,
+            trainNumber: snap.trainNumber,
+            category: snap.category,
+            originName: snap.originName,
+            destinationName: snap.destinationName,
+            lat: snap.lat,
+            lon: snap.lon,
+            progressRatio: snap.progressRatio,
+            currentPositionLabel: snap.currentPositionLabel,
+            lastStopName: snap.lastStopName,
+            lastStopLat: snap.lastStopLat,
+            lastStopLon: snap.lastStopLon,
+            lastStopTimeMin: snap.lastStopTimeMin,
+            nextStopName: snap.nextStopName,
+            nextStopTimeMin: snap.nextStopTimeMin,
+            delayMinutes: snap.delayMinutes,
+            hasReplacementBus: snap.hasReplacementBus,
+            hasAlert: snap.alerts.length > 0,
+            avgSpeedKmh: snap.overallAvgSpeedKmh,
+            provenance: snap.provenance,
+            isLiveConfirmed: snap.isLiveConfirmed,
+          });
+        }
+      }
+    }
+
+    const transferStops: MapTransferStop[] = journey.transfers.map((tr) => {
+      const s = schedule.stops[tr.stationIdx];
+      return {
+        lat: s.lat,
+        lon: s.lon,
+        name: tr.stationName,
+        label: `${tr.stationName} · ${tr.effectiveWaitMin}m`,
+        risk: tr.risk,
+      };
+    });
+
+    return { highlightLines, contextLines, busLines, routeStops, transferStops, liveTrains };
+  };
+
+  const renderJourneyRow = (journey: JourneyOption, state: JourneyTemporalState) => {
+    const isOpen = expandedId === journey.id;
+    const isMapOpen = mapJourneyId === journey.id;
+    const tightestTransfer = journey.transfers.reduce<typeof journey.transfers[0] | null>(
+      (worst, tr) => (!worst || tr.effectiveWaitMin < worst.effectiveWaitMin ? tr : worst),
+      null,
+    );
+    const isPast = state === 'past';
+    const isActive = state === 'active';
+    const mapData = isOpen && isMapOpen ? buildJourneyMapData(journey) : null;
+
+    return (
+      <div key={journey.id} className={`hairline-row ${isPast ? 'opacity-65' : ''}`}>
+        <button
+          type="button"
+          onClick={() => setExpandedId(isOpen ? null : journey.id)}
+          aria-expanded={isOpen}
+          className="w-full text-left py-3.5 px-1.5 grid grid-cols-1 sm:grid-cols-[142px_1fr_115px_132px_28px] gap-2.5 sm:gap-4 items-center hover:bg-[var(--surface-subtle)] cursor-pointer transition-colors"
+        >
+          <div className="flex flex-col gap-0.5">
+            <div className="flex items-baseline gap-1.5 mono">
+              <span className="text-lg font-bold text-[var(--fg)]">
+                {formatMinutesHHMM(journey.depMin)}
+              </span>
+              <span className="text-[var(--fg-subtle)]">→</span>
+              <span className="text-lg font-bold text-[var(--fg)]">
+                {formatMinutesHHMM(journey.arrMin)}
+              </span>
+            </div>
+            {isActive && (
+              <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--accent-text)]">
+                <Clock size={11} strokeWidth={2} aria-hidden="true" />
+                {lang === 'hr' ? 'U vožnji sada' : 'In progress now'}
+              </span>
+            )}
+            {isPast && (
+              <span className="text-[11px] text-[var(--fg-subtle)]">
+                {lang === 'hr' ? 'Završeno' : 'Finished'}
+              </span>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+            {journey.legs.map((leg, i) => (
+              <span key={`${leg.trainNumber}-${i}`} className="inline-flex items-center gap-1 text-xs">
+                {i > 0 && <span className="text-[var(--fg-subtle)]">→</span>}
+                <span className="mono font-semibold px-1.5 py-0.5 rounded bg-[var(--surface)] border border-[var(--border)] text-[var(--fg)]">
+                  {leg.category} {leg.trainNumber}
+                </span>
+              </span>
+            ))}
+            <span className="text-xs text-[var(--fg-muted)] ml-1">
+              · {formatTransfersCount(journey.transfers.length, lang)}
+            </span>
+            {journey.hasReplacementBus && (
+              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-semibold bg-[var(--status-warn-soft)] text-[var(--status-warn)]">
+                <Bus size={12} strokeWidth={2} aria-hidden="true" />
+                BUS
+              </span>
+            )}
+          </div>
+
+          <div className="flex sm:flex-col items-baseline sm:items-start gap-2 sm:gap-0.5">
+            <span className="mono text-sm font-semibold text-[var(--fg)]">
+              {formatDuration(journey.totalDurationMin, lang)}
+            </span>
+            <span className="mono text-xs text-[var(--fg-subtle)]">
+              {journey.avgSpeedKmh} km/h · {journey.totalDistanceKm} km
+            </span>
+          </div>
+
+          <div className="sm:text-right">
+            {tightestTransfer ? (
+              <TransferGauge transfer={tightestTransfer} compact />
+            ) : journey.hasDisruption ? (
+              <span className="inline-flex items-center gap-1 text-xs font-medium text-[var(--status-warn)]">
+                <AlertTriangle size={13} strokeWidth={2} aria-hidden="true" />
+                {t.worksWarning}
+              </span>
+            ) : (
+              <span className="text-xs text-[var(--status-ok)] font-medium">
+                {lang === 'hr' ? 'Izravno' : 'Direct'}
+              </span>
+            )}
+          </div>
+
+          <div className="hidden sm:flex justify-end text-[var(--fg-subtle)]">
+            {isOpen ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+          </div>
+        </button>
+
+        {isOpen && (
+          <div className="pb-4 pt-2 px-2 sm:px-4 flex flex-col gap-3 bg-[var(--surface-subtle)]">
+            {/* Full-journey map toggle bar */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[var(--border)]">
+              <span className="text-xs text-[var(--fg-muted)]">
+                {lang === 'hr'
+                  ? 'Klikni dionicu za fokusirani prikaz tog vlaka ili otvori kartu cijelog putovanja.'
+                  : 'Open a specific train leg for its focused segment, or view the complete journey map.'}
+              </span>
+              <button
+                type="button"
+                onClick={() => setMapJourneyId(isMapOpen ? null : journey.id)}
+                className={`btn-ghost !min-h-[34px] !px-2.5 text-xs ${
+                  isMapOpen ? '!border-[var(--accent)] !text-[var(--accent-text)]' : ''
+                }`}
+              >
+                <MapIcon size={14} strokeWidth={1.75} aria-hidden="true" />
+                <span>
+                  {isMapOpen
+                    ? lang === 'hr'
+                      ? 'Sakrij kartu cijelog puta'
+                      : 'Hide full journey map'
+                    : lang === 'hr'
+                      ? 'Karta cijelog puta'
+                      : 'Full journey map'}
+                </span>
+              </button>
+            </div>
+
+            {mapData && (
+              <RailMap
+                theme={theme}
+                railNetwork={railNetwork}
+                trains={mapData.liveTrains}
+                stops={mapData.routeStops}
+                highlightLines={mapData.highlightLines}
+                contextLines={mapData.contextLines}
+                busLines={mapData.busLines}
+                hasContextLegend={mapData.contextLines.length > 0}
+                hasBusRouteLegend={mapData.busLines.length > 0}
+                transferStops={mapData.transferStops}
+                fitKey={`journey-${journey.id}`}
+                heightClass="h-[340px]"
+                lang={lang}
+              />
+            )}
+
+            {journey.legs.map((leg, legIdx) => {
+              const legFromId = stops[leg.fromStopIdx]?.id ?? '';
+              const legToId = stops[leg.toStopIdx]?.id ?? '';
+              const legTrip = schedule?.trips[leg.tripIndex];
+              const isSubSegment = Boolean(
+                legTrip &&
+                  (legTrip.s[0] !== leg.fromStopIdx ||
+                    legTrip.s[legTrip.s.length - 1] !== leg.toStopIdx),
+              );
+              const scopedTrainUrl = `/vlak/${encodeURIComponent(leg.trainNumber)}?date=${encodeURIComponent(dateParam)}&from=${encodeURIComponent(legFromId)}&to=${encodeURIComponent(legToId)}`;
+              const fullTrainUrl = `/vlak/${encodeURIComponent(leg.trainNumber)}?date=${encodeURIComponent(dateParam)}`;
+
+              return (
+                <div key={`${leg.trainNumber}-${legIdx}`} className="flex flex-col gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <TrainFront
+                        size={15}
+                        strokeWidth={1.75}
+                        className="text-[var(--accent-text)] shrink-0"
+                        aria-hidden="true"
+                      />
+                      <Link
+                        to={scopedTrainUrl}
+                        className="mono text-sm font-bold text-[var(--accent-text)] hover:underline"
+                      >
+                        {leg.category} {leg.trainNumber}
+                      </Link>
+                      <span className="text-sm font-medium text-[var(--fg)] truncate">
+                        {leg.fromStopName} → {leg.toStopName}
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-3 text-xs text-[var(--fg-muted)] mono">
+                      <span>
+                        {formatMinutesHHMM(leg.depMin)} → {formatMinutesHHMM(leg.arrMin)} (
+                        {formatDuration(leg.durationMin, lang)})
+                      </span>
+                      <span className="inline-flex items-center gap-1">
+                        <Gauge size={13} strokeWidth={1.75} aria-hidden="true" />
+                        {leg.avgSpeedKmh} km/h
+                      </span>
+                      <span>
+                        {leg.stopCount} {t.stopsCount}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-[var(--fg-muted)] pl-6">
+                    {leg.lowFloor && (
+                      <span className="inline-flex items-center gap-1 text-[var(--fg)]">
+                        <Accessibility size={13} strokeWidth={1.75} aria-hidden="true" />
+                        {t.lowFloorYes}
+                      </span>
+                    )}
+                    {leg.bikesAllowed && (
+                      <span className="inline-flex items-center gap-1 text-[var(--fg)]">
+                        <Bike size={13} strokeWidth={1.75} aria-hidden="true" />
+                        {t.bikesYes}
+                      </span>
+                    )}
+                    <Link
+                      to={isSubSegment ? scopedTrainUrl : fullTrainUrl}
+                      className="text-[var(--accent-text)] hover:underline font-medium"
+                    >
+                      {isSubSegment
+                        ? lang === 'hr'
+                          ? `Tvoja dionica (${leg.fromStopName} → ${leg.toStopName})`
+                          : `Your leg (${leg.fromStopName} → ${leg.toStopName})`
+                        : lang === 'hr'
+                          ? 'Stanice i karta vlaka'
+                          : 'Train stops & map'}{' '}
+                      →
+                    </Link>
+                    {isSubSegment && (
+                      <Link
+                        to={fullTrainUrl}
+                        className="text-[var(--fg-subtle)] hover:text-[var(--fg)] hover:underline"
+                      >
+                        {lang === 'hr' ? 'Cijela ruta vlaka' : 'Full train route'}
+                      </Link>
+                    )}
+                  </div>
+
+                  {leg.matchedAlerts.length > 0 && (() => {
+                    const primaryAlert =
+                      leg.matchedAlerts.find((a) => a.isReplacementBus) ?? leg.matchedAlerts[0];
+                    return (
+                      <div className="ml-6 px-3 py-2 rounded-[var(--radius-sm)] bg-[var(--status-warn-soft)] text-xs text-[var(--status-warn)] flex flex-col gap-1.5">
+                        <div className="flex items-start gap-2">
+                          {primaryAlert.isReplacementBus ? (
+                            <Bus size={14} strokeWidth={2} className="shrink-0 mt-0.5" aria-hidden="true" />
+                          ) : (
+                            <AlertTriangle size={14} strokeWidth={2} className="shrink-0 mt-0.5" aria-hidden="true" />
+                          )}
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-1.5 font-semibold">
+                              <span>{primaryAlert.title}</span>
+                              {primaryAlert.timeWindow && (
+                                <span className="mono font-normal opacity-90">
+                                  ({primaryAlert.timeWindow})
+                                </span>
+                              )}
+                              {primaryAlert.busDistanceKm ? (
+                                <span className="mono font-normal opacity-90">
+                                  · {primaryAlert.busDistanceKm} km cestom
+                                </span>
+                              ) : null}
+                            </div>
+                            <div className="text-[var(--fg-muted)] mt-0.5">
+                              {primaryAlert.summary}
+                            </div>
+                          </div>
+                        </div>
+
+                        {((primaryAlert.busStopLocations && primaryAlert.busStopLocations.length > 0) ||
+                          (primaryAlert.corridorStopNames && primaryAlert.corridorStopNames.length > 0)) && (
+                          <details className="pl-5 text-[var(--fg-muted)]">
+                            <summary className="cursor-pointer font-medium text-[var(--fg)] hover:underline">
+                              {lang === 'hr'
+                                ? `Stajališta zamjenskog autobusa (${
+                                    primaryAlert.busStopLocations?.length ??
+                                    primaryAlert.corridorStopNames?.length ??
+                                    0
+                                  })`
+                                : `Replacement bus stops (${
+                                    primaryAlert.busStopLocations?.length ??
+                                    primaryAlert.corridorStopNames?.length ??
+                                    0
+                                  })`}
+                            </summary>
+                            <ul className="mt-1.5 mb-0 pl-4 flex flex-col gap-0.5 text-[11px] leading-relaxed">
+                              {(primaryAlert.busStopLocations &&
+                              primaryAlert.busStopLocations.length > 0
+                                ? primaryAlert.busStopLocations
+                                : primaryAlert.corridorStopNames ?? []
+                              ).map((stopNote, idx) => (
+                                <li key={idx}>{stopNote}</li>
+                              ))}
+                            </ul>
+                          </details>
+                        )}
+                      </div>
+                    );
+                  })()}
+
+                  {legIdx < journey.transfers.length && (
+                    <div className="ml-6">
+                      <TransferGauge transfer={journey.transfers[legIdx]} />
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  return (
+    <main className="container-shell py-5 sm:py-6 flex flex-col gap-5">
+      {/* Compact Route Search Header — Date only, zero minTransfer clutter */}
+      <form
+        onSubmit={submitSearch}
+        className="rounded-[var(--radius-lg)] border border-[var(--border)] bg-[var(--surface)] p-4 flex flex-col gap-3"
+      >
+        <div className="grid grid-cols-1 md:grid-cols-[1fr_auto_1fr] gap-2.5 items-end">
+          <StationAutocomplete
+            id="route-from-input"
+            label={lang === 'hr' ? 'Polazak' : 'From'}
+            placeholder={t.fromPlaceholder}
+            stops={stops}
+            selectedIdx={draftFromIdx ?? activeFromIdx}
+            onSelect={(idx) => setDraftFromIdx(idx)}
+          />
+          <button
+            type="button"
+            onClick={() => {
+              const curFrom = draftFromIdx ?? activeFromIdx;
+              const curTo = draftToIdx ?? activeToIdx;
+              setDraftFromIdx(curTo);
+              setDraftToIdx(curFrom);
+            }}
+            aria-label={t.swapStations}
+            className="btn-ghost !min-h-[44px] !px-3"
+          >
+            <ArrowLeftRight size={16} strokeWidth={1.75} aria-hidden="true" />
+          </button>
+          <StationAutocomplete
+            id="route-to-input"
+            label={lang === 'hr' ? 'Odredište' : 'To'}
+            placeholder={t.toPlaceholder}
+            stops={stops}
+            selectedIdx={draftToIdx ?? activeToIdx}
+            onSelect={(idx) => setDraftToIdx(idx)}
+          />
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setDraftDate(clock.dateStr)}
+            className={`min-h-[36px] px-2.5 rounded-[var(--radius-sm)] text-xs font-medium border cursor-pointer ${
+              draftDate === clock.dateStr
+                ? 'border-[var(--border-strong)] bg-[var(--bg)] text-[var(--fg)]'
+                : 'border-transparent text-[var(--fg-muted)]'
+            }`}
+          >
+            {t.today}
+          </button>
+          <button
+            type="button"
+            onClick={() => setDraftDate(tomorrowStr)}
+            className={`min-h-[36px] px-2.5 rounded-[var(--radius-sm)] text-xs font-medium border cursor-pointer ${
+              draftDate === tomorrowStr
+                ? 'border-[var(--border-strong)] bg-[var(--bg)] text-[var(--fg)]'
+                : 'border-transparent text-[var(--fg-muted)]'
+            }`}
+          >
+            {t.tomorrow}
+          </button>
+
+          <input
+            id="route-travel-date"
+            name="date"
+            type="date"
+            value={draftDate}
+            onChange={(e) => setDraftDate(e.target.value)}
+            onClick={(e) => {
+              try {
+                e.currentTarget.showPicker?.();
+              } catch {
+                // Ignore browsers without showPicker
+              }
+            }}
+            aria-label={lang === 'hr' ? 'Datum putovanja' : 'Travel date'}
+            className="field-input !w-auto !min-h-[36px] mono text-xs cursor-pointer"
+          />
+
+          <button type="submit" className="btn-primary !min-h-[38px] ml-auto">
+            <Search size={15} strokeWidth={2} aria-hidden="true" />
+            <span>{t.searchAction}</span>
+          </button>
+        </div>
+      </form>
+
+      {/* Route Title & Delay Risk Simulator */}
+      {fromStop && toStop && (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h1 className="text-xl sm:text-2xl font-bold text-[var(--fg)]">
+              {fromStop.name} → {toStop.name}
+            </h1>
+            <p className="text-xs text-[var(--fg-muted)] mt-0.5">
+              {formatHumanDate(dateParam, lang)} ·{' '}
+              <span className="mono">{allJourneys.length}</span>{' '}
+              {lang === 'hr'
+                ? 'veza u cijelom danu (0–3 presjedanja)'
+                : 'connections across the full day (0–3 transfers)'}
+              {isToday && (
+                <>
+                  {' · '}
+                  <span className="mono text-[var(--accent-text)]">
+                    {classified.active.length} {lang === 'hr' ? 'u vožnji' : 'active'}
+                  </span>
+                  {', '}
+                  <span className="mono">
+                    {classified.upcoming.length} {lang === 'hr' ? 'sljedećih' : 'upcoming'}
+                  </span>
+                </>
+              )}
+            </p>
+          </div>
+
+          {allJourneys.some((j) => j.transfers.length > 0) && (
+            <div className="flex items-center gap-2 text-xs">
+              <span className="text-[var(--fg-muted)]">{t.simulateDelay}:</span>
+              <div className="inline-flex rounded-[var(--radius-sm)] border border-[var(--border)] overflow-hidden">
+                {[0, 5, 10, 15, 20].map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => setSimDelayMin(m)}
+                    className={`px-2 py-1 mono text-xs cursor-pointer transition-colors ${
+                      simDelayMin === m
+                        ? 'bg-[var(--accent)] text-[var(--accent-fg)] font-semibold'
+                        : 'bg-[var(--surface)] text-[var(--fg-muted)] hover:text-[var(--fg)]'
+                    }`}
+                  >
+                    {m === 0 ? '0' : `+${m}m`}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Full-Day Results Ledger */}
+      {scheduleLoading ? (
+        <div className="py-10 text-sm text-[var(--fg-muted)]">{t.loadingSchedule}</div>
+      ) : allJourneys.length === 0 ? (
+        <div className="py-10 border-t border-b border-[var(--border)] flex flex-col gap-3">
+          <p className="text-sm font-medium text-[var(--fg)]">{t.noResultsRoute}</p>
+          {fromStop && toStop && (
+            <button
+              type="button"
+              onClick={() => {
+                const nextDay = addDaysToDateStr(dateParam, 1);
+                setDraftDate(nextDay);
+                setSearchParams(
+                  new URLSearchParams({ from: fromStop.id, to: toStop.id, date: nextDay }),
+                );
+              }}
+              className="btn-ghost text-xs self-start"
+            >
+              {lang === 'hr' ? 'Provjeri sljedeći dan' : 'Check next day'}
+            </button>
+          )}
+        </div>
+      ) : (
+        <div className="flex flex-col gap-5">
+          {isToday && classified.past.length > 0 && (
+            <div className="flex flex-col">
+              <button
+                type="button"
+                onClick={() => setShowPast((p) => !p)}
+                className="flex items-center justify-between py-2 px-2.5 rounded-[var(--radius-sm)] bg-[var(--surface-subtle)] border border-[var(--border)] text-xs font-medium text-[var(--fg-muted)] hover:text-[var(--fg)] cursor-pointer"
+              >
+                <span>
+                  {showPast
+                    ? lang === 'hr'
+                      ? `Sakrij prošle polaske danas (${classified.past.length})`
+                      : `Hide finished departures today (${classified.past.length})`
+                    : lang === 'hr'
+                      ? `Prikaži prošle polaske danas (${classified.past.length})`
+                      : `Show finished departures today (${classified.past.length})`}
+                </span>
+                {showPast ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+              </button>
+              {showPast && (
+                <div className="mt-2 flex flex-col">
+                  {classified.past.map((j) => renderJourneyRow(j, 'past'))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {isToday && classified.active.length > 0 && (
+            <section className="flex flex-col">
+              <div className="flex items-baseline justify-between pb-2">
+                <h2 className="text-sm font-bold text-[var(--accent-text)]">
+                  {lang === 'hr' ? 'Trenutno u vožnji' : 'Currently running'} ({classified.active.length})
+                </h2>
+                <span className="mono text-xs text-[var(--fg-subtle)]">
+                  {lang === 'hr' ? 'Sada' : 'Now'} · {formatMinutesHHMM(clock.minutesOfDay)}
+                </span>
+              </div>
+              {classified.active.map((j) => renderJourneyRow(j, 'active'))}
+            </section>
+          )}
+
+          <section className="flex flex-col">
+            <div className="hidden sm:grid grid-cols-[142px_1fr_115px_132px_28px] gap-4 pb-2 text-xs font-medium text-[var(--fg-subtle)]">
+              <span>{lang === 'hr' ? 'Polazak → Dolazak' : 'Dep → Arr'}</span>
+              <span>{lang === 'hr' ? 'Vlakovi i presjedanja' : 'Trains & transfers'}</span>
+              <span>{lang === 'hr' ? 'Trajanje / Brzina' : 'Duration / Speed'}</span>
+              <span className="text-right">{lang === 'hr' ? 'Rizik / Status' : 'Risk / Status'}</span>
+              <span />
+            </div>
+
+            {classified.upcoming.length === 0 ? (
+              <div className="py-6 border-t border-b border-[var(--border)] text-sm text-[var(--fg-muted)] flex flex-wrap items-center justify-between gap-3">
+                <span>
+                  {lang === 'hr'
+                    ? 'Nema više budućih polazaka danas za ovu relaciju.'
+                    : 'No more upcoming departures today for this route.'}
+                </span>
+                {fromStop && toStop && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDraftDate(tomorrowStr);
+                      setSearchParams(
+                        new URLSearchParams({ from: fromStop.id, to: toStop.id, date: tomorrowStr }),
+                      );
+                    }}
+                    className="btn-ghost text-xs"
+                  >
+                    {lang === 'hr' ? 'Prikaži sutrašnje polaske' : 'Show tomorrow departures'}
+                  </button>
+                )}
+              </div>
+            ) : (
+              classified.upcoming.map((j) => renderJourneyRow(j, 'upcoming'))
+            )}
+          </section>
+        </div>
+      )}
+    </main>
+  );
+}

@@ -1,0 +1,315 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { describe, expect, it } from 'vitest';
+import {
+  classifyTrainCategory,
+  describeTrainAmenities,
+  formatMinutesHHMM,
+  getNextActiveDates,
+  isTripActiveOnDate,
+  parseDateStr,
+} from '../transit/calendar';
+import { splitRailAndBusForSlice } from '../transit/geometry';
+import { computeTrainSnapshot, findNearestStops, findTripForTrainOnDate } from '../transit/position';
+import { evaluateTransferRisk, findJourneys } from '../transit/raptor';
+import type { ScheduleBundle, ServiceAlert } from '../transit/types';
+
+function createSyntheticBundle(): ScheduleBundle {
+  return {
+    version: '2026-12-04',
+    generatedAt: '2026-12-04T02:00:00Z',
+    sourceLastModified: null,
+    stops: [
+      { id: 's-vz', name: 'Varaždin', lat: 46.3057, lon: 16.3455 },
+      { id: 's-kc', name: 'Koprivnica', lat: 46.1628, lon: 16.8275 },
+      { id: 's-kl', name: 'Kloštar', lat: 45.9819, lon: 17.1526 },
+      { id: 's-os', name: 'Osijek', lat: 45.555, lon: 18.685 },
+    ],
+    routes: [
+      { id: 'r1', name: 'Varaždin - Koprivnica' },
+      { id: 'r2', name: 'Koprivnica - Kloštar' },
+      { id: 'r3', name: 'Kloštar - Osijek' },
+      { id: 'r4', name: 'Varaždin - Osijek (spori)' },
+    ],
+    trips: [
+      // Leg 1: Varaždin 12:15 -> Koprivnica 13:05 (weekdays Mon-Fri = mask 31)
+      {
+        n: '3011',
+        r: 0,
+        b: 1,
+        w: 1,
+        s: [0, 1],
+        a: [735, 785],
+        d: [735, 785],
+        c: [[20261201, 20261231, 31]],
+        km: 48.5,
+      },
+      // Leg 2: Koprivnica 13:15 -> Kloštar 13:55 (10 min transfer -> tight)
+      {
+        n: '6105',
+        r: 1,
+        b: 0,
+        w: 1,
+        s: [1, 2],
+        a: [795, 835],
+        d: [795, 835],
+        c: [[20261201, 20261231, 127]],
+        km: 34.2,
+      },
+      // Leg 3: Kloštar 14:20 -> Osijek 16:40 (25 min transfer -> safe)
+      {
+        n: '783',
+        r: 2,
+        b: 1,
+        w: 0,
+        s: [2, 3],
+        a: [860, 1000],
+        d: [860, 1000],
+        c: [[20261201, 20261231, 127]],
+        km: 138.0,
+      },
+      // Slow direct option departing 12:10 -> arriving 21:30
+      {
+        n: '1781',
+        r: 3,
+        b: 0,
+        w: 0,
+        s: [0, 3],
+        a: [730, 1290],
+        d: [730, 1290],
+        c: [[20261201, 20261231, 127]],
+        km: 220.7,
+      },
+    ],
+  };
+}
+
+describe('RAPTOR multi-hop routing & transfer risk', () => {
+  it('finds faster 2-transfer chain (Varaždin -> Koprivnica -> Kloštar -> Osijek) ahead of slow direct option', () => {
+    const bundle = createSyntheticBundle();
+    const journeys = findJourneys(bundle, {
+      fromStopIdx: 0,
+      toStopIdx: 3,
+      dateStr: '2026-12-04', // Friday
+      departureMin: 720,
+      minTransferMin: 5,
+      maxTransfers: 3,
+    });
+
+    expect(journeys.length).toBeGreaterThanOrEqual(1);
+    const fastChain = journeys.find((j) => j.legs.length === 3);
+    expect(fastChain).toBeDefined();
+    expect(fastChain?.legs.map((l) => l.trainNumber)).toEqual(['3011', '6105', '783']);
+    expect(formatMinutesHHMM(fastChain!.depMin)).toBe('12:15');
+    expect(formatMinutesHHMM(fastChain!.arrMin)).toBe('16:40');
+    expect(fastChain?.transfers[0].scheduledWaitMin).toBe(10);
+    expect(fastChain?.transfers[0].risk).toBe('tight');
+    expect(fastChain?.transfers[1].risk).toBe('safe');
+  });
+
+  it('escalates transfer risk when leg 1 is delayed or affected by replacement bus', () => {
+    expect(evaluateTransferRisk(20, 0, false)).toBe('safe');
+    expect(evaluateTransferRisk(10, 0, false)).toBe('tight');
+    expect(evaluateTransferRisk(10, 6, false)).toBe('risky');
+    expect(evaluateTransferRisk(10, 9, false)).toBe('missed');
+    expect(evaluateTransferRisk(10, 0, true)).toBe('risky');
+
+    const bundle = createSyntheticBundle();
+    const busAlert: ServiceAlert = {
+      id: 'a1',
+      category: 'works',
+      title: 'Varaždin - Koprivnica (2. - 11.12.)',
+      summary: 'Zamjenski autobusi',
+      corridor: 'Varaždin - Koprivnica',
+      isReplacementBus: true,
+      trainNumbers: ['3011'],
+      stopNames: ['Varaždin', 'Koprivnica'],
+      delayMinutes: 10,
+      validFrom: '2.12.',
+      validTo: '11.12.',
+      sourceUrl: 'https://www.hzpp.hr/hr/informacije?type=info',
+      lastSeenAt: '2026-12-04T10:00:00Z',
+    };
+
+    const journeys = findJourneys(bundle, {
+      fromStopIdx: 0,
+      toStopIdx: 3,
+      dateStr: '2026-12-04',
+      departureMin: 720,
+      alerts: [busAlert],
+    });
+    const chain = journeys.find((j) => j.legs.length === 3)!;
+    expect(chain.hasReplacementBus).toBe(true);
+    expect(chain.transfers[0].risk).toBe('missed');
+  });
+
+  it('detects weekend non-running trains and computes next active date', () => {
+    const bundle = createSyntheticBundle();
+    const weekdayOnlyTrip = bundle.trips[0]; // Mon-Fri only
+    const sat = parseDateStr('2026-12-05'); // Saturday
+    expect(isTripActiveOnDate(weekdayOnlyTrip, sat.dateNum, sat.weekdayBit)).toBe(false);
+    expect(getNextActiveDates(weekdayOnlyTrip, '2026-12-05', 7, 2)).toEqual([
+      '2026-12-07',
+      '2026-12-08',
+    ]);
+
+    const snap = computeTrainSnapshot(bundle, 0, '2026-12-05', 750, false);
+    expect(snap.runState).toBe('not_running_today');
+    expect(snap.nextActiveDates[0]).toBe('2026-12-07');
+  });
+
+  it('classifies train categories, amenities, and nearest stops', () => {
+    const bundle = createSyntheticBundle();
+    expect(classifyTrainCategory('783')).toBe('B');
+    expect(classifyTrainCategory('3011')).toBe('P');
+
+    const lowFloorAmenities = describeTrainAmenities(bundle.trips[0], 'P');
+    expect(lowFloorAmenities.lowFloorConfirmed).toBe(true);
+    expect(lowFloorAmenities.wifiStatus).toBe('typical_low_floor');
+
+    const fastAmenities = describeTrainAmenities(bundle.trips[2], 'B');
+    expect(fastAmenities.lowFloorConfirmed).toBe(false);
+    expect(fastAmenities.outletsStatus).toBe('select_compartments');
+
+    const nearest = findNearestStops(bundle.stops, 46.306, 16.345, 2);
+    expect(nearest[0].stop.name).toBe('Varaždin');
+  });
+
+  it('routes real compiled HŽPP GTFS Varaždin -> Osijek including tight 3-min Kloštar connection (12:46 -> 19:20)', () => {
+    const schedulePath = path.resolve(process.cwd(), 'public/data/schedule.json');
+    if (!fs.existsSync(schedulePath)) return;
+    const bundle = JSON.parse(fs.readFileSync(schedulePath, 'utf8')) as ScheduleBundle;
+    const vzIdx = bundle.stops.findIndex((s) => s.name === 'Varaždin');
+    const osIdx = bundle.stops.findIndex((s) => s.name === 'Osijek');
+    expect(vzIdx).toBeGreaterThanOrEqual(0);
+    expect(osIdx).toBeGreaterThanOrEqual(0);
+
+    const journeys = findJourneys(bundle, {
+      fromStopIdx: vzIdx,
+      toStopIdx: osIdx,
+      dateStr: '2026-12-04',
+      departureMin: 0,
+      minTransferMin: 2,
+      maxTransfers: 3,
+      maxResults: 40,
+    });
+    expect(journeys.length).toBeGreaterThan(0);
+
+    // Must find the exact Varaždin 12:46 -> Koprivnica -> Kloštar (3-min transfer) -> Osijek 19:20 chain!
+    const middayFast = journeys.find(
+      (j) => formatMinutesHHMM(j.depMin) === '12:46' && formatMinutesHHMM(j.arrMin) === '19:20',
+    );
+    expect(middayFast).toBeDefined();
+    expect(middayFast?.legs.map((l) => l.trainNumber)).toEqual(['3609', '2350', '985']);
+    expect(middayFast?.transfers[1].stationName).toBe('Kloštar');
+    expect(middayFast?.transfers[1].scheduledWaitMin).toBe(3);
+    expect(middayFast?.transfers[1].risk).toBe('risky');
+  });
+
+  it('matches active replacement bus alerts by exact date & time window for Varaždin -> Osijek on 9.12.', () => {
+    const schedulePath = path.resolve(process.cwd(), 'public/data/schedule.json');
+    const alertsPath = path.resolve(process.cwd(), 'public/data/alerts-snapshot.json');
+    if (!fs.existsSync(schedulePath) || !fs.existsSync(alertsPath)) return;
+
+    const bundle = JSON.parse(fs.readFileSync(schedulePath, 'utf8')) as ScheduleBundle;
+    const alertsSnap = JSON.parse(fs.readFileSync(alertsPath, 'utf8')) as {
+      alerts: ServiceAlert[];
+    };
+    const vzIdx = bundle.stops.findIndex((s) => s.name === 'Varaždin');
+    const osIdx = bundle.stops.findIndex((s) => s.name === 'Osijek');
+
+    const journeys = findJourneys(bundle, {
+      fromStopIdx: vzIdx,
+      toStopIdx: osIdx,
+      dateStr: '2026-12-09',
+      departureMin: 0,
+      minTransferMin: 0,
+      maxTransfers: 3,
+      maxResults: 40,
+      alerts: alertsSnap.alerts,
+    });
+
+    const midday = journeys.find(
+      (j) => formatMinutesHHMM(j.depMin) === '12:46' && formatMinutesHHMM(j.arrMin) === '19:20',
+    );
+    expect(midday).toBeDefined();
+    expect(midday?.hasReplacementBus).toBe(true);
+
+    // Leg 1 (3609, 12:46 -> 13:37) falls inside Varaždin - Koprivnica (2. - 11.12.) 09:15 - 15:55
+    const leg1 = midday!.legs[0];
+    expect(leg1.hasReplacementBus).toBe(true);
+    expect(leg1.matchedAlerts.some((a) => a.title.includes('2. - 11.12.'))).toBe(true);
+    expect(leg1.matchedAlerts.some((a) => a.title.includes('14. - 18.12.'))).toBe(false);
+    expect(leg1.matchedAlerts[0].busRouteCoords?.length).toBeGreaterThan(5);
+    expect(leg1.matchedAlerts[0].corridorStopNames?.length).toBeGreaterThanOrEqual(8);
+
+    // Leg 2 (2350, 14:49 -> 15:33) falls inside Koprivnica - Kloštar (8. - 11.12.) 09:30 - 17:30
+    // Must pick tight Koprivnica - Kloštar (not wider Križevci - Kloštar!)
+    const leg2 = midday!.legs[1];
+    expect(leg2.hasReplacementBus).toBe(true);
+    expect(leg2.matchedAlerts.length).toBe(1);
+    expect(leg2.matchedAlerts[0].title).toContain('Koprivnica - Kloštar');
+    expect(leg2.matchedAlerts[0].title).toContain('8. - 11.12.');
+
+    // Leg 3 (U 985, Kloštar -> Osijek, 15:36 -> 19:20) must NOT match Banova Jaruga - Daruvar - Virovitica branch
+    // and must NOT match Čačinci (which applies only to trains 983, 781, 6012)!
+    const leg3 = midday!.legs[2];
+    expect(leg3.hasReplacementBus).toBe(false);
+    expect(leg3.matchedAlerts.length).toBe(0);
+
+    // Morning fast chain (06:38 -> 12:16, P 3603 -> B 781):
+    // B 781 must NEVER match Banova Jaruga - Daruvar - Virovitica branch!
+    // It legitimately matches Čačinci (explicitly listed train 781) and Koprivnica-Kloštar (08:15-16:15),
+    // and splitRailAndBusForSlice clips bus roads strictly to B 781's Koprivnica->Osijek stops (NO Križevci tail!)
+    const morning = journeys.find(
+      (j) => formatMinutesHHMM(j.depMin) === '06:38' && formatMinutesHHMM(j.arrMin) === '12:16',
+    );
+    expect(morning).toBeDefined();
+    const leg781 = morning!.legs[1];
+    expect(leg781.trainNumber).toBe('781');
+    expect(leg781.matchedAlerts.some((a) => a.corridor?.includes('Banova Jaruga'))).toBe(false);
+    expect(leg781.matchedAlerts.some((a) => a.corridor?.includes('Čačinci'))).toBe(true);
+    const split781 = splitRailAndBusForSlice(
+      bundle,
+      null,
+      leg781.stopSliceIndices,
+      leg781.matchedAlerts,
+      false,
+    );
+    expect(split781.highlightLines.length).toBeGreaterThanOrEqual(2);
+    expect(split781.busLines.length).toBeGreaterThanOrEqual(1);
+    expect(split781.busLines.every((line) => line.length > 20)).toBe(true);
+    // Clipped bus routes must never extend west of Koprivnica (lon 16.80) toward Križevci (lon 16.54)!
+    for (const line of split781.busLines) {
+      for (const [lon] of line) {
+        expect(lon).toBeGreaterThan(16.78);
+      }
+    }
+  });
+
+  it('filters alerts strictly by date/time on train 973 without future-week alert bombardment', () => {
+    const schedulePath = path.resolve(process.cwd(), 'public/data/schedule.json');
+    const alertsPath = path.resolve(process.cwd(), 'public/data/alerts-snapshot.json');
+    if (!fs.existsSync(schedulePath) || !fs.existsSync(alertsPath)) return;
+
+    const bundle = JSON.parse(fs.readFileSync(schedulePath, 'utf8')) as ScheduleBundle;
+    const alertsSnap = JSON.parse(fs.readFileSync(alertsPath, 'utf8')) as {
+      alerts: ServiceAlert[];
+    };
+    const match = findTripForTrainOnDate(bundle, '973', '2026-12-04');
+    expect(match).not.toBeNull();
+
+    const snap = computeTrainSnapshot(
+      bundle,
+      match!.tripIndex,
+      '2026-12-04',
+      17 * 60 + 30,
+      match!.activeToday,
+      alertsSnap.alerts,
+    );
+    // Must not match future 14. - 18.12. or 7. - 11.12. notices on Dec 4
+    expect(snap.alerts.every((a) => !a.title.includes('14. - 18.12.'))).toBe(true);
+    expect(snap.alerts.every((a) => !a.title.includes('7. - 11.12.'))).toBe(true);
+    expect(snap.alerts.length).toBeLessThanOrEqual(3);
+  });
+});

@@ -1,0 +1,225 @@
+import type { ScheduleBundle, ServiceAlert } from './types';
+
+export type RailSegmentsMap = Record<string, [number, number][]>;
+
+export function getSegmentCoords(
+  bundle: ScheduleBundle,
+  segments: RailSegmentsMap | null | undefined,
+  fromIdx: number,
+  toIdx: number,
+): [number, number][] {
+  const sA = bundle.stops[fromIdx];
+  const sB = bundle.stops[toIdx];
+  if (!sA || !sB) return [];
+
+  if (segments) {
+    const a = Math.min(fromIdx, toIdx);
+    const b = Math.max(fromIdx, toIdx);
+    const hit = segments[`${a}-${b}`];
+    if (hit && hit.length >= 2) {
+      return fromIdx < toIdx ? hit : [...hit].reverse();
+    }
+  }
+  return [
+    [sA.lon, sA.lat],
+    [sB.lon, sB.lat],
+  ];
+}
+
+export function buildTrainTrackCoords(
+  bundle: ScheduleBundle,
+  segments: RailSegmentsMap | null | undefined,
+  stopIndices: number[],
+): [number, number][] {
+  const out: [number, number][] = [];
+  for (let i = 1; i < stopIndices.length; i++) {
+    const seg = getSegmentCoords(bundle, segments, stopIndices[i - 1], stopIndices[i]);
+    for (let j = 0; j < seg.length; j++) {
+      if (out.length > 0 && j === 0) {
+        const prev = out[out.length - 1];
+        if (prev[0] === seg[0][0] && prev[1] === seg[0][1]) continue;
+      }
+      out.push(seg[j]);
+    }
+  }
+  return out;
+}
+
+/**
+ * Interpolates a [lon, lat] position at fraction `frac` (0..1) along a curved polyline.
+ */
+export function interpolateAlongPolyline(
+  coords: [number, number][],
+  frac: number,
+): { lon: number; lat: number } {
+  if (coords.length === 0) return { lon: 16.0, lat: 45.8 };
+  if (coords.length === 1 || frac <= 0) return { lon: coords[0][0], lat: coords[0][1] };
+  if (frac >= 1) {
+    const last = coords[coords.length - 1];
+    return { lon: last[0], lat: last[1] };
+  }
+
+  let total = 0;
+  const lengths: number[] = [];
+  for (let i = 1; i < coords.length; i++) {
+    const d = Math.hypot(coords[i][0] - coords[i - 1][0], coords[i][1] - coords[i - 1][1]);
+    lengths.push(d);
+    total += d;
+  }
+  if (total === 0) return { lon: coords[0][0], lat: coords[0][1] };
+
+  const target = total * frac;
+  let acc = 0;
+  for (let i = 0; i < lengths.length; i++) {
+    const segLen = lengths[i];
+    if (acc + segLen >= target) {
+      const localFrac = segLen > 0 ? (target - acc) / segLen : 0;
+      const p1 = coords[i];
+      const p2 = coords[i + 1];
+      return {
+        lon: p1[0] + (p2[0] - p1[0]) * localFrac,
+        lat: p1[1] + (p2[1] - p1[1]) * localFrac,
+      };
+    }
+    acc += segLen;
+  }
+  const last = coords[coords.length - 1];
+  return { lon: last[0], lat: last[1] };
+}
+
+/**
+ * Slices an OSRM main-road bus polyline strictly between the first and last overlapping stops
+ * of a specific train or journey leg, so wider corridor bus lines never dangle into unrelated towns.
+ */
+export function sliceBusRoadToStops(
+  bundle: ScheduleBundle,
+  busCoords: [number, number][],
+  overlapStopIndices: number[],
+): [number, number][] {
+  if (overlapStopIndices.length < 2 || busCoords.length < 2) return [];
+  const first = bundle.stops[overlapStopIndices[0]];
+  const last = bundle.stops[overlapStopIndices[overlapStopIndices.length - 1]];
+  if (!first || !last) return [];
+
+  let bestA = 0;
+  let minA = Infinity;
+  let bestB = busCoords.length - 1;
+  let minB = Infinity;
+  for (let k = 0; k < busCoords.length; k++) {
+    const [lon, lat] = busCoords[k];
+    const dA = (lat - first.lat) ** 2 + (lon - first.lon) ** 2;
+    if (dA < minA) {
+      minA = dA;
+      bestA = k;
+    }
+    const dB = (lat - last.lat) ** 2 + (lon - last.lon) ** 2;
+    if (dB < minB) {
+      minB = dB;
+      bestB = k;
+    }
+  }
+  if (bestA === bestB) return [];
+  return bestA < bestB
+    ? busCoords.slice(bestA, bestB + 1)
+    : busCoords.slice(bestB, bestA + 1).reverse();
+}
+
+/**
+ * Splits a stop slice into:
+ * - highlightLines: unaffected rail sections (Railway Blue), or muted when forceMuted=true
+ * - busLines: main-road OSRM bus routes clipped strictly to this slice's overlap (Amber), or muted when forceMuted=true
+ * - contextLines: closed railway sections under buses, or any out-of-scope approach/continuation
+ * - busStopIds: set of stop IDs inside this slice served by replacement bus
+ */
+export function splitRailAndBusForSlice(
+  bundle: ScheduleBundle,
+  railSegments: RailSegmentsMap | null | undefined,
+  stopSlice: number[],
+  matchedAlerts: ServiceAlert[],
+  forceMuted = false,
+): {
+  highlightLines: [number, number][][];
+  busLines: [number, number][][];
+  contextLines: [number, number][][];
+  busStopIds: Set<string>;
+} {
+  const highlightLines: [number, number][][] = [];
+  const busLines: [number, number][][] = [];
+  const contextLines: [number, number][][] = [];
+  const busStopIds = new Set<string>();
+
+  if (stopSlice.length < 2) {
+    return { highlightLines, busLines, contextLines, busStopIds };
+  }
+
+  const sliceStopIdList = stopSlice.map((idx) => bundle.stops[idx]?.id ?? '');
+  const coveredBusStopIds = new Set<string>();
+
+  for (const a of matchedAlerts) {
+    if (!a.isReplacementBus || !a.busRouteCoords || a.busRouteCoords.length < 2) continue;
+    const alertSet = new Set(a.corridorStopIds ?? []);
+    const overlapIndices: number[] = [];
+    for (let i = 0; i < stopSlice.length; i++) {
+      const sid = sliceStopIdList[i];
+      if (alertSet.has(sid)) {
+        overlapIndices.push(stopSlice[i]);
+      }
+    }
+    if (overlapIndices.length < 2) continue;
+
+    // Skip if all overlapping stops are already covered by a more specific bus alert
+    const newStopFound = overlapIndices.some(
+      (idx) => !coveredBusStopIds.has(bundle.stops[idx]?.id ?? ''),
+    );
+    if (!newStopFound) continue;
+
+    for (const idx of overlapIndices) {
+      const sid = bundle.stops[idx]?.id ?? '';
+      busStopIds.add(sid);
+      coveredBusStopIds.add(sid);
+    }
+
+    const clippedBus = sliceBusRoadToStops(bundle, a.busRouteCoords, overlapIndices);
+    if (clippedBus.length >= 2) {
+      if (forceMuted) contextLines.push(clippedBus);
+      else busLines.push(clippedBus);
+    }
+  }
+
+  // Split rail edges: bus-replaced edges go to muted contextLines, unaffected rail goes to highlightLines (unless forceMuted)
+  if (forceMuted || busStopIds.size === 0) {
+    const coords = buildTrainTrackCoords(bundle, railSegments, stopSlice);
+    if (coords.length >= 2) {
+      if (forceMuted) contextLines.push(coords);
+      else highlightLines.push(coords);
+    }
+    return { highlightLines, busLines, contextLines, busStopIds };
+  }
+
+  let curRun: number[] = [stopSlice[0]];
+  let curIsBus =
+    busStopIds.has(sliceStopIdList[0]) && busStopIds.has(sliceStopIdList[1]);
+
+  for (let i = 1; i < stopSlice.length; i++) {
+    const edgeIsBus =
+      busStopIds.has(sliceStopIdList[i - 1]) && busStopIds.has(sliceStopIdList[i]);
+    if (edgeIsBus === curIsBus) {
+      curRun.push(stopSlice[i]);
+    } else {
+      const coords = buildTrainTrackCoords(bundle, railSegments, curRun);
+      if (coords.length >= 2) {
+        if (curIsBus) contextLines.push(coords);
+        else highlightLines.push(coords);
+      }
+      curRun = [stopSlice[i - 1], stopSlice[i]];
+      curIsBus = edgeIsBus;
+    }
+  }
+  const tailCoords = buildTrainTrackCoords(bundle, railSegments, curRun);
+  if (tailCoords.length >= 2) {
+    if (curIsBus) contextLines.push(tailCoords);
+    else highlightLines.push(tailCoords);
+  }
+
+  return { highlightLines, busLines, contextLines, busStopIds };
+}

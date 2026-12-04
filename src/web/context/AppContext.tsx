@@ -1,0 +1,442 @@
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { COPY, type Lang } from '../../lib/i18n';
+import { getZagrebNow, type ZagrebClock } from '../../lib/transit/calendar';
+import { findNearestStops, type NearestStopResult } from '../../lib/transit/position';
+import type { RailSegmentsMap } from '../../lib/transit/geometry';
+import type {
+  RailNetworkGeoJSON,
+  ScheduleBundle,
+  ServiceAlert,
+} from '../../lib/transit/types';
+
+export type Theme = 'dark' | 'light';
+
+export interface RecentSearch {
+  type: 'train' | 'route';
+  label: string;
+  url: string;
+  dateStr?: string;
+  ts: number;
+}
+
+function normalizeRecentItem(item: RecentSearch): RecentSearch & { dedupeKey: string } {
+  let dateStr = item.dateStr;
+  let cleanUrl = item.url;
+  let dedupeKey = `${item.type}:${item.label.trim().toLowerCase()}`;
+  try {
+    const parsed = new URL(item.url, 'https://kadvlak.local');
+    const qDate = parsed.searchParams.get('date') || undefined;
+    dateStr = dateStr || qDate;
+    if (item.type === 'route') {
+      const from = parsed.searchParams.get('from') || '';
+      const to = parsed.searchParams.get('to') || '';
+      if (from && to) {
+        const cleanParams = new URLSearchParams({ from, to });
+        if (dateStr) cleanParams.set('date', dateStr);
+        cleanUrl = `/relacija?${cleanParams.toString()}`;
+        dedupeKey = `route:${from}->${to}|${dateStr ?? ''}`;
+      } else {
+        dedupeKey = `route:${item.label.trim().toLowerCase()}|${dateStr ?? ''}`;
+      }
+    } else {
+      const cleanPath = parsed.pathname;
+      cleanUrl = dateStr ? `${cleanPath}?date=${encodeURIComponent(dateStr)}` : cleanPath;
+      dedupeKey = `train:${cleanPath.toLowerCase()}|${dateStr ?? ''}`;
+    }
+  } catch {
+    dedupeKey = `${item.type}:${item.label.trim().toLowerCase()}|${dateStr ?? ''}`;
+  }
+  return {
+    type: item.type,
+    label: item.label,
+    url: cleanUrl,
+    ...(dateStr ? { dateStr } : {}),
+    ts: item.ts,
+    dedupeKey,
+  };
+}
+
+function dedupeRecentSearches(items: RecentSearch[]): RecentSearch[] {
+  const seen = new Set<string>();
+  const out: RecentSearch[] = [];
+  for (const raw of items) {
+    if (!raw || typeof raw.label !== 'string' || typeof raw.url !== 'string') continue;
+    const norm = normalizeRecentItem(raw);
+    if (seen.has(norm.dedupeKey)) continue;
+    seen.add(norm.dedupeKey);
+    const { dedupeKey: _ignored, ...clean } = norm;
+    out.push(clean);
+    if (out.length >= 6) break;
+  }
+  return out;
+}
+
+interface AppContextValue {
+  lang: Lang;
+  setLang: (lang: Lang) => void;
+  t: (typeof COPY)[Lang];
+  theme: Theme;
+  toggleTheme: () => void;
+  schedule: ScheduleBundle | null;
+  railNetwork: RailNetworkGeoJSON | null;
+  railSegments: RailSegmentsMap | null;
+  scheduleLoading: boolean;
+  scheduleError: string | null;
+  alerts: ServiceAlert[];
+  alertsUpdatedAt: string | null;
+  realtimeEnabled: boolean;
+  isOffline: boolean;
+  clock: ZagrebClock;
+  refreshing: boolean;
+  refreshCooldownSec: number;
+  refreshError: string | null;
+  manualRefresh: () => Promise<void>;
+  userLocation: { lat: number; lon: number } | null;
+  nearestStops: NearestStopResult[];
+  locating: boolean;
+  locationError: string | null;
+  requestLocation: () => void;
+  recentSearches: RecentSearch[];
+  addRecentSearch: (item: Omit<RecentSearch, 'ts'>) => void;
+}
+
+const AppContext = createContext<AppContextValue | null>(null);
+
+const RECENT_KEY = 'kadvlak-recent-v1';
+const THEME_KEY = 'kadvlak-theme';
+const LANG_KEY = 'kadvlak-lang';
+const REFRESH_COOLDOWN_SEC = 15;
+
+export function AppProvider({ children }: { children: React.ReactNode }) {
+  const [lang, setLangState] = useState<Lang>(() => {
+    try {
+      const saved = localStorage.getItem(LANG_KEY);
+      if (saved === 'hr' || saved === 'en') return saved;
+    } catch {
+      // ignore
+    }
+    return 'hr';
+  });
+
+  const [theme, setThemeState] = useState<Theme>(() => {
+    try {
+      const saved = localStorage.getItem(THEME_KEY);
+      if (saved === 'light' || saved === 'dark') return saved;
+    } catch {
+      // ignore
+    }
+    return 'dark';
+  });
+
+  const [schedule, setSchedule] = useState<ScheduleBundle | null>(null);
+  const [railNetwork, setRailNetwork] = useState<RailNetworkGeoJSON | null>(null);
+  const [railSegments, setRailSegments] = useState<RailSegmentsMap | null>(null);
+  const [scheduleLoading, setScheduleLoading] = useState(true);
+  const [scheduleError, setScheduleError] = useState<string | null>(null);
+
+  const [alerts, setAlerts] = useState<ServiceAlert[]>([]);
+  const [alertsUpdatedAt, setAlertsUpdatedAt] = useState<string | null>(null);
+  const [realtimeEnabled, setRealtimeEnabled] = useState(false);
+
+  const [isOffline, setIsOffline] = useState(() =>
+    typeof navigator !== 'undefined' ? !navigator.onLine : false,
+  );
+  const [clock, setClock] = useState<ZagrebClock>(() => getZagrebNow());
+
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshCooldownSec, setRefreshCooldownSec] = useState(0);
+  const [refreshError, setRefreshError] = useState<string | null>(null);
+
+  const [userLocation, setUserLocation] = useState<{ lat: number; lon: number } | null>(null);
+  const [locating, setLocating] = useState(false);
+  const [locationError, setLocationError] = useState<string | null>(null);
+
+  const [recentSearches, setRecentSearches] = useState<RecentSearch[]>(() => {
+    try {
+      const raw = localStorage.getItem(RECENT_KEY);
+      if (raw) {
+        const cleaned = dedupeRecentSearches(JSON.parse(raw) as RecentSearch[]);
+        localStorage.setItem(RECENT_KEY, JSON.stringify(cleaned));
+        return cleaned;
+      }
+    } catch {
+      // ignore
+    }
+    return [];
+  });
+
+  const setLang = useCallback((next: Lang) => {
+    setLangState(next);
+    document.documentElement.lang = next;
+    try {
+      localStorage.setItem(LANG_KEY, next);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const toggleTheme = useCallback(() => {
+    setThemeState((prev) => {
+      const next: Theme = prev === 'dark' ? 'light' : 'dark';
+      document.documentElement.setAttribute('data-theme', next);
+      const meta = document.querySelector('meta[name="theme-color"]');
+      if (meta) meta.setAttribute('content', next === 'light' ? '#F6F5F0' : '#111214');
+      try {
+        localStorage.setItem(THEME_KEY, next);
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', theme);
+    document.documentElement.lang = lang;
+  }, [theme, lang]);
+
+  // Online/offline listeners
+  useEffect(() => {
+    const onOnline = () => setIsOffline(false);
+    const onOffline = () => setIsOffline(true);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, []);
+
+  // Refresh cooldown ticker
+  useEffect(() => {
+    if (refreshCooldownSec <= 0) return;
+    const id = window.setInterval(() => {
+      setRefreshCooldownSec((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [refreshCooldownSec]);
+
+  // Initial load: schedule + rail network + alerts + status (no background polling!)
+  useEffect(() => {
+    let active = true;
+    async function boot() {
+      setScheduleLoading(true);
+      try {
+        const [schedRes, railRes, segRes] = await Promise.all([
+          fetch('/data/schedule.json'),
+          fetch('/data/rail-network.json').catch(() => null),
+          fetch('/data/rail-segments.json').catch(() => null),
+        ]);
+        if (!schedRes.ok) throw new Error(`HTTP ${schedRes.status}`);
+        const schedJson = (await schedRes.json()) as ScheduleBundle;
+        if (!active) return;
+        setSchedule(schedJson);
+        setScheduleError(null);
+
+        if (railRes && railRes.ok) {
+          const railJson = (await railRes.json()) as RailNetworkGeoJSON;
+          if (active) setRailNetwork(railJson);
+        }
+        if (segRes && segRes.ok) {
+          const segJson = (await segRes.json()) as RailSegmentsMap;
+          if (active) setRailSegments(segJson);
+        }
+      } catch (err) {
+        if (active) {
+          setScheduleError(err instanceof Error ? err.message : 'Failed to load timetable');
+        }
+      } finally {
+        if (active) setScheduleLoading(false);
+      }
+
+      // Fetch alerts from Cloudflare Worker API, with automatic static snapshot fallback (preview & offline)
+      try {
+        const [apiRes, snapRes, statusRes] = await Promise.all([
+          fetch('/api/alerts').catch(() => null),
+          fetch('/data/alerts-snapshot.json').catch(() => null),
+          fetch('/api/status').catch(() => null),
+        ]);
+
+        let snapAlerts: ServiceAlert[] = [];
+        let snapUpdatedAt: string | null = null;
+        if (snapRes && snapRes.ok) {
+          const ct = snapRes.headers.get('content-type') || '';
+          if (ct.includes('json')) {
+            const snapData = (await snapRes.json()) as {
+              alerts?: ServiceAlert[];
+              updatedAt?: string | null;
+            };
+            snapAlerts = snapData.alerts ?? [];
+            snapUpdatedAt = snapData.updatedAt ?? null;
+          }
+        }
+
+        let liveAlerts: ServiceAlert[] = [];
+        let liveUpdatedAt: string | null = null;
+        if (apiRes && apiRes.ok) {
+          const ct = apiRes.headers.get('content-type') || '';
+          if (ct.includes('json')) {
+            const apiData = (await apiRes.json()) as {
+              alerts?: ServiceAlert[];
+              updatedAt?: string | null;
+            };
+            liveAlerts = apiData.alerts ?? [];
+            liveUpdatedAt = apiData.updatedAt ?? null;
+          }
+        }
+
+        if (active) {
+          if (liveAlerts.length > 0) {
+            // Enrich live D1 alerts with precomputed corridor stops & OSRM bus road geometry
+            const snapByCorridor = new Map<string, ServiceAlert>();
+            for (const sa of snapAlerts) {
+              if (sa.corridor) snapByCorridor.set(sa.corridor, sa);
+            }
+            const merged = liveAlerts.map((a) => {
+              const match = a.corridor ? snapByCorridor.get(a.corridor) : undefined;
+              if (!match) return a;
+              return {
+                ...a,
+                corridorStopIds: a.corridorStopIds ?? match.corridorStopIds,
+                corridorStopNames: a.corridorStopNames ?? match.corridorStopNames,
+                busStopLocations:
+                  a.busStopLocations && a.busStopLocations.length > 0
+                    ? a.busStopLocations
+                    : match.busStopLocations,
+                busRouteCoords: a.busRouteCoords ?? match.busRouteCoords,
+                busDistanceKm: a.busDistanceKm ?? match.busDistanceKm,
+                busDurationMin: a.busDurationMin ?? match.busDurationMin,
+              };
+            });
+            setAlerts(merged);
+            setAlertsUpdatedAt(liveUpdatedAt ?? new Date().toISOString());
+          } else if (snapAlerts.length > 0) {
+            setAlerts(snapAlerts);
+            setAlertsUpdatedAt(snapUpdatedAt);
+          }
+        }
+
+        if (active && statusRes && statusRes.ok) {
+          const ct = statusRes.headers.get('content-type') || '';
+          if (ct.includes('json')) {
+            const st = (await statusRes.json()) as { realtimeEnabled?: boolean };
+            setRealtimeEnabled(Boolean(st.realtimeEnabled));
+          }
+        }
+      } catch {
+        // Offline or network error
+      }
+    }
+    boot();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const manualRefresh = useCallback(async () => {
+    if (refreshing || refreshCooldownSec > 0) return;
+    setRefreshing(true);
+    setRefreshError(null);
+    setClock(getZagrebNow());
+    try {
+      const res = await fetch('/api/refresh', { method: 'POST' });
+      if (res.status === 429) {
+        const body = (await res.json().catch(() => ({}))) as { retryAfterSec?: number };
+        setRefreshCooldownSec(body.retryAfterSec ?? REFRESH_COOLDOWN_SEC);
+        setRefreshError(COPY[lang].rateLimited);
+        return;
+      }
+      if (res.ok) {
+        const data = (await res.json()) as {
+          alerts?: ServiceAlert[];
+          updatedAt?: string;
+        };
+        if (data.alerts) setAlerts(data.alerts);
+        setAlertsUpdatedAt(data.updatedAt ?? new Date().toISOString());
+      }
+      setRefreshCooldownSec(REFRESH_COOLDOWN_SEC);
+    } catch {
+      // Offline or Vite-only dev: still updated local Zagreb clock
+      setRefreshCooldownSec(REFRESH_COOLDOWN_SEC);
+    } finally {
+      setRefreshing(false);
+    }
+  }, [lang, refreshCooldownSec, refreshing]);
+
+  const requestLocation = useCallback(() => {
+    if (!navigator.geolocation) {
+      setLocationError(COPY[lang].locationDenied);
+      return;
+    }
+    setLocating(true);
+    setLocationError(null);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setUserLocation({
+          lat: pos.coords.latitude,
+          lon: pos.coords.longitude,
+        });
+        setLocating(false);
+      },
+      () => {
+        setLocationError(COPY[lang].locationDenied);
+        setLocating(false);
+      },
+      { enableHighAccuracy: true, timeout: 8000, maximumAge: 60000 },
+    );
+  }, [lang]);
+
+  const nearestStops = useMemo(() => {
+    if (!schedule || !userLocation) return [];
+    return findNearestStops(schedule.stops, userLocation.lat, userLocation.lon, 5);
+  }, [schedule, userLocation]);
+
+  const addRecentSearch = useCallback((item: Omit<RecentSearch, 'ts'>) => {
+    setRecentSearches((prev) => {
+      const next = dedupeRecentSearches([{ ...item, ts: Date.now() }, ...prev]);
+      try {
+        localStorage.setItem(RECENT_KEY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
+
+  const value: AppContextValue = {
+    lang,
+    setLang,
+    t: COPY[lang],
+    theme,
+    toggleTheme,
+    schedule,
+    railNetwork,
+    railSegments,
+    scheduleLoading,
+    scheduleError,
+    alerts,
+    alertsUpdatedAt,
+    realtimeEnabled,
+    isOffline,
+    clock,
+    refreshing,
+    refreshCooldownSec,
+    refreshError,
+    manualRefresh,
+    userLocation,
+    nearestStops,
+    locating,
+    locationError,
+    requestLocation,
+    recentSearches,
+    addRecentSearch,
+  };
+
+  return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
+}
+
+export function useApp(): AppContextValue {
+  const ctx = useContext(AppContext);
+  if (!ctx) throw new Error('useApp must be used inside AppProvider');
+  return ctx;
+}

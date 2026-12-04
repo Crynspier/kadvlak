@@ -1,0 +1,27 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "kadvlak",
+  "main": "src/worker/index.ts",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "kadvlak-db",
+      "database_id": "74608ecd-421f-40f6-9432-4ad50ba3c7b8",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "triggers": {
+    "crons": ["*/15 * * * *"]
+  },
+  "vars": {
+    "HZPP_ALERTS_URL": "https://www.hzpp.hr/hr/informacije?type=info",
+    "NPT_PROVIDER_ENABLED": "false"
+  }
+}

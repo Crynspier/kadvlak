@@ -1,0 +1,556 @@
+import {
+  classifyTrainCategory,
+  describeTrainAmenities,
+  getNextActiveDates,
+  isTripActiveOnDate,
+  parseDateStr,
+  type TrainAmenitiesSummary,
+} from './calendar';
+import {
+  buildTrainTrackCoords,
+  getSegmentCoords,
+  interpolateAlongPolyline,
+  type RailSegmentsMap,
+} from './geometry';
+import { computeSliceDistanceKm, haversineKm, matchAlertsForTrip } from './raptor';
+import type {
+  CompactTrip,
+  DataProvenance,
+  LiveTrainTelemetry,
+  ScheduleBundle,
+  ServiceAlert,
+  StopRecord,
+  TrainCategory,
+  TrainRunState,
+} from './types';
+
+export interface StopTimelineEntry {
+  stopIdx: number;
+  stopId: string;
+  stopName: string;
+  lat: number;
+  lon: number;
+  scheduledArrMin: number;
+  scheduledDepMin: number;
+  estimatedArrMin: number;
+  estimatedDepMin: number;
+  status: 'passed' | 'current' | 'upcoming';
+  segmentSpeedKmh: number | null;
+}
+
+export interface TrainSnapshot {
+  tripIndex: number;
+  trainNumber: string;
+  category: TrainCategory;
+  routeName: string;
+  originName: string;
+  destinationName: string;
+  runState: TrainRunState;
+  provenance: DataProvenance;
+  isLiveConfirmed: boolean;
+  delayMinutes: number | null;
+  progressRatio: number;
+  lat: number;
+  lon: number;
+  currentPositionLabel: string;
+  lastStopName: string | null;
+  lastStopLat: number | null;
+  lastStopLon: number | null;
+  lastStopTimeMin: number | null;
+  nextStopName: string | null;
+  nextStopTimeMin: number | null;
+  segmentSpeedKmh: number | null;
+  overallAvgSpeedKmh: number;
+  totalDistanceKm: number;
+  depMin: number;
+  arrMin: number;
+  amenities: TrainAmenitiesSummary;
+  alerts: ServiceAlert[];
+  hasReplacementBus: boolean;
+  timeline: StopTimelineEntry[];
+  trackCoords: [number, number][];
+  nextActiveDates: string[];
+}
+
+export function findTripForTrainOnDate(
+  bundle: ScheduleBundle,
+  trainNumber: string,
+  dateStr: string,
+): { tripIndex: number; trip: CompactTrip; activeToday: boolean } | null {
+  const clean = trainNumber.trim();
+  const { dateNum, weekdayBit } = parseDateStr(dateStr);
+  let fallback: { tripIndex: number; trip: CompactTrip } | null = null;
+
+  for (let i = 0; i < bundle.trips.length; i++) {
+    const trip = bundle.trips[i];
+    if (trip.n !== clean) continue;
+    if (!fallback) fallback = { tripIndex: i, trip };
+    if (isTripActiveOnDate(trip, dateNum, weekdayBit)) {
+      return { tripIndex: i, trip, activeToday: true };
+    }
+  }
+  if (fallback) {
+    return { ...fallback, activeToday: false };
+  }
+  return null;
+}
+
+function sliceBusRoadBetweenStops(
+  busCoords: [number, number][],
+  latA: number,
+  lonA: number,
+  latB: number,
+  lonB: number,
+): [number, number][] | null {
+  if (busCoords.length < 2) return null;
+  let bestA = 0;
+  let minA = Infinity;
+  let bestB = 0;
+  let minB = Infinity;
+  for (let k = 0; k < busCoords.length; k++) {
+    const [lon, lat] = busCoords[k];
+    const dA = (lat - latA) * (lat - latA) + (lon - lonA) * (lon - lonA);
+    if (dA < minA) {
+      minA = dA;
+      bestA = k;
+    }
+    const dB = (lat - latB) * (lat - latB) + (lon - lonB) * (lon - lonB);
+    if (dB < minB) {
+      minB = dB;
+      bestB = k;
+    }
+  }
+  if (bestA === bestB) return null;
+  if (bestA < bestB) {
+    return busCoords.slice(bestA, bestB + 1);
+  }
+  return busCoords.slice(bestB, bestA + 1).reverse();
+}
+
+export function computeTrainSnapshot(
+  bundle: ScheduleBundle,
+  tripIndex: number,
+  dateStr: string,
+  nowMin: number,
+  activeToday: boolean,
+  alerts: ServiceAlert[] = [],
+  live?: LiveTrainTelemetry | null,
+  railSegments?: RailSegmentsMap | null,
+): TrainSnapshot {
+  const trip = bundle.trips[tripIndex];
+  const category = classifyTrainCategory(trip.n);
+  const routeName = bundle.routes[trip.r]?.name ?? '';
+  const originStop = bundle.stops[trip.s[0]];
+  const destStop = bundle.stops[trip.s[trip.s.length - 1]];
+  const matchedAlerts = matchAlertsForTrip(
+    bundle,
+    trip,
+    trip.s,
+    alerts,
+    dateStr,
+    trip.d[0],
+    trip.a[trip.a.length - 1],
+  );
+  const hasReplacementBus = matchedAlerts.some((a) => a.isReplacementBus);
+
+  const noticeDelay = matchedAlerts.reduce(
+    (max, a) => Math.max(max, a.delayMinutes ?? 0),
+    0,
+  );
+
+  let delayMinutes: number | null = null;
+  let provenance: DataProvenance = 'schedule_estimate';
+  let isLiveConfirmed = false;
+  if (live && live.provenance === 'live_npt' && live.delayMinutes !== null) {
+    delayMinutes = live.delayMinutes;
+    provenance = 'live_npt';
+    isLiveConfirmed = true;
+  } else if (noticeDelay > 0 || matchedAlerts.length > 0) {
+    delayMinutes = noticeDelay > 0 ? noticeDelay : null;
+    provenance = 'hzpp_notice';
+  }
+
+  const effectiveDelay = delayMinutes ?? 0;
+  const startMin = trip.d[0] + effectiveDelay;
+  const endMin = trip.a[trip.a.length - 1] + effectiveDelay;
+
+  let runState: TrainRunState;
+  if (!activeToday) {
+    runState = 'not_running_today';
+  } else if (nowMin < startMin) {
+    runState = 'upcoming';
+  } else if (nowMin > endMin) {
+    runState = 'finished';
+  } else {
+    runState = 'running';
+  }
+
+  const timeline: StopTimelineEntry[] = [];
+  for (let i = 0; i < trip.s.length; i++) {
+    const stop = bundle.stops[trip.s[i]];
+    const estArr = trip.a[i] + effectiveDelay;
+    const estDep = trip.d[i] + effectiveDelay;
+    let status: 'passed' | 'current' | 'upcoming' = 'upcoming';
+    if (runState === 'finished') {
+      status = 'passed';
+    } else if (runState === 'running') {
+      if (nowMin >= estDep) status = 'passed';
+      else if (nowMin >= estArr) status = 'current';
+      else status = 'upcoming';
+    }
+
+    let segmentSpeedKmh: number | null = null;
+    if (i > 0) {
+      const segKm = computeSliceDistanceKm(bundle, [trip.s[i - 1], trip.s[i]]);
+      const segMin = Math.max(1, trip.a[i] - trip.d[i - 1]);
+      segmentSpeedKmh = Math.round((segKm / (segMin / 60)) * 10) / 10;
+    }
+
+    timeline.push({
+      stopIdx: trip.s[i],
+      stopId: stop.id,
+      stopName: stop.name,
+      lat: stop.lat,
+      lon: stop.lon,
+      scheduledArrMin: trip.a[i],
+      scheduledDepMin: trip.d[i],
+      estimatedArrMin: estArr,
+      estimatedDepMin: estDep,
+      status,
+      segmentSpeedKmh,
+    });
+  }
+
+  let lat = originStop.lat;
+  let lon = originStop.lon;
+  let progressRatio = 0;
+  let lastStopName: string | null = null;
+  let lastStopLat: number | null = null;
+  let lastStopLon: number | null = null;
+  let lastStopTimeMin: number | null = null;
+  let nextStopName: string | null = originStop.name;
+  let nextStopTimeMin: number | null = startMin;
+  let currentPositionLabel = originStop.name;
+  let segmentSpeedKmh: number | null = null;
+
+  if (runState === 'finished') {
+    lat = destStop.lat;
+    lon = destStop.lon;
+    progressRatio = 1;
+    lastStopName = destStop.name;
+    lastStopLat = destStop.lat;
+    lastStopLon = destStop.lon;
+    lastStopTimeMin = endMin;
+    nextStopName = null;
+    nextStopTimeMin = null;
+    currentPositionLabel = destStop.name;
+  } else if (runState === 'running') {
+    progressRatio = Math.min(
+      1,
+      Math.max(0, (nowMin - startMin) / Math.max(1, endMin - startMin)),
+    );
+    for (let i = 0; i < timeline.length; i++) {
+      const cur = timeline[i];
+      if (nowMin >= cur.estimatedArrMin && nowMin <= cur.estimatedDepMin) {
+        lat = cur.lat;
+        lon = cur.lon;
+        lastStopName = cur.stopName;
+        lastStopLat = cur.lat;
+        lastStopLon = cur.lon;
+        lastStopTimeMin = cur.estimatedArrMin;
+        nextStopName = timeline[i + 1]?.stopName ?? null;
+        nextStopTimeMin = timeline[i + 1]?.estimatedArrMin ?? null;
+        currentPositionLabel = cur.stopName;
+        segmentSpeedKmh = timeline[i + 1]?.segmentSpeedKmh ?? cur.segmentSpeedKmh;
+        break;
+      }
+      if (i < timeline.length - 1) {
+        const next = timeline[i + 1];
+        if (nowMin > cur.estimatedDepMin && nowMin < next.estimatedArrMin) {
+          const frac =
+            (nowMin - cur.estimatedDepMin) /
+            Math.max(1, next.estimatedArrMin - cur.estimatedDepMin);
+          // If this segment is covered by an active replacement bus with an OSRM main-road route,
+          // glide the estimated marker along the main road instead of the closed rail track!
+          let segPolyline: [number, number][] | null = null;
+          for (const a of matchedAlerts) {
+            if (
+              a.isReplacementBus &&
+              a.busRouteCoords &&
+              a.busRouteCoords.length >= 2 &&
+              a.corridorStopIds &&
+              a.corridorStopIds.includes(cur.stopId) &&
+              a.corridorStopIds.includes(next.stopId)
+            ) {
+              segPolyline = sliceBusRoadBetweenStops(
+                a.busRouteCoords,
+                cur.lat,
+                cur.lon,
+                next.lat,
+                next.lon,
+              );
+              if (segPolyline) break;
+            }
+          }
+          if (!segPolyline) {
+            segPolyline = getSegmentCoords(bundle, railSegments, cur.stopIdx, next.stopIdx);
+          }
+          const pt = interpolateAlongPolyline(segPolyline, frac);
+          lat = pt.lat;
+          lon = pt.lon;
+          lastStopName = cur.stopName;
+          lastStopLat = cur.lat;
+          lastStopLon = cur.lon;
+          lastStopTimeMin = cur.estimatedDepMin;
+          nextStopName = next.stopName;
+          nextStopTimeMin = next.estimatedArrMin;
+          currentPositionLabel = `${cur.stopName} → ${next.stopName}`;
+          segmentSpeedKmh = next.segmentSpeedKmh;
+          break;
+        }
+      }
+    }
+  } else if (runState === 'not_running_today') {
+    nextStopName = originStop.name;
+    nextStopTimeMin = trip.d[0];
+    currentPositionLabel = originStop.name;
+  }
+
+  if (live && live.provenance === 'live_npt' && live.lat !== null && live.lon !== null) {
+    lat = live.lat;
+    lon = live.lon;
+  }
+
+  const totalDurationMin = Math.max(1, trip.a[trip.a.length - 1] - trip.d[0]);
+  const overallAvgSpeedKmh =
+    Math.round((trip.km / (totalDurationMin / 60)) * 10) / 10;
+
+  return {
+    tripIndex,
+    trainNumber: trip.n,
+    category,
+    routeName,
+    originName: originStop.name,
+    destinationName: destStop.name,
+    runState,
+    provenance,
+    isLiveConfirmed,
+    delayMinutes,
+    progressRatio,
+    lat: Math.round(lat * 1e5) / 1e5,
+    lon: Math.round(lon * 1e5) / 1e5,
+    currentPositionLabel,
+    lastStopName,
+    lastStopLat,
+    lastStopLon,
+    lastStopTimeMin,
+    nextStopName,
+    nextStopTimeMin,
+    segmentSpeedKmh,
+    overallAvgSpeedKmh,
+    totalDistanceKm: trip.km,
+    depMin: trip.d[0],
+    arrMin: trip.a[trip.a.length - 1],
+    amenities: describeTrainAmenities(trip, category),
+    alerts: matchedAlerts,
+    hasReplacementBus,
+    timeline,
+    trackCoords: buildTrainTrackCoords(bundle, railSegments, trip.s),
+    nextActiveDates: activeToday ? [] : getNextActiveDates(trip, dateStr, 14, 3),
+  };
+}
+
+export interface ActiveMapTrain {
+  tripIndex: number;
+  trainNumber: string;
+  category: TrainCategory;
+  originName: string;
+  destinationName: string;
+  lat: number;
+  lon: number;
+  progressRatio: number;
+  currentPositionLabel: string;
+  lastStopName: string | null;
+  lastStopLat: number | null;
+  lastStopLon: number | null;
+  lastStopTimeMin: number | null;
+  nextStopName: string | null;
+  nextStopTimeMin: number | null;
+  delayMinutes: number | null;
+  hasReplacementBus: boolean;
+  hasAlert: boolean;
+  avgSpeedKmh: number;
+  provenance: DataProvenance;
+  isLiveConfirmed: boolean;
+}
+
+export function getAllActiveTrains(
+  bundle: ScheduleBundle,
+  dateStr: string,
+  nowMin: number,
+  alerts: ServiceAlert[] = [],
+  liveByTrain?: Record<string, LiveTrainTelemetry>,
+  railSegments?: RailSegmentsMap | null,
+): ActiveMapTrain[] {
+  const { dateNum, weekdayBit } = parseDateStr(dateStr);
+  const out: ActiveMapTrain[] = [];
+
+  for (let i = 0; i < bundle.trips.length; i++) {
+    const trip = bundle.trips[i];
+    if (!isTripActiveOnDate(trip, dateNum, weekdayBit)) continue;
+    const live = liveByTrain?.[trip.n];
+    const start = trip.d[0];
+    const end = trip.a[trip.a.length - 1] + (live?.delayMinutes ?? 0);
+    if (nowMin < start || nowMin > end) continue;
+
+    const snap = computeTrainSnapshot(
+      bundle,
+      i,
+      dateStr,
+      nowMin,
+      true,
+      alerts,
+      live,
+      railSegments,
+    );
+    if (snap.runState !== 'running') continue;
+    out.push({
+      tripIndex: i,
+      trainNumber: snap.trainNumber,
+      category: snap.category,
+      originName: snap.originName,
+      destinationName: snap.destinationName,
+      lat: snap.lat,
+      lon: snap.lon,
+      progressRatio: snap.progressRatio,
+      currentPositionLabel: snap.currentPositionLabel,
+      lastStopName: snap.lastStopName,
+      lastStopLat: snap.lastStopLat,
+      lastStopLon: snap.lastStopLon,
+      lastStopTimeMin: snap.lastStopTimeMin,
+      nextStopName: snap.nextStopName,
+      nextStopTimeMin: snap.nextStopTimeMin,
+      delayMinutes: snap.delayMinutes,
+      hasReplacementBus: snap.hasReplacementBus,
+      hasAlert: snap.alerts.length > 0,
+      avgSpeedKmh: snap.overallAvgSpeedKmh,
+      provenance: snap.provenance,
+      isLiveConfirmed: snap.isLiveConfirmed,
+    });
+  }
+  return out;
+}
+
+export interface NearestStopResult {
+  stopIdx: number;
+  stop: StopRecord;
+  distanceKm: number;
+}
+
+export function findNearestStops(
+  stops: StopRecord[],
+  lat: number,
+  lon: number,
+  limit = 5,
+): NearestStopResult[] {
+  return stops
+    .map((stop, stopIdx) => ({
+      stopIdx,
+      stop,
+      distanceKm: Math.round(haversineKm(lat, lon, stop.lat, stop.lon) * 10) / 10,
+    }))
+    .sort((a, b) => a.distanceKm - b.distanceKm)
+    .slice(0, limit);
+}
+
+export interface StationBoardRow {
+  tripIndex: number;
+  trainNumber: string;
+  category: TrainCategory;
+  timeMin: number;
+  counterpartStopName: string;
+  routeName: string;
+  lowFloor: boolean;
+  bikesAllowed: boolean;
+  hasReplacementBus: boolean;
+  hasAlert: boolean;
+  delayMinutes: number | null;
+  runState: TrainRunState;
+}
+
+export function getStationBoard(
+  bundle: ScheduleBundle,
+  stopIdx: number,
+  dateStr: string,
+  nowMin: number,
+  alerts: ServiceAlert[] = [],
+): { departures: StationBoardRow[]; arrivals: StationBoardRow[] } {
+  const { dateNum, weekdayBit } = parseDateStr(dateStr);
+  const departures: StationBoardRow[] = [];
+  const arrivals: StationBoardRow[] = [];
+
+  for (let i = 0; i < bundle.trips.length; i++) {
+    const trip = bundle.trips[i];
+    if (!isTripActiveOnDate(trip, dateNum, weekdayBit)) continue;
+    const pos = trip.s.indexOf(stopIdx);
+    if (pos === -1) continue;
+
+    const category = classifyTrainCategory(trip.n);
+    const matchedAlerts = matchAlertsForTrip(
+    bundle,
+    trip,
+    trip.s,
+    alerts,
+    dateStr,
+    trip.d[0],
+    trip.a[trip.a.length - 1],
+  );
+    const hasReplacementBus = matchedAlerts.some((a) => a.isReplacementBus);
+    const noticeDelay = matchedAlerts.reduce(
+      (max, a) => Math.max(max, a.delayMinutes ?? 0),
+      0,
+    );
+    const delayMinutes = noticeDelay > 0 ? noticeDelay : null;
+    const startMin = trip.d[0];
+    const endMin = trip.a[trip.a.length - 1] + noticeDelay;
+    const runState: TrainRunState =
+      nowMin < startMin ? 'upcoming' : nowMin > endMin ? 'finished' : 'running';
+
+    if (pos < trip.s.length - 1) {
+      departures.push({
+        tripIndex: i,
+        trainNumber: trip.n,
+        category,
+        timeMin: trip.d[pos],
+        counterpartStopName: bundle.stops[trip.s[trip.s.length - 1]]?.name ?? '',
+        routeName: bundle.routes[trip.r]?.name ?? '',
+        lowFloor: trip.w === 1,
+        bikesAllowed: trip.b === 1,
+        hasReplacementBus,
+        hasAlert: matchedAlerts.length > 0,
+        delayMinutes,
+        runState,
+      });
+    }
+    if (pos > 0) {
+      arrivals.push({
+        tripIndex: i,
+        trainNumber: trip.n,
+        category,
+        timeMin: trip.a[pos],
+        counterpartStopName: bundle.stops[trip.s[0]]?.name ?? '',
+        routeName: bundle.routes[trip.r]?.name ?? '',
+        lowFloor: trip.w === 1,
+        bikesAllowed: trip.b === 1,
+        hasReplacementBus,
+        hasAlert: matchedAlerts.length > 0,
+        delayMinutes,
+        runState,
+      });
+    }
+  }
+
+  departures.sort((a, b) => a.timeMin - b.timeMin);
+  arrivals.sort((a, b) => a.timeMin - b.timeMin);
+  return { departures, arrivals };
+}

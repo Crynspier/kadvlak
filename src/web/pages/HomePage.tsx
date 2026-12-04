@@ -1,0 +1,740 @@
+import { useEffect, useMemo, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import {
+  AlertTriangle,
+  ArrowLeftRight,
+  ArrowRight,
+  Compass,
+  MapPin,
+  Search,
+  TrainFront,
+} from 'lucide-react';
+import { formatHumanDate } from '../../lib/i18n';
+import {
+  addDaysToDateStr,
+  formatMinutesHHMM,
+  getZagrebExactMinutes,
+} from '../../lib/transit/calendar';
+import { splitRailAndBusForSlice } from '../../lib/transit/geometry';
+import { getAllActiveTrains } from '../../lib/transit/position';
+import { haversineKm, matchAlertsForTrip } from '../../lib/transit/raptor';
+import { RailMap, type MapRouteStop } from '../components/RailMap';
+import { StationAutocomplete } from '../components/StationAutocomplete';
+import { useApp } from '../context/AppContext';
+
+export function HomePage() {
+  const {
+    lang,
+    t,
+    theme,
+    schedule,
+    railNetwork,
+    railSegments,
+    scheduleLoading,
+    scheduleError,
+    alerts,
+    clock,
+    userLocation,
+    nearestStops,
+    locating,
+    locationError,
+    requestLocation,
+    recentSearches,
+    addRecentSearch,
+  } = useApp();
+
+  const navigate = useNavigate();
+
+  const [mode, setMode] = useState<'route' | 'train'>('route');
+  const [fromIdx, setFromIdx] = useState<number | null>(null);
+  const [toIdx, setToIdx] = useState<number | null>(null);
+  const [trainQuery, setTrainQuery] = useState('');
+  const [dateStr, setDateStr] = useState(clock.dateStr);
+  const [selectedMapTrainNum, setSelectedMapTrainNum] = useState<string | null>(null);
+  const [validationMsg, setValidationMsg] = useState<string | null>(null);
+  const [liveExactMin, setLiveExactMin] = useState<number>(() => getZagrebExactMinutes());
+
+  useEffect(() => {
+    if (!selectedMapTrainNum) return;
+    setLiveExactMin(getZagrebExactMinutes());
+    const id = window.setInterval(() => setLiveExactMin(getZagrebExactMinutes()), 1000);
+    return () => window.clearInterval(id);
+  }, [selectedMapTrainNum, clock.minutesOfDay]);
+
+  const stops = schedule?.stops ?? [];
+  const effectiveNowMin = selectedMapTrainNum ? liveExactMin : clock.minutesOfDay;
+
+  const activeTrains = useMemo(() => {
+    if (!schedule) return [];
+    return getAllActiveTrains(
+      schedule,
+      clock.dateStr,
+      effectiveNowMin,
+      alerts,
+      undefined,
+      railSegments,
+    );
+  }, [schedule, clock.dateStr, effectiveNowMin, alerts, railSegments]);
+
+  const selectedMapTrain = useMemo(
+    () => activeTrains.find((x) => x.trainNumber === selectedMapTrainNum) ?? null,
+    [activeTrains, selectedMapTrainNum],
+  );
+
+  const nearbyTrains = useMemo(() => {
+    const refLat = userLocation?.lat ?? 45.815;
+    const refLon = userLocation?.lon ?? 15.982;
+    return [...activeTrains]
+      .map((tr) => ({
+        train: tr,
+        distKm: Math.round(haversineKm(refLat, refLon, tr.lat, tr.lon)),
+      }))
+      .sort((a, b) => a.distKm - b.distKm)
+      .slice(0, 6);
+  }, [activeTrains, userLocation]);
+
+  const selectedRouteOverlay = useMemo(() => {
+    if (!schedule || !selectedMapTrain) {
+      return {
+        highlightLines: [] as [number, number][][],
+        busLines: [] as [number, number][][],
+        contextLines: [] as [number, number][][],
+        stops: [] as MapRouteStop[],
+      };
+    }
+    const trip = schedule.trips[selectedMapTrain.tripIndex];
+    if (!trip) {
+      return {
+        highlightLines: [] as [number, number][][],
+        busLines: [] as [number, number][][],
+        contextLines: [] as [number, number][][],
+        stops: [] as MapRouteStop[],
+      };
+    }
+    const matchedAlerts = matchAlertsForTrip(
+      schedule,
+      trip,
+      trip.s,
+      alerts,
+      clock.dateStr,
+      trip.d[0],
+      trip.a[trip.a.length - 1],
+    );
+    const split = splitRailAndBusForSlice(schedule, railSegments, trip.s, matchedAlerts, false);
+    const routeStops: MapRouteStop[] = trip.s.map((sIdx, i) => {
+      const s = schedule.stops[sIdx];
+      return {
+        id: s.id,
+        name: s.name,
+        lat: s.lat,
+        lon: s.lon,
+        timeLabel: formatMinutesHHMM(trip.d[i]),
+        status: clock.minutesOfDay >= trip.d[i] ? 'passed' : 'upcoming',
+        isEndpoint: i === 0 || i === trip.s.length - 1,
+      };
+    });
+    return {
+      highlightLines: split.highlightLines,
+      busLines: split.busLines,
+      contextLines: split.contextLines,
+      stops: routeStops,
+    };
+  }, [schedule, railSegments, selectedMapTrain, alerts, clock.dateStr, clock.minutesOfDay]);
+
+  const trainSuggestions = useMemo(() => {
+    if (!schedule || mode !== 'train') return [];
+    const q = trainQuery.trim();
+    if (!q) return [];
+    const seen = new Set<string>();
+    const out: Array<{ n: string; origin: string; dest: string }> = [];
+    for (const tr of schedule.trips) {
+      if (seen.has(tr.n)) continue;
+      if (tr.n.startsWith(q)) {
+        seen.add(tr.n);
+        out.push({
+          n: tr.n,
+          origin: schedule.stops[tr.s[0]]?.name ?? '',
+          dest: schedule.stops[tr.s[tr.s.length - 1]]?.name ?? '',
+        });
+        if (out.length >= 6) break;
+      }
+    }
+    return out;
+  }, [schedule, mode, trainQuery]);
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    setValidationMsg(null);
+    if (mode === 'train') {
+      const clean = trainQuery.trim();
+      if (!clean) {
+        setValidationMsg(
+          lang === 'hr'
+            ? 'Unesi broj vlaka (npr. 4061) za pretragu.'
+            : 'Enter a train number (e.g. 4061) to search.',
+        );
+        document.getElementById('train-number-input')?.focus();
+        return;
+      }
+      const url = `/vlak/${encodeURIComponent(clean)}?date=${encodeURIComponent(dateStr)}`;
+      addRecentSearch({
+        type: 'train',
+        label: `${lang === 'hr' ? 'Vlak' : 'Train'} ${clean}`,
+        url,
+        dateStr,
+      });
+      navigate(url);
+      return;
+    }
+
+    if (fromIdx === null || toIdx === null) {
+      setValidationMsg(
+        lang === 'hr'
+          ? 'Odaberi polazni i odredišni kolodvor s popisa.'
+          : 'Select both departure and arrival stations from the list.',
+      );
+      document.getElementById(fromIdx === null ? 'home-from-input' : 'home-to-input')?.focus();
+      return;
+    }
+    if (fromIdx === toIdx) {
+      setValidationMsg(
+        lang === 'hr'
+          ? 'Polazni i odredišni kolodvor moraju biti različiti.'
+          : 'Departure and arrival stations must be different.',
+      );
+      return;
+    }
+    const fromStop = stops[fromIdx];
+    const toStop = stops[toIdx];
+    if (!fromStop || !toStop) return;
+    const params = new URLSearchParams({
+      from: fromStop.id,
+      to: toStop.id,
+      date: dateStr,
+    });
+    const url = `/relacija?${params.toString()}`;
+    addRecentSearch({
+      type: 'route',
+      label: `${fromStop.name} → ${toStop.name}`,
+      url,
+      dateStr,
+    });
+    navigate(url);
+  };
+
+  const handleSwap = () => {
+    const prevFrom = fromIdx;
+    setFromIdx(toIdx);
+    setToIdx(prevFrom);
+  };
+
+  const tomorrowStr = addDaysToDateStr(clock.dateStr, 1);
+
+  return (
+    <main className="container-shell py-5 sm:py-6 flex flex-col gap-6">
+      {/* Primary Search Ledger — Date only (shows full day's departures) */}
+      <section
+        aria-label={t.navSearch}
+        className="rounded-[var(--radius-lg)] border border-[var(--border)] bg-[var(--surface)] p-4 sm:p-5"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[var(--border)]">
+          <div role="tablist" aria-label="Način pretrage" className="inline-flex items-center gap-1">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === 'route'}
+              onClick={() => setMode('route')}
+              className={`min-h-[36px] px-3 rounded-[var(--radius-sm)] text-sm font-semibold cursor-pointer transition-colors ${
+                mode === 'route'
+                  ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                  : 'text-[var(--fg-muted)] hover:text-[var(--fg)] hover:bg-[var(--surface-hover)]'
+              }`}
+            >
+              {t.searchModeRoute}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === 'train'}
+              onClick={() => setMode('train')}
+              className={`min-h-[36px] px-3 rounded-[var(--radius-sm)] text-sm font-semibold cursor-pointer transition-colors ${
+                mode === 'train'
+                  ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                  : 'text-[var(--fg-muted)] hover:text-[var(--fg)] hover:bg-[var(--surface-hover)]'
+              }`}
+            >
+              {t.searchModeTrain}
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={requestLocation}
+            disabled={locating}
+            className="btn-ghost !min-h-[36px] !px-2.5 text-xs"
+          >
+            <Compass size={14} strokeWidth={1.75} aria-hidden="true" />
+            <span>{locating ? t.locating : t.nearestStation}</span>
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="pt-4 flex flex-col gap-3">
+          {mode === 'route' ? (
+            <div className="grid grid-cols-1 md:grid-cols-[1fr_auto_1fr] gap-2.5 items-end">
+              <StationAutocomplete
+                id="home-from-input"
+                label={lang === 'hr' ? 'Polazak' : 'From'}
+                placeholder={t.fromPlaceholder}
+                stops={stops}
+                selectedIdx={fromIdx}
+                onSelect={(idx) => {
+                  setFromIdx(idx);
+                  setValidationMsg(null);
+                }}
+              />
+
+              <button
+                type="button"
+                onClick={handleSwap}
+                aria-label={t.swapStations}
+                title={t.swapStations}
+                className="btn-ghost !min-h-[44px] !px-3 self-end"
+              >
+                <ArrowLeftRight size={16} strokeWidth={1.75} aria-hidden="true" />
+              </button>
+
+              <StationAutocomplete
+                id="home-to-input"
+                label={lang === 'hr' ? 'Odredište' : 'To'}
+                placeholder={t.toPlaceholder}
+                stops={stops}
+                selectedIdx={toIdx}
+                onSelect={(idx) => {
+                  setToIdx(idx);
+                  setValidationMsg(null);
+                }}
+              />
+            </div>
+          ) : (
+            <div className="relative">
+              <label
+                htmlFor="train-number-input"
+                className="block text-xs font-medium text-[var(--fg-muted)] mb-1"
+              >
+                {t.searchModeTrain}
+              </label>
+              <input
+                id="train-number-input"
+                name="trainNumber"
+                type="text"
+                inputMode="numeric"
+                value={trainQuery}
+                onChange={(e) => {
+                  setTrainQuery(e.target.value);
+                  setValidationMsg(null);
+                }}
+                placeholder={t.trainPlaceholder}
+                className="field-input mono text-base"
+              />
+              {trainSuggestions.length > 0 && (
+                <div className="mt-1.5 flex flex-wrap gap-1.5">
+                  {trainSuggestions.map((s) => (
+                    <Link
+                      key={s.n}
+                      to={`/vlak/${encodeURIComponent(s.n)}?date=${encodeURIComponent(dateStr)}`}
+                      onClick={() =>
+                        addRecentSearch({
+                          type: 'train',
+                          label: `${lang === 'hr' ? 'Vlak' : 'Train'} ${s.n}`,
+                          url: `/vlak/${encodeURIComponent(s.n)}?date=${encodeURIComponent(dateStr)}`,
+                          dateStr,
+                        })
+                      }
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)] text-xs hover:border-[var(--border-strong)]"
+                    >
+                      <span className="mono font-semibold text-[var(--accent-text)]">{s.n}</span>
+                      <span className="text-[var(--fg-muted)] truncate max-w-[200px]">
+                        {s.origin} → {s.dest}
+                      </span>
+                    </Link>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Date & Submit Row (full day schedule, no hour/minute selector) */}
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            <div className="inline-flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => setDateStr(clock.dateStr)}
+                className={`min-h-[38px] px-3 rounded-[var(--radius-sm)] text-xs font-medium border cursor-pointer ${
+                  dateStr === clock.dateStr
+                    ? 'border-[var(--border-strong)] bg-[var(--bg)] text-[var(--fg)]'
+                    : 'border-transparent text-[var(--fg-muted)] hover:text-[var(--fg)]'
+                }`}
+              >
+                {t.today}
+              </button>
+              <button
+                type="button"
+                onClick={() => setDateStr(tomorrowStr)}
+                className={`min-h-[38px] px-3 rounded-[var(--radius-sm)] text-xs font-medium border cursor-pointer ${
+                  dateStr === tomorrowStr
+                    ? 'border-[var(--border-strong)] bg-[var(--bg)] text-[var(--fg)]'
+                    : 'border-transparent text-[var(--fg-muted)] hover:text-[var(--fg)]'
+                }`}
+              >
+                {t.tomorrow}
+              </button>
+            </div>
+
+            <input
+              id="home-travel-date"
+              name="date"
+              type="date"
+              value={dateStr}
+              onChange={(e) => setDateStr(e.target.value)}
+              onClick={(e) => {
+                try {
+                  e.currentTarget.showPicker?.();
+                } catch {
+                  // Ignore browsers without showPicker
+                }
+              }}
+              aria-label={lang === 'hr' ? 'Datum putovanja' : 'Travel date'}
+              className="field-input !w-auto !min-h-[38px] mono text-xs cursor-pointer"
+            />
+
+            <span className="hidden sm:inline text-xs text-[var(--fg-subtle)] ml-1">
+              {lang === 'hr'
+                ? 'Prikazuje sve polaske u danu (prošli, u vožnji i budući)'
+                : 'Shows all departures for the full day (past, active, upcoming)'}
+            </span>
+
+            <button
+              type="submit"
+              disabled={scheduleLoading}
+              className="btn-primary ml-auto w-full sm:w-auto"
+            >
+              <Search size={16} strokeWidth={2} aria-hidden="true" />
+              <span>{t.searchAction}</span>
+            </button>
+          </div>
+
+          {validationMsg && (
+            <p role="alert" className="text-xs font-medium text-[var(--status-warn)]">
+              {validationMsg}
+            </p>
+          )}
+        </form>
+
+        {locationError && (
+          <p className="mt-2.5 text-xs text-[var(--status-warn)]">{locationError}</p>
+        )}
+
+        {nearestStops.length > 0 && (
+          <div className="mt-3 pt-3 border-t border-[var(--border)] flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-1.5 text-[var(--fg-muted)]">
+              <MapPin size={14} strokeWidth={1.75} className="text-[var(--status-ok)]" aria-hidden="true" />
+              <span>{t.nearestLabel}:</span>
+              <Link
+                to={`/kolodvor/${encodeURIComponent(nearestStops[0].stop.id)}`}
+                className="font-semibold text-[var(--fg)] hover:underline"
+              >
+                {nearestStops[0].stop.name}
+              </Link>
+              <span className="mono text-[var(--fg-subtle)]">
+                ({nearestStops[0].distanceKm} km)
+              </span>
+            </div>
+            <div className="flex items-center gap-3">
+              {mode === 'route' && (
+                <button
+                  type="button"
+                  onClick={() => setFromIdx(nearestStops[0].stopIdx)}
+                  className="text-xs font-medium text-[var(--fg-muted)] hover:text-[var(--fg)] underline cursor-pointer"
+                >
+                  {lang === 'hr' ? 'Postavi kao polazak' : 'Use as origin'}
+                </button>
+              )}
+              <Link
+                to={`/kolodvor/${encodeURIComponent(nearestStops[0].stop.id)}`}
+                className="inline-flex items-center gap-1 text-[var(--accent-text)] font-medium hover:underline"
+              >
+                <span>{t.stationBoardLink}</span>
+                <ArrowRight size={13} strokeWidth={2} aria-hidden="true" />
+              </Link>
+            </div>
+          </div>
+        )}
+
+        {recentSearches.length > 0 && (
+          <div className="mt-3 pt-3 border-t border-[var(--border)] flex flex-wrap items-center gap-2">
+            <span className="text-xs text-[var(--fg-subtle)]">{t.recentSearches}:</span>
+            {recentSearches.map((item) => {
+              const sameLabelCount = recentSearches.filter((x) => x.label === item.label).length;
+              const showDate =
+                Boolean(item.dateStr) &&
+                (sameLabelCount > 1 || item.dateStr !== clock.dateStr);
+              const shortDate = item.dateStr
+                ? `${Number(item.dateStr.slice(8, 10))}.${Number(item.dateStr.slice(5, 7))}.`
+                : null;
+              return (
+                <Link
+                  key={`${item.url}-${item.dateStr ?? ''}`}
+                  to={item.url}
+                  className="px-2.5 py-1 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)] text-xs text-[var(--fg-muted)] hover:text-[var(--fg)] hover:border-[var(--border-strong)]"
+                >
+                  <span>{item.label}</span>
+                  {showDate && shortDate && (
+                    <span className="mono text-[var(--fg-subtle)] ml-1">({shortDate})</span>
+                  )}
+                </Link>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {alerts.length > 0 && (
+        <Link
+          to="/stanje"
+          className="flex items-center justify-between gap-3 px-4 py-2.5 rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--status-warn-soft)] text-sm hover:border-[var(--border-strong)]"
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <AlertTriangle
+              size={16}
+              strokeWidth={1.75}
+              className="text-[var(--status-warn)] shrink-0"
+              aria-hidden="true"
+            />
+            <span className="font-semibold text-[var(--status-warn)] shrink-0 mono">
+              {alerts.length}
+            </span>
+            <span className="text-[var(--fg)] truncate">
+              {t.activeAlertsBanner} — {alerts[0].title}
+            </span>
+          </div>
+          <span className="text-xs font-semibold text-[var(--fg)] shrink-0 inline-flex items-center gap-1">
+            {t.openStatus}
+            <ArrowRight size={13} strokeWidth={2} aria-hidden="true" />
+          </span>
+        </Link>
+      )}
+
+      {scheduleError && (
+        <div className="px-4 py-3 rounded-[var(--radius-md)] border border-[var(--accent-border)] bg-[var(--accent-soft)] text-sm text-[var(--status-danger)]">
+          {scheduleError}
+        </div>
+      )}
+
+      {/* Live Mini-Map & Active Trains Ledger */}
+      <section aria-label={t.nearbyMapTitle} className="grid grid-cols-1 lg:grid-cols-[1.35fr_1fr] gap-5 items-start">
+        <div className="flex flex-col gap-2.5">
+          <div className="flex items-baseline justify-between gap-2">
+            <div className="flex items-baseline gap-2 min-w-0">
+              <h1 className="text-base font-bold text-[var(--fg)] shrink-0">{t.nearbyMapTitle}</h1>
+              <span className="mono text-xs text-[var(--fg-muted)] truncate">
+                {activeTrains.length} {lang === 'hr' ? 'aktivnih' : 'active'}
+              </span>
+            </div>
+            <Link
+              to="/karta"
+              className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--accent-text)] hover:underline shrink-0"
+            >
+              <span>{lang === 'hr' ? 'Puna karta' : 'Full map'}</span>
+              <ArrowRight size={13} strokeWidth={2} aria-hidden="true" />
+            </Link>
+          </div>
+
+          <RailMap
+            theme={theme}
+            railNetwork={railNetwork}
+            trains={activeTrains}
+            stops={selectedRouteOverlay.stops}
+            highlightLines={selectedRouteOverlay.highlightLines}
+            busLines={selectedRouteOverlay.busLines}
+            contextLines={selectedRouteOverlay.contextLines}
+            hasBusRouteLegend={selectedRouteOverlay.busLines.length > 0}
+            hasContextLegend={selectedRouteOverlay.contextLines.length > 0}
+            lastStopCoord={
+              selectedMapTrain?.lastStopLat && selectedMapTrain?.lastStopLon
+                ? {
+                    lat: selectedMapTrain.lastStopLat,
+                    lon: selectedMapTrain.lastStopLon,
+                    name: selectedMapTrain.lastStopName ?? '',
+                    confirmed: selectedMapTrain.isLiveConfirmed,
+                  }
+                : null
+            }
+            userLocation={userLocation}
+            heightClass="h-[310px] sm:h-[350px]"
+            selectedTrainNumber={selectedMapTrain?.trainNumber ?? null}
+            fitKey={selectedMapTrain ? `home-train-${selectedMapTrain.trainNumber}` : 'home-all'}
+            onSelectTrain={(tr) => setSelectedMapTrainNum(tr.trainNumber)}
+            onClearSelection={() => setSelectedMapTrainNum(null)}
+            lang={lang}
+          />
+
+          {selectedMapTrain && (
+            <div className="px-3.5 py-2.5 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--surface)] text-xs flex flex-col gap-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="mono font-bold text-[var(--accent-text)]">
+                    {selectedMapTrain.category} {selectedMapTrain.trainNumber}
+                  </span>
+                  <span className="text-[var(--fg)] font-semibold truncate">
+                    {selectedMapTrain.originName} → {selectedMapTrain.destinationName}
+                  </span>
+                </div>
+                <Link
+                  to={`/vlak/${encodeURIComponent(selectedMapTrain.trainNumber)}`}
+                  className="font-semibold text-[var(--accent-text)] hover:underline shrink-0"
+                >
+                  {lang === 'hr' ? 'Otvori vlak' : 'Open train'} →
+                </Link>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1 text-[var(--fg-muted)]">
+                <div>
+                  <span>
+                    {selectedMapTrain.isLiveConfirmed
+                      ? lang === 'hr'
+                        ? 'Potvrđena zadnja stanica: '
+                        : 'Confirmed last stop: '
+                      : lang === 'hr'
+                        ? 'Zadnja stanica (procjena): '
+                        : 'Last stop (est.): '}
+                  </span>
+                  <strong className="text-[var(--fg)]">
+                    {selectedMapTrain.lastStopName ?? '—'}
+                  </strong>
+                  {selectedMapTrain.lastStopTimeMin !== null && (
+                    <span className="mono ml-1">({formatMinutesHHMM(selectedMapTrain.lastStopTimeMin)})</span>
+                  )}
+                </div>
+                <div>
+                  <span>{lang === 'hr' ? 'Predviđena lokacija: ' : 'Predicted location: '}</span>
+                  <strong className="text-[var(--fg)]">{selectedMapTrain.currentPositionLabel}</strong>
+                </div>
+              </div>
+            </div>
+          )}
+
+          <p className="text-xs text-[var(--fg-subtle)]">
+            {t.provenanceEstimate} · {formatHumanDate(clock.dateStr, lang)} ·{' '}
+            <span className="mono">{formatMinutesHHMM(clock.minutesOfDay)}</span>
+          </p>
+        </div>
+
+        {/* Hairline Active Trains Ledger */}
+        <div className="flex flex-col">
+          <div className="flex items-baseline justify-between pb-2.5">
+            <h2 className="text-base font-bold text-[var(--fg)]">
+              {lang === 'hr' ? 'Aktivni vlakovi' : 'Active trains'}
+            </h2>
+            <span className="text-xs text-[var(--fg-subtle)]">
+              {userLocation
+                ? lang === 'hr'
+                  ? 'Po udaljenosti od tebe'
+                  : 'Closest to you'
+                : lang === 'hr'
+                  ? 'Hrvatska mreža'
+                  : 'Croatia network'}
+            </span>
+          </div>
+
+          {scheduleLoading ? (
+            <div className="py-8 text-sm text-[var(--fg-muted)]">{t.loadingSchedule}</div>
+          ) : nearbyTrains.length === 0 ? (
+            <div className="py-8 text-sm text-[var(--fg-muted)] border-t border-[var(--border)]">
+              {t.noActiveTrains}
+            </div>
+          ) : (
+            <div className="flex flex-col">
+              {nearbyTrains.map(({ train, distKm }) => (
+                <Link
+                  key={train.trainNumber}
+                  to={`/vlak/${encodeURIComponent(train.trainNumber)}`}
+                  className="hairline-row py-2.5 px-1 grid grid-cols-[64px_1fr_auto] gap-3 items-center hover:bg-[var(--surface-subtle)] transition-colors"
+                >
+                  <div className="flex items-center gap-1.5">
+                    <TrainFront
+                      size={14}
+                      strokeWidth={1.75}
+                      className={
+                        train.hasReplacementBus
+                          ? 'text-[var(--status-warn)]'
+                          : train.delayMinutes
+                            ? 'text-[var(--status-danger)]'
+                            : 'text-[var(--accent-text)]'
+                      }
+                      aria-hidden="true"
+                    />
+                    <span className="mono text-sm font-bold text-[var(--fg)]">
+                      {train.trainNumber}
+                    </span>
+                  </div>
+
+                  <div className="min-w-0">
+                    <div className="text-sm font-medium text-[var(--fg)] truncate">
+                      {train.originName} → {train.destinationName}
+                    </div>
+                    <div className="text-xs text-[var(--fg-muted)] truncate">
+                      {train.currentPositionLabel}
+                    </div>
+                  </div>
+
+                  <div className="text-right shrink-0">
+                    {train.hasReplacementBus ? (
+                      <span className="mono text-xs font-semibold text-[var(--status-warn)]">
+                        BUS
+                      </span>
+                    ) : train.delayMinutes ? (
+                      <span className="mono text-xs font-semibold text-[var(--status-danger)]">
+                        +{train.delayMinutes}m
+                      </span>
+                    ) : (
+                      <span className="mono text-xs text-[var(--fg-muted)]">
+                        {train.avgSpeedKmh} km/h
+                      </span>
+                    )}
+                    {userLocation && (
+                      <div className="mono text-[11px] text-[var(--fg-subtle)]">{distKm} km</div>
+                    )}
+                  </div>
+                </Link>
+              ))}
+            </div>
+          )}
+
+          {stops.length > 0 && (
+            <div className="mt-4 pt-3 border-t border-[var(--border)]">
+              <div className="text-xs text-[var(--fg-subtle)] mb-2">
+                {lang === 'hr' ? 'Brze ploče kolodvora' : 'Quick station boards'}
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {['Zagreb Glavni kolodvor', 'Varaždin', 'Koprivnica', 'Osijek', 'Rijeka', 'Split'].map(
+                  (name) => {
+                    const st = stops.find((s) => s.name === name);
+                    if (!st) return null;
+                    return (
+                      <Link
+                        key={st.id}
+                        to={`/kolodvor/${encodeURIComponent(st.id)}`}
+                        className="px-2.5 py-1 rounded-[var(--radius-sm)] border border-[var(--border)] text-xs text-[var(--fg-muted)] hover:text-[var(--fg)] hover:border-[var(--border-strong)]"
+                      >
+                        {st.name.replace(' Glavni kolodvor', ' GK')}
+                      </Link>
+                    );
+                  },
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      </section>
+    </main>
+  );
+}

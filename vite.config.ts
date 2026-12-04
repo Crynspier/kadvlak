@@ -1,0 +1,86 @@
+import { defineConfig } from 'vite';
+import react from '@vitejs/plugin-react';
+import tailwindcss from '@tailwindcss/vite';
+import { VitePWA } from 'vite-plugin-pwa';
+
+export default defineConfig({
+  plugins: [
+    react(),
+    tailwindcss(),
+    VitePWA({
+      registerType: 'autoUpdate',
+      includeAssets: ['favicon.svg', 'fonts/*.woff2'],
+      manifest: {
+        name: 'Kadvlak — HŽPP vozni red i stanje vlakova',
+        short_name: 'Kadvlak',
+        description:
+          'Nezavisni pregled voznog reda, pametnih presjedanja, karte i obavijesti za vlakove u Hrvatskoj.',
+        theme_color: '#111214',
+        background_color: '#111214',
+        display: 'standalone',
+        start_url: '/',
+        lang: 'hr',
+        icons: [
+          {
+            src: '/favicon.svg',
+            sizes: 'any',
+            type: 'image/svg+xml',
+            purpose: 'any maskable',
+          },
+        ],
+      },
+      workbox: {
+        globPatterns: ['**/*.{js,css,html,svg,woff2}'],
+        runtimeCaching: [
+          {
+            urlPattern: /\/data\/(schedule|rail-network|rail-segments|alerts-snapshot)\.json$/,
+            handler: 'StaleWhileRevalidate',
+            options: {
+              cacheName: 'kadvlak-schedule-cache',
+              expiration: {
+                maxEntries: 6,
+                maxAgeSeconds: 60 * 60 * 24 * 7,
+              },
+            },
+          },
+          {
+            urlPattern: /\/api\/(alerts|status|stats)/,
+            handler: 'NetworkFirst',
+            options: {
+              cacheName: 'kadvlak-api-cache',
+              networkTimeoutSeconds: 4,
+              expiration: {
+                maxEntries: 30,
+                maxAgeSeconds: 60 * 60 * 6,
+              },
+            },
+          },
+        ],
+      },
+    }),
+  ],
+  server: {
+    port: 5173,
+    proxy: {
+      '/api': {
+        target: 'http://127.0.0.1:8787',
+        changeOrigin: true,
+      },
+    },
+  },
+  preview: {
+    proxy: {},
+  },
+  build: {
+    outDir: 'dist',
+    sourcemap: false,
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          maplibre: ['maplibre-gl'],
+          router: ['react-router-dom'],
+        },
+      },
+    },
+  },
+});

@@ -1,0 +1,52 @@
+name: Nightly HŽPP GTFS Sync
+
+on:
+  schedule:
+    - cron: '30 1 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync-gtfs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - run: npm ci
+      - run: npm run data:gtfs
+
+      # Keep rail-segments stop indices 100% in sync if HŽPP adds or reorders any stop in GTFS
+      - name: Rebuild curved rail geometry when schedule stops changed
+        run: |
+          if [ -n "$(git status --porcelain public/data/schedule.json)" ]; then
+            npm run data:rail
+          fi
+
+      - run: npm run data:alerts
+      - run: npm test
+
+      - name: Commit updated schedule and alerts if changed
+        run: |
+          if [ -n "$(git status --porcelain public/data/schedule.json public/data/rail-network.json public/data/rail-segments.json public/data/alerts-snapshot.json)" ]; then
+            git config user.name "kadvlak-bot"
+            git config user.email "kadvlak-bot@users.noreply.github.com"
+            git add public/data/schedule.json public/data/rail-network.json public/data/rail-segments.json public/data/alerts-snapshot.json
+            git commit -m "chore(data): update daily HŽPP GTFS schedule, rail geometry, and alerts snapshot"
+            git push
+          else
+            echo "No schedule or alert changes today."
+          fi
+
+      - name: Deploy to Cloudflare Workers (when secrets configured)
+        if: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: npm run deploy

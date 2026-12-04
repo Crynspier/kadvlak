@@ -1,0 +1,883 @@
+import { useEffect, useMemo, useState } from 'react';
+import { Link, useParams, useSearchParams } from 'react-router-dom';
+import {
+  Accessibility,
+  AlertTriangle,
+  ArrowLeft,
+  Bike,
+  Bus,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Clock,
+  Gauge,
+  Plug,
+  Share2,
+  Wifi,
+} from 'lucide-react';
+import { formatHumanDate, formatShortHumanDate } from '../../lib/i18n';
+import {
+  formatDuration,
+  formatMinutesHHMM,
+  getZagrebExactMinutes,
+} from '../../lib/transit/calendar';
+import { splitRailAndBusForSlice } from '../../lib/transit/geometry';
+import {
+  computeTrainSnapshot,
+  findTripForTrainOnDate,
+  type ActiveMapTrain,
+} from '../../lib/transit/position';
+import type { LiveTrainTelemetry, TrainDelayHistory } from '../../lib/transit/types';
+import { RailMap, type MapRouteStop } from '../components/RailMap';
+import { useApp } from '../context/AppContext';
+
+export function TrainPage() {
+  const { trainId = '' } = useParams();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const {
+    lang,
+    t,
+    theme,
+    schedule,
+    railNetwork,
+    railSegments,
+    scheduleLoading,
+    alerts,
+    clock,
+  } = useApp();
+
+  const dateStr = searchParams.get('date') || clock.dateStr;
+  const scopeFromId = searchParams.get('from');
+  const scopeToId = searchParams.get('to');
+  const isToday = dateStr === clock.dateStr;
+
+  const [tab, setTab] = useState<'stops' | 'history'>('stops');
+  const [alertsExpanded, setAlertsExpanded] = useState(false);
+  const [liveTelemetry, setLiveTelemetry] = useState<LiveTrainTelemetry | null>(null);
+  const [history, setHistory] = useState<TrainDelayHistory | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [showFullStops, setShowFullStops] = useState(false);
+
+  // Real-time 1-second kinematic motion ticker (zero network calls; resets cleanly if liveTelemetry changes)
+  const [liveExactMin, setLiveExactMin] = useState<number>(() => getZagrebExactMinutes());
+  useEffect(() => {
+    if (!isToday) return;
+    setLiveExactMin(getZagrebExactMinutes());
+    const id = window.setInterval(() => setLiveExactMin(getZagrebExactMinutes()), 1000);
+    return () => window.clearInterval(id);
+  }, [isToday, liveTelemetry?.updatedAt, clock.minutesOfDay]);
+
+  const match = useMemo(() => {
+    if (!schedule || !trainId) return null;
+    return findTripForTrainOnDate(schedule, trainId, dateStr);
+  }, [schedule, trainId, dateStr]);
+
+  useEffect(() => {
+    if (!trainId) return;
+    let active = true;
+    fetch(`/api/train/${encodeURIComponent(trainId)}/live`)
+      .then((r) => (r.ok && (r.headers.get('content-type') || '').includes('json') ? r.json() : null))
+      .then((data: { telemetry?: LiveTrainTelemetry | null } | null) => {
+        if (active && data?.telemetry) setLiveTelemetry(data.telemetry);
+      })
+      .catch(() => {});
+
+    fetch(`/api/stats/train/${encodeURIComponent(trainId)}`)
+      .then((r) => (r.ok && (r.headers.get('content-type') || '').includes('json') ? r.json() : null))
+      .then((data: TrainDelayHistory | null) => {
+        if (active && data) setHistory(data);
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+    };
+  }, [trainId, clock.minutesOfDay]);
+
+  const effectiveNowMin = isToday ? liveExactMin : clock.minutesOfDay;
+
+  const snapshot = useMemo(() => {
+    if (!schedule || !match) return null;
+    return computeTrainSnapshot(
+      schedule,
+      match.tripIndex,
+      dateStr,
+      effectiveNowMin,
+      match.activeToday,
+      alerts,
+      liveTelemetry,
+      railSegments,
+    );
+  }, [schedule, match, dateStr, effectiveNowMin, alerts, liveTelemetry, railSegments]);
+
+  // Resolve optional scoped segment (?from=...&to=...) e.g. Kloštar -> Osijek on U 985 (Zagreb -> Osijek)
+  const scopeRange = useMemo(() => {
+    if (!snapshot || !scopeFromId || !scopeToId) return null;
+    const startPos = snapshot.timeline.findIndex((s) => s.stopId === scopeFromId);
+    const endPos = snapshot.timeline.findIndex((s) => s.stopId === scopeToId);
+    if (startPos < 0 || endPos <= startPos) return null;
+    if (startPos === 0 && endPos === snapshot.timeline.length - 1) return null;
+    return {
+      startPos,
+      endPos,
+      fromName: snapshot.timeline[startPos].stopName,
+      toName: snapshot.timeline[endPos].stopName,
+    };
+  }, [snapshot, scopeFromId, scopeToId]);
+
+  const handleShare = async () => {
+    const shareUrl = window.location.href;
+    if (navigator.share) {
+      try {
+        await navigator.share({
+          title: `Kadvlak · ${trainId}`,
+          url: shareUrl,
+        });
+        return;
+      } catch {
+        // Fallback to clipboard
+      }
+    }
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2000);
+    } catch {
+      // ignore
+    }
+  };
+
+  if (scheduleLoading) {
+    return (
+      <main className="container-shell py-8 text-sm text-[var(--fg-muted)]">
+        {t.loadingSchedule}
+      </main>
+    );
+  }
+
+  if (!snapshot || !schedule || !match) {
+    return (
+      <main className="container-shell py-8 flex flex-col gap-4">
+        <Link to="/" className="inline-flex items-center gap-1.5 text-sm text-[var(--fg-muted)] hover:text-[var(--fg)]">
+          <ArrowLeft size={15} strokeWidth={1.75} aria-hidden="true" />
+          {t.navSearch}
+        </Link>
+        <h1 className="text-xl font-bold">
+          {lang === 'hr' ? `Vlak ${trainId}` : `Train ${trainId}`}
+        </h1>
+        <p className="text-sm text-[var(--fg-muted)]">{t.trainNotFound}</p>
+      </main>
+    );
+  }
+
+  const stateLabel =
+    snapshot.runState === 'running'
+      ? t.stateRunning
+      : snapshot.runState === 'upcoming'
+        ? t.stateUpcoming
+        : snapshot.runState === 'finished'
+          ? t.stateFinished
+          : t.stateNotToday;
+
+  const stateColor =
+    snapshot.runState === 'running'
+      ? snapshot.delayMinutes
+        ? 'var(--status-danger)'
+        : 'var(--status-ok)'
+      : snapshot.runState === 'not_running_today'
+        ? 'var(--status-warn)'
+        : 'var(--fg-muted)';
+
+  const provenanceLabel =
+    snapshot.provenance === 'live_npt'
+      ? t.provenanceLive
+      : snapshot.provenance === 'hzpp_notice'
+        ? t.provenanceNotice
+        : t.provenanceEstimate;
+
+  // Build focused rail vs. muted context vs. Amber main-road bus geometry for map
+  // Out-of-scope approach/continuation (both rail and bus) stays muted dashed so user sees where it comes from if late!
+  const tripStops = schedule.trips[match.tripIndex].s;
+  const highlightLines: [number, number][][] = [];
+  const contextLines: [number, number][][] = [];
+  const busLines: [number, number][][] = [];
+  const busStopIds = new Set<string>();
+
+  if (scopeRange) {
+    const focusSplit = splitRailAndBusForSlice(
+      schedule,
+      railSegments,
+      tripStops.slice(scopeRange.startPos, scopeRange.endPos + 1),
+      snapshot.alerts,
+      false,
+    );
+    highlightLines.push(...focusSplit.highlightLines);
+    busLines.push(...focusSplit.busLines);
+    contextLines.push(...focusSplit.contextLines);
+    for (const sid of focusSplit.busStopIds) busStopIds.add(sid);
+
+    if (scopeRange.startPos > 0) {
+      const beforeSplit = splitRailAndBusForSlice(
+        schedule,
+        railSegments,
+        tripStops.slice(0, scopeRange.startPos + 1),
+        snapshot.alerts,
+        true,
+      );
+      contextLines.push(...beforeSplit.contextLines);
+      for (const sid of beforeSplit.busStopIds) busStopIds.add(sid);
+    }
+    if (scopeRange.endPos < tripStops.length - 1) {
+      const afterSplit = splitRailAndBusForSlice(
+        schedule,
+        railSegments,
+        tripStops.slice(scopeRange.endPos),
+        snapshot.alerts,
+        true,
+      );
+      contextLines.push(...afterSplit.contextLines);
+      for (const sid of afterSplit.busStopIds) busStopIds.add(sid);
+    }
+  } else {
+    const fullSplit = splitRailAndBusForSlice(
+      schedule,
+      railSegments,
+      tripStops,
+      snapshot.alerts,
+      false,
+    );
+    highlightLines.push(...fullSplit.highlightLines);
+    busLines.push(...fullSplit.busLines);
+    contextLines.push(...fullSplit.contextLines);
+    for (const sid of fullSplit.busStopIds) busStopIds.add(sid);
+  }
+
+  const primaryAlert =
+    snapshot.alerts.find((a) => a.isReplacementBus) ?? snapshot.alerts[0] ?? null;
+  const extraAlertsCount = Math.max(0, snapshot.alerts.length - 1);
+
+  const mapStops: MapRouteStop[] = snapshot.timeline.map((s, idx) => {
+    const outOfScope = Boolean(
+      scopeRange && (idx < scopeRange.startPos || idx > scopeRange.endPos),
+    );
+    const isEndpoint = scopeRange
+      ? idx === scopeRange.startPos || idx === scopeRange.endPos
+      : idx === 0 || idx === snapshot.timeline.length - 1;
+    return {
+      id: s.stopId,
+      name: s.stopName,
+      lat: s.lat,
+      lon: s.lon,
+      timeLabel: formatMinutesHHMM(s.estimatedDepMin),
+      status: s.status,
+      isEndpoint,
+      outOfScope,
+    };
+  });
+
+  const singleMapTrain: ActiveMapTrain[] = [
+    {
+      tripIndex: snapshot.tripIndex,
+      trainNumber: snapshot.trainNumber,
+      category: snapshot.category,
+      originName: snapshot.originName,
+      destinationName: snapshot.destinationName,
+      lat: snapshot.lat,
+      lon: snapshot.lon,
+      progressRatio: snapshot.progressRatio,
+      currentPositionLabel: snapshot.currentPositionLabel,
+      lastStopName: snapshot.lastStopName,
+      lastStopLat: snapshot.lastStopLat,
+      lastStopLon: snapshot.lastStopLon,
+      lastStopTimeMin: snapshot.lastStopTimeMin,
+      nextStopName: snapshot.nextStopName,
+      nextStopTimeMin: snapshot.nextStopTimeMin,
+      delayMinutes: snapshot.delayMinutes,
+      hasReplacementBus: snapshot.hasReplacementBus,
+      hasAlert: snapshot.alerts.length > 0,
+      avgSpeedKmh: snapshot.overallAvgSpeedKmh,
+      provenance: snapshot.provenance,
+      isLiveConfirmed: snapshot.isLiveConfirmed,
+    },
+  ];
+
+  const clearScope = () => {
+    const next = new URLSearchParams(searchParams);
+    next.delete('from');
+    next.delete('to');
+    setSearchParams(next);
+  };
+
+  return (
+    <main className="container-shell py-5 sm:py-6 flex flex-col gap-5">
+      {/* Top Back & Share Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <Link
+          to="/"
+          className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--fg-muted)] hover:text-[var(--fg)]"
+        >
+          <ArrowLeft size={14} strokeWidth={1.75} aria-hidden="true" />
+          <span>{t.navSearch}</span>
+        </Link>
+
+        <div className="flex items-center gap-2">
+          <span className="text-xs text-[var(--fg-muted)]">
+            {formatHumanDate(dateStr, lang)}
+          </span>
+          <button type="button" onClick={handleShare} className="btn-ghost !min-h-[34px] !px-2.5 text-xs">
+            {copied ? <Check size={14} strokeWidth={2} /> : <Share2 size={14} strokeWidth={1.75} />}
+            <span>{copied ? t.copiedLink : t.share}</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Scoped Segment Context Banner (when opened from a specific From -> To leg) */}
+      {scopeRange && (
+        <div className="px-3.5 py-2.5 rounded-[var(--radius-md)] border border-[var(--accent-border)] bg-[var(--accent-soft)] flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="text-[var(--fg)]">
+            <strong className="text-[var(--accent-text)]">
+              {lang === 'hr' ? 'Fokusirana dionica:' : 'Focused segment:'}
+            </strong>{' '}
+            {scopeRange.fromName} → {scopeRange.toName}
+            <span className="text-[var(--fg-muted)] ml-1.5">
+              ({lang === 'hr' ? 'ostatak rute vlaka prikazan je prigušeno da vidiš gdje se vlak nalazi' : 'remaining train route is shown muted so you can track approach'})
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={clearScope}
+            className="font-semibold text-[var(--accent-text)] hover:underline cursor-pointer shrink-0"
+          >
+            {lang === 'hr'
+              ? `Prikaži cijelu rutu (${snapshot.originName} → ${snapshot.destinationName})`
+              : `Show full train (${snapshot.originName} → ${snapshot.destinationName})`}
+          </button>
+        </div>
+      )}
+
+      {/* Train Identity Header */}
+      <section className="flex flex-col gap-2 pb-4 border-b border-[var(--border)]">
+        <div className="flex flex-wrap items-baseline justify-between gap-3">
+          <div className="flex flex-wrap items-baseline gap-2.5">
+            <span className="mono text-sm font-bold px-2 py-0.5 rounded bg-[var(--accent)] text-[var(--accent-fg)]">
+              {snapshot.category} {snapshot.trainNumber}
+            </span>
+            <h1 className="text-xl sm:text-2xl font-bold text-[var(--fg)]">
+              {scopeRange
+                ? `${scopeRange.fromName} → ${scopeRange.toName}`
+                : `${snapshot.originName} → ${snapshot.destinationName}`}
+            </h1>
+          </div>
+
+          <div className="flex items-center gap-2 text-xs font-semibold" style={{ color: stateColor }}>
+            <span>{stateLabel}</span>
+            <span className="text-[var(--fg-subtle)]">·</span>
+            <span className="mono text-[var(--fg-muted)]">
+              {scopeRange
+                ? `${formatMinutesHHMM(snapshot.timeline[scopeRange.startPos].scheduledDepMin)} → ${formatMinutesHHMM(snapshot.timeline[scopeRange.endPos].scheduledArrMin)} (${formatDuration(snapshot.timeline[scopeRange.endPos].scheduledArrMin - snapshot.timeline[scopeRange.startPos].scheduledDepMin, lang)})`
+                : `${formatMinutesHHMM(snapshot.depMin)} → ${formatMinutesHHMM(snapshot.arrMin)} (${formatDuration(snapshot.arrMin - snapshot.depMin, lang)})`}
+            </span>
+          </div>
+        </div>
+
+        <p className="text-xs text-[var(--fg-subtle)]">
+          {provenanceLabel}
+          {scopeRange && (
+            <>
+              {' · '}
+              {lang === 'hr' ? 'Cijela linija:' : 'Full service:'} {snapshot.originName} →{' '}
+              {snapshot.destinationName}
+            </>
+          )}
+        </p>
+
+        {snapshot.runState === 'not_running_today' && (
+          <div className="mt-2 px-3.5 py-2.5 rounded-[var(--radius-sm)] bg-[var(--status-warn-soft)] text-[var(--status-warn)] text-sm flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 font-medium">
+              <AlertTriangle size={16} strokeWidth={2} aria-hidden="true" />
+              <span>
+                {lang === 'hr'
+                  ? `Vlak ${snapshot.trainNumber} ne prometuje na datum ${formatShortHumanDate(dateStr, 'hr')}.`
+                  : `Train ${snapshot.trainNumber} does not run on ${formatShortHumanDate(dateStr, 'en')}.`}
+              </span>
+            </div>
+            {snapshot.nextActiveDates.length > 0 && (
+              <div className="flex items-center gap-1.5 text-xs">
+                <span className="text-[var(--fg-muted)]">{t.nextRunsOn}:</span>
+                {snapshot.nextActiveDates.map((d) => (
+                  <Link
+                    key={d}
+                    to={`/vlak/${encodeURIComponent(snapshot.trainNumber)}?date=${d}`}
+                    className="px-2 py-0.5 rounded bg-[var(--bg)] text-[var(--fg)] border border-[var(--border)] hover:border-[var(--border-strong)]"
+                  >
+                    {formatShortHumanDate(d, lang)}
+                  </Link>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </section>
+
+      {/* Unboxed Hairline Telemetry Ledger */}
+      <section className="grid grid-cols-2 lg:grid-cols-4 gap-4 pb-4 border-b border-[var(--border)]">
+        <div>
+          <div className="text-xs text-[var(--fg-subtle)] mb-1">
+            {snapshot.isLiveConfirmed
+              ? lang === 'hr'
+                ? 'Potvrđena lokacija'
+                : 'Confirmed position'
+              : lang === 'hr'
+                ? 'Predviđena lokacija'
+                : 'Predicted position'}
+          </div>
+          <div className="text-base sm:text-lg font-bold text-[var(--fg)] leading-snug">
+            {snapshot.currentPositionLabel}
+          </div>
+          {snapshot.lastStopName && (
+            <div className="text-xs text-[var(--fg-muted)] mt-0.5">
+              {t.lastStop}: {snapshot.lastStopName}
+              {snapshot.lastStopTimeMin !== null ? (
+                <span className="mono ml-1">({formatMinutesHHMM(snapshot.lastStopTimeMin)})</span>
+              ) : null}
+            </div>
+          )}
+        </div>
+
+        <div>
+          <div className="text-xs text-[var(--fg-subtle)] mb-1">{t.nextStop}</div>
+          <div className="text-base sm:text-lg font-bold text-[var(--fg)] leading-snug">
+            {snapshot.nextStopName ?? '—'}
+          </div>
+          {snapshot.nextStopTimeMin !== null && (
+            <div className="mono text-xs text-[var(--fg-muted)] mt-0.5">
+              {formatMinutesHHMM(snapshot.nextStopTimeMin)}
+            </div>
+          )}
+        </div>
+
+        <div>
+          <div className="text-xs text-[var(--fg-subtle)] mb-1">{t.delayLabel}</div>
+          {snapshot.delayMinutes !== null && snapshot.delayMinutes > 0 ? (
+            <div className="mono text-lg font-bold text-[var(--status-danger)]">
+              +{snapshot.delayMinutes} min
+            </div>
+          ) : (
+            <div className="text-sm font-medium text-[var(--fg-muted)] pt-0.5">
+              {t.provenanceNoLive}
+            </div>
+          )}
+        </div>
+
+        <div>
+          <div className="text-xs text-[var(--fg-subtle)] mb-1">
+            {t.avgSpeed} · {t.distance}
+          </div>
+          <div className="mono text-base sm:text-lg font-bold text-[var(--fg)] inline-flex items-center gap-1.5">
+            <Gauge size={16} strokeWidth={1.75} className="text-[var(--fg-muted)]" aria-hidden="true" />
+            <span>{snapshot.overallAvgSpeedKmh} km/h</span>
+          </div>
+          <div className="mono text-xs text-[var(--fg-muted)] mt-0.5">
+            {snapshot.totalDistanceKm} km
+            {snapshot.segmentSpeedKmh ? ` · dionica ${snapshot.segmentSpeedKmh} km/h` : ''}
+          </div>
+        </div>
+      </section>
+
+      {/* Compact Active Notice Bar (never bombards with stacked walls of banners) */}
+      {primaryAlert && (
+        <section className="rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--status-warn-soft)] px-3.5 py-2.5 flex flex-col gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              {primaryAlert.isReplacementBus ? (
+                <Bus size={16} strokeWidth={2} className="text-[var(--status-warn)] shrink-0" aria-hidden="true" />
+              ) : (
+                <AlertTriangle size={16} strokeWidth={2} className="text-[var(--status-warn)] shrink-0" aria-hidden="true" />
+              )}
+              <span className="text-xs sm:text-sm font-bold text-[var(--status-warn)] truncate">
+                {primaryAlert.title}
+              </span>
+              {primaryAlert.timeWindow && (
+                <span className="mono text-xs text-[var(--fg-muted)] shrink-0">
+                  ({primaryAlert.timeWindow})
+                </span>
+              )}
+              {primaryAlert.busDistanceKm ? (
+                <span className="mono text-xs text-[var(--fg-muted)] shrink-0">
+                  · {primaryAlert.busDistanceKm} km cestom
+                </span>
+              ) : null}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setAlertsExpanded((v) => !v)}
+              aria-expanded={alertsExpanded}
+              className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--fg)] hover:underline cursor-pointer shrink-0"
+            >
+              <span>
+                {alertsExpanded
+                  ? lang === 'hr'
+                    ? 'Sakrij detalje'
+                    : 'Hide details'
+                  : extraAlertsCount > 0
+                    ? lang === 'hr'
+                      ? `Detalji i stajališta (+${extraAlertsCount})`
+                      : `Details & stops (+${extraAlertsCount})`
+                    : lang === 'hr'
+                      ? 'Detalji i stajališta busa'
+                      : 'Details & bus stops'}
+              </span>
+              {alertsExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+            </button>
+          </div>
+
+          {alertsExpanded && (
+            <div className="pt-2 border-t border-[var(--border)] flex flex-col gap-3 text-xs text-[var(--fg)]">
+              {snapshot.alerts.map((alert) => (
+                <div key={alert.id} className="flex flex-col gap-1.5">
+                  <div className="font-semibold text-[var(--status-warn)]">
+                    {alert.title}
+                    {alert.timeWindow ? ` (${alert.timeWindow})` : ''}
+                  </div>
+                  <p className="text-[var(--fg-muted)] leading-relaxed m-0">{alert.summary}</p>
+                  {alert.busStopLocations && alert.busStopLocations.length > 0 && (
+                    <div className="mt-0.5">
+                      <div className="font-medium text-[var(--fg)] mb-1">
+                        {lang === 'hr'
+                          ? 'Mjesta zaustavljanja zamjenskog autobusa:'
+                          : 'Replacement bus boarding locations:'}
+                      </div>
+                      <ul className="m-0 pl-4 flex flex-col gap-0.5 text-[11px] text-[var(--fg-muted)] leading-relaxed">
+                        {alert.busStopLocations.map((loc, idx) => (
+                          <li key={idx}>{loc}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Honest Train Amenities Strip */}
+      <section className="flex flex-wrap items-center gap-x-5 gap-y-2 pb-4 border-b border-[var(--border)] text-xs text-[var(--fg-muted)]">
+        <span className="font-semibold text-[var(--fg)]">{t.amenitiesTitle}:</span>
+
+        {snapshot.amenities.lowFloorConfirmed && (
+          <span className="inline-flex items-center gap-1.5 text-[var(--status-ok)] font-medium">
+            <Accessibility size={14} strokeWidth={1.75} aria-hidden="true" />
+            {t.lowFloorYes}
+          </span>
+        )}
+
+        {snapshot.amenities.bikesConfirmed && (
+          <span className="inline-flex items-center gap-1.5 text-[var(--fg)] font-medium">
+            <Bike size={14} strokeWidth={1.75} aria-hidden="true" />
+            {t.bikesYes}
+          </span>
+        )}
+
+        <span className="inline-flex items-center gap-1.5">
+          {snapshot.amenities.wifiStatus === 'typical_low_floor' ? (
+            <>
+              <Wifi size={14} strokeWidth={1.75} aria-hidden="true" />
+              <Plug size={14} strokeWidth={1.75} aria-hidden="true" />
+              <span>{t.wifiLowFloor}</span>
+            </>
+          ) : snapshot.amenities.outletsStatus === 'select_compartments' ? (
+            <>
+              <Plug size={14} strokeWidth={1.75} aria-hidden="true" />
+              <span>{t.outletsFast}</span>
+            </>
+          ) : (
+            <span>{t.amenitiesUnknown}</span>
+          )}
+        </span>
+      </section>
+
+      {/* Primary Split: Interactive Map Immediately Visible + Stops / History Ledger */}
+      <div className="grid grid-cols-1 lg:grid-cols-[1.15fr_1fr] gap-6 items-start">
+        <section className="lg:sticky lg:top-20 flex flex-col gap-2">
+          <RailMap
+            theme={theme}
+            railNetwork={railNetwork}
+            trains={singleMapTrain}
+            stops={mapStops}
+            highlightLines={highlightLines}
+            contextLines={contextLines}
+            busLines={busLines}
+            hasContextLegend={contextLines.length > 0}
+            hasBusRouteLegend={busLines.length > 0}
+            fitKey={`train-${snapshot.trainNumber}-${scopeFromId ?? 'all'}-${scopeToId ?? 'all'}-${busLines.length}`}
+            lastStopCoord={
+              snapshot.lastStopLat && snapshot.lastStopLon
+                ? {
+                    lat: snapshot.lastStopLat,
+                    lon: snapshot.lastStopLon,
+                    name: snapshot.lastStopName ?? '',
+                    confirmed: snapshot.isLiveConfirmed,
+                  }
+                : null
+            }
+            selectedTrainNumber={snapshot.trainNumber}
+            heightClass="h-[300px] sm:h-[360px] lg:h-[520px]"
+            lang={lang}
+          />
+          {busLines.length > 0 && (
+            <p className="text-xs text-[var(--fg-muted)] m-0">
+              {lang === 'hr'
+                ? 'Žuta linija prikazuje cestu kojom vozi zamjenski autobus između kolodvora i stajališta; isprekidana linija označava zatvoreni dio pruge.'
+                : 'Amber line shows the main road used by the replacement bus between stations; dashed line marks the closed railway section.'}
+            </p>
+          )}
+        </section>
+
+        <div>
+          <div role="tablist" className="flex items-center gap-1 border-b border-[var(--border)] mb-3">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === 'stops'}
+              onClick={() => setTab('stops')}
+              className={`px-3.5 py-2.5 text-sm font-semibold border-b-2 -mb-px cursor-pointer transition-colors ${
+                tab === 'stops'
+                  ? 'border-[var(--accent)] text-[var(--fg)]'
+                  : 'border-transparent text-[var(--fg-muted)] hover:text-[var(--fg)]'
+              }`}
+            >
+              {t.stopsTab} ({scopeRange ? scopeRange.endPos - scopeRange.startPos + 1 : snapshot.timeline.length})
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === 'history'}
+              onClick={() => setTab('history')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2.5 text-sm font-semibold border-b-2 -mb-px cursor-pointer transition-colors ${
+                tab === 'history'
+                  ? 'border-[var(--accent)] text-[var(--fg)]'
+                  : 'border-transparent text-[var(--fg-muted)] hover:text-[var(--fg)]'
+              }`}
+            >
+              <Clock size={14} strokeWidth={1.75} aria-hidden="true" />
+              {t.historyTab}
+            </button>
+          </div>
+
+          {tab === 'stops' && (
+            <div className="flex flex-col">
+              {scopeRange && scopeRange.startPos > 0 && !showFullStops && (
+                <button
+                  type="button"
+                  onClick={() => setShowFullStops(true)}
+                  className="mb-2 py-2 px-3 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface-subtle)] text-xs text-[var(--fg-muted)] hover:text-[var(--fg)] text-left cursor-pointer"
+                >
+                  {lang === 'hr'
+                    ? `↑ Vlak dolazi iz smjera ${snapshot.originName} (${scopeRange.startPos} stanica prije ukrcaja) — prikaži sve`
+                    : `↑ Train approaches from ${snapshot.originName} (${scopeRange.startPos} stops before boarding) — show all`}
+                </button>
+              )}
+
+              {snapshot.timeline.map((stop, idx) => {
+                const outOfScope = Boolean(
+                  scopeRange && (idx < scopeRange.startPos || idx > scopeRange.endPos),
+                );
+                if (outOfScope && !showFullStops) return null;
+
+                const isPassed = stop.status === 'passed';
+                const isCurrent = stop.status === 'current';
+                const isBoard = scopeRange && idx === scopeRange.startPos;
+                const isAlight = scopeRange && idx === scopeRange.endPos;
+                const isBusStop = busStopIds.has(stop.stopId);
+
+                return (
+                  <div
+                    key={`${stop.stopId}-${idx}`}
+                    className={`grid grid-cols-[60px_22px_1fr_auto] gap-2.5 items-stretch ${
+                      outOfScope ? 'opacity-50' : ''
+                    }`}
+                  >
+                    <div className="py-2 mono text-right">
+                      <div
+                        className={`text-sm font-semibold ${
+                          isCurrent
+                            ? 'text-[var(--accent-text)]'
+                            : isPassed
+                              ? 'text-[var(--fg-subtle)]'
+                              : 'text-[var(--fg)]'
+                        }`}
+                      >
+                        {formatMinutesHHMM(stop.estimatedDepMin)}
+                      </div>
+                      {snapshot.delayMinutes && snapshot.delayMinutes > 0 ? (
+                        <div className="text-[11px] text-[var(--fg-subtle)] line-through">
+                          {formatMinutesHHMM(stop.scheduledDepMin)}
+                        </div>
+                      ) : null}
+                    </div>
+
+                    <div className="flex flex-col items-center">
+                      <div
+                        className="w-0.5 flex-1"
+                        style={{
+                          backgroundColor:
+                            idx === 0
+                              ? 'transparent'
+                              : outOfScope
+                                ? 'var(--border)'
+                                : isBusStop
+                                  ? 'var(--status-warn)'
+                                  : isPassed || isCurrent
+                                    ? 'var(--accent)'
+                                    : 'var(--border-strong)',
+                        }}
+                      />
+                      <div
+                        className="w-2.5 h-2.5 rounded-full shrink-0 border-2"
+                        style={{
+                          borderColor: outOfScope
+                            ? 'var(--border-strong)'
+                            : isBusStop
+                              ? 'var(--status-warn)'
+                              : isCurrent || isPassed || isBoard || isAlight
+                                ? 'var(--accent)'
+                                : 'var(--border-strong)',
+                          backgroundColor:
+                            isCurrent || isBoard || isAlight
+                              ? isBusStop
+                                ? 'var(--status-warn)'
+                                : 'var(--accent)'
+                              : 'var(--bg)',
+                        }}
+                      />
+                      <div
+                        className="w-0.5 flex-1"
+                        style={{
+                          backgroundColor:
+                            idx === snapshot.timeline.length - 1
+                              ? 'transparent'
+                              : outOfScope
+                                ? 'var(--border)'
+                                : isBusStop
+                                  ? 'var(--status-warn)'
+                                  : isPassed
+                                    ? 'var(--accent)'
+                                    : 'var(--border-strong)',
+                        }}
+                      />
+                    </div>
+
+                    <div className="py-2 border-b border-[var(--border)] min-w-0 flex items-center gap-2">
+                      <Link
+                        to={`/kolodvor/${encodeURIComponent(stop.stopId)}`}
+                        className={`text-sm hover:underline truncate ${
+                          isCurrent || isBoard || isAlight
+                            ? 'font-bold text-[var(--fg)]'
+                            : isPassed
+                              ? 'text-[var(--fg-subtle)]'
+                              : 'font-medium text-[var(--fg)]'
+                        }`}
+                      >
+                        {stop.stopName}
+                      </Link>
+                      {isBusStop && (
+                        <span className="mono text-[11px] font-semibold px-1.5 py-0.5 rounded bg-[var(--status-warn-soft)] text-[var(--status-warn)] shrink-0">
+                          BUS
+                        </span>
+                      )}
+                      {isBoard && (
+                        <span className="text-[11px] font-semibold px-1.5 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent-text)] shrink-0">
+                          {lang === 'hr' ? 'Ukrcaj' : 'Board'}
+                        </span>
+                      )}
+                      {isAlight && (
+                        <span className="text-[11px] font-semibold px-1.5 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent-text)] shrink-0">
+                          {lang === 'hr' ? 'Silazak' : 'Alight'}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="py-2 border-b border-[var(--border)] text-right mono text-xs text-[var(--fg-subtle)]">
+                      {stop.segmentSpeedKmh ? `${stop.segmentSpeedKmh} km/h` : '—'}
+                    </div>
+                  </div>
+                );
+              })}
+
+              {scopeRange && scopeRange.endPos < snapshot.timeline.length - 1 && !showFullStops && (
+                <button
+                  type="button"
+                  onClick={() => setShowFullStops(true)}
+                  className="mt-2 py-2 px-3 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface-subtle)] text-xs text-[var(--fg-muted)] hover:text-[var(--fg)] text-left cursor-pointer"
+                >
+                  {lang === 'hr'
+                    ? `↓ Vlak nastavlja prema ${snapshot.destinationName} (${snapshot.timeline.length - 1 - scopeRange.endPos} stanica nakon silaska) — prikaži sve`
+                    : `↓ Train continues to ${snapshot.destinationName} (${snapshot.timeline.length - 1 - scopeRange.endPos} stops after alighting) — show all`}
+                </button>
+              )}
+            </div>
+          )}
+
+          {tab === 'history' && (
+            <div className="flex flex-col gap-4">
+              <p className="text-xs text-[var(--fg-subtle)]">{t.historyNoticeOnlyNote}</p>
+              {!history || history.observations === 0 ? (
+                <div className="py-8 border-t border-b border-[var(--border)] text-sm text-[var(--fg-muted)]">
+                  {t.historyEmpty}
+                </div>
+              ) : (
+                <>
+                  <div className="grid grid-cols-3 gap-4 py-3 border-t border-b border-[var(--border)]">
+                    <div>
+                      <div className="text-xs text-[var(--fg-subtle)]">
+                        {lang === 'hr' ? 'Zabilježeni dani' : 'Recorded events'}
+                      </div>
+                      <div className="mono text-lg font-bold">{history.observations}</div>
+                    </div>
+                    <div>
+                      <div className="text-xs text-[var(--fg-subtle)]">
+                        {lang === 'hr' ? 'Prosječno kašnjenje' : 'Avg delay'}
+                      </div>
+                      <div className="mono text-lg font-bold">
+                        {history.avgDelayMinutes > 0 ? `+${history.avgDelayMinutes} min` : '—'}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-xs text-[var(--fg-subtle)]">
+                        {lang === 'hr' ? 'Zamjenski bus' : 'Bus replacement'}
+                      </div>
+                      <div className="mono text-lg font-bold">{history.busReplacementDays}</div>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-col">
+                    {history.recent.map((row, idx) => (
+                      <div
+                        key={`${row.serviceDate}-${idx}`}
+                        className="hairline-row py-2.5 flex items-center justify-between gap-3 text-sm"
+                      >
+                        <span className="mono text-xs text-[var(--fg-muted)]">
+                          {formatShortHumanDate(row.serviceDate, lang)}
+                        </span>
+                        <span className="flex-1 truncate text-[var(--fg)]">{row.note || '—'}</span>
+                        <span className="mono text-xs font-semibold text-[var(--status-warn)]">
+                          {row.isReplacementBus
+                            ? 'BUS'
+                            : row.delayMinutes > 0
+                              ? `+${row.delayMinutes} min`
+                              : '—'}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    </main>
+  );
+}

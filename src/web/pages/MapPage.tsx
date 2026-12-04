@@ -1,0 +1,343 @@
+import { useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { ArrowRight, Bus, Compass, Gauge, MapPin, TrainFront } from 'lucide-react';
+import { formatHumanDate } from '../../lib/i18n';
+import { formatMinutesHHMM, getZagrebExactMinutes } from '../../lib/transit/calendar';
+import { splitRailAndBusForSlice } from '../../lib/transit/geometry';
+import { getAllActiveTrains } from '../../lib/transit/position';
+import { matchAlertsForTrip } from '../../lib/transit/raptor';
+import { RailMap, type MapRouteStop } from '../components/RailMap';
+import { useApp } from '../context/AppContext';
+
+export function MapPage() {
+  const {
+    lang,
+    t,
+    theme,
+    schedule,
+    railNetwork,
+    railSegments,
+    alerts,
+    clock,
+    userLocation,
+    locating,
+    requestLocation,
+  } = useApp();
+
+  const [filter, setFilter] = useState<'all' | 'fast' | 'alerts'>('all');
+  const [selectedTrainNum, setSelectedTrainNum] = useState<string | null>(null);
+  const [liveExactMin, setLiveExactMin] = useState<number>(() => getZagrebExactMinutes());
+
+  // Smooth 1-second real-time motion along curved tracks while inspecting a train (zero network traffic)
+  useEffect(() => {
+    if (!selectedTrainNum) return;
+    setLiveExactMin(getZagrebExactMinutes());
+    const id = window.setInterval(() => setLiveExactMin(getZagrebExactMinutes()), 1000);
+    return () => window.clearInterval(id);
+  }, [selectedTrainNum, clock.minutesOfDay]);
+
+  const effectiveMin = selectedTrainNum ? liveExactMin : clock.minutesOfDay;
+
+  const allActive = useMemo(() => {
+    if (!schedule) return [];
+    return getAllActiveTrains(
+      schedule,
+      clock.dateStr,
+      effectiveMin,
+      alerts,
+      undefined,
+      railSegments,
+    );
+  }, [schedule, clock.dateStr, effectiveMin, alerts, railSegments]);
+
+  const selected = useMemo(
+    () => allActive.find((x) => x.trainNumber === selectedTrainNum) ?? null,
+    [allActive, selectedTrainNum],
+  );
+
+  const filtered = useMemo(() => {
+    if (filter === 'fast') {
+      return allActive.filter(
+        (tr) =>
+          tr.category === 'ICN' ||
+          tr.category === 'IC' ||
+          tr.category === 'B' ||
+          tr.category === 'IR',
+      );
+    }
+    if (filter === 'alerts') {
+      return allActive.filter((tr) => tr.hasAlert || tr.hasReplacementBus);
+    }
+    return allActive;
+  }, [allActive, filter]);
+
+  const selectedRouteOverlay = useMemo(() => {
+    if (!schedule || !selected) {
+      return {
+        highlightLines: [] as [number, number][][],
+        busLines: [] as [number, number][][],
+        contextLines: [] as [number, number][][],
+        stops: [] as MapRouteStop[],
+      };
+    }
+    const trip = schedule.trips[selected.tripIndex];
+    if (!trip) {
+      return {
+        highlightLines: [] as [number, number][][],
+        busLines: [] as [number, number][][],
+        contextLines: [] as [number, number][][],
+        stops: [] as MapRouteStop[],
+      };
+    }
+    const matchedAlerts = matchAlertsForTrip(
+      schedule,
+      trip,
+      trip.s,
+      alerts,
+      clock.dateStr,
+      trip.d[0],
+      trip.a[trip.a.length - 1],
+    );
+    const split = splitRailAndBusForSlice(schedule, railSegments, trip.s, matchedAlerts, false);
+    const routeStops: MapRouteStop[] = trip.s.map((sIdx, i) => {
+      const s = schedule.stops[sIdx];
+      return {
+        id: s.id,
+        name: s.name,
+        lat: s.lat,
+        lon: s.lon,
+        timeLabel: formatMinutesHHMM(trip.d[i]),
+        status: clock.minutesOfDay >= trip.d[i] ? 'passed' : 'upcoming',
+        isEndpoint: i === 0 || i === trip.s.length - 1,
+      };
+    });
+    return {
+      highlightLines: split.highlightLines,
+      busLines: split.busLines,
+      contextLines: split.contextLines,
+      stops: routeStops,
+    };
+  }, [schedule, railSegments, selected, alerts, clock.dateStr, clock.minutesOfDay]);
+
+  return (
+    <main className="container-shell py-5 sm:py-6 flex flex-col gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-xl sm:text-2xl font-bold text-[var(--fg)]">
+            {lang === 'hr' ? 'Karta vlakova u Hrvatskoj' : 'Croatia live rail map'}
+          </h1>
+          <p className="text-xs text-[var(--fg-muted)] mt-0.5">
+            <span className="mono font-semibold text-[var(--fg)]">{filtered.length}</span>{' '}
+            {t.activeTrainsNow} · {t.provenanceEstimate} ({formatHumanDate(clock.dateStr, lang)},{' '}
+            <span className="mono">{formatMinutesHHMM(clock.minutesOfDay)}</span>)
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          {(
+            [
+              ['all', lang === 'hr' ? 'Svi' : 'All'],
+              ['fast', lang === 'hr' ? 'Brzi / IC' : 'Fast / IC'],
+              ['alerts', lang === 'hr' ? 'Radovi / Bus' : 'Works / Bus'],
+            ] as const
+          ).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() => setFilter(key)}
+              className={`min-h-[34px] px-2.5 rounded-[var(--radius-sm)] text-xs font-medium border cursor-pointer ${
+                filter === key
+                  ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]'
+                  : 'border-[var(--border)] text-[var(--fg-muted)] hover:text-[var(--fg)]'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+
+          <button
+            type="button"
+            onClick={requestLocation}
+            disabled={locating}
+            className="btn-ghost !min-h-[34px] !px-2.5 text-xs"
+          >
+            <Compass size={14} strokeWidth={1.75} aria-hidden="true" />
+            <span>{locating ? t.locating : 'GPS'}</span>
+          </button>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-[1fr_340px] gap-4 items-start">
+        <RailMap
+          theme={theme}
+          railNetwork={railNetwork}
+          trains={filtered}
+          stops={selectedRouteOverlay.stops}
+          highlightLines={selectedRouteOverlay.highlightLines}
+          busLines={selectedRouteOverlay.busLines}
+          contextLines={selectedRouteOverlay.contextLines}
+          hasBusRouteLegend={selectedRouteOverlay.busLines.length > 0}
+          hasContextLegend={selectedRouteOverlay.contextLines.length > 0}
+          lastStopCoord={
+            selected?.lastStopLat && selected?.lastStopLon
+              ? {
+                  lat: selected.lastStopLat,
+                  lon: selected.lastStopLon,
+                  name: selected.lastStopName ?? '',
+                  confirmed: selected.isLiveConfirmed,
+                }
+              : null
+          }
+          userLocation={userLocation}
+          selectedTrainNumber={selected?.trainNumber ?? null}
+          fitKey={selected ? `map-train-${selected.trainNumber}` : 'map-all'}
+          onSelectTrain={(tr) => setSelectedTrainNum(tr.trainNumber)}
+          onClearSelection={() => setSelectedTrainNum(null)}
+          heightClass="h-[460px] sm:h-[580px]"
+          lang={lang}
+        />
+
+        {/* Side / Bottom Live Inspector */}
+        <aside className="flex flex-col gap-3">
+          {selected ? (
+            <div className="p-4 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--surface)] flex flex-col gap-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="mono text-sm font-bold px-2 py-0.5 rounded bg-[var(--accent)] text-[var(--accent-fg)]">
+                  {selected.category} {selected.trainNumber}
+                </span>
+                <span className="mono text-xs text-[var(--fg-muted)] inline-flex items-center gap-1">
+                  <Gauge size={13} strokeWidth={1.75} aria-hidden="true" />
+                  {selected.avgSpeedKmh} km/h
+                </span>
+              </div>
+
+              <div className="text-sm font-bold text-[var(--fg)]">
+                {selected.originName} → {selected.destinationName}
+              </div>
+
+              <div className="flex flex-col gap-1.5 pt-1 border-t border-[var(--border)] text-xs">
+                <div className="flex items-start justify-between gap-2">
+                  <span className="text-[var(--fg-subtle)]">
+                    {selected.isLiveConfirmed
+                      ? lang === 'hr'
+                        ? 'Potvrđena stanica'
+                        : 'Confirmed stop'
+                      : lang === 'hr'
+                        ? 'Zadnja stanica (procjena)'
+                        : 'Last stop (estimated)'}
+                  </span>
+                  <span className="text-[var(--fg)] font-semibold text-right">
+                    {selected.lastStopName ?? '—'}
+                    {selected.lastStopTimeMin !== null && (
+                      <span className="mono text-[var(--fg-muted)] ml-1">
+                        {formatMinutesHHMM(selected.lastStopTimeMin)}
+                      </span>
+                    )}
+                  </span>
+                </div>
+
+                <div className="flex items-start justify-between gap-2">
+                  <span className="text-[var(--fg-subtle)]">
+                    {lang === 'hr' ? 'Predviđena lokacija' : 'Predicted location'}
+                  </span>
+                  <span className="text-[var(--fg)] font-semibold text-right">
+                    {selected.currentPositionLabel}
+                  </span>
+                </div>
+
+                <div className="flex items-start justify-between gap-2">
+                  <span className="text-[var(--fg-subtle)]">{t.nextStop}</span>
+                  <span className="text-[var(--fg)] font-semibold text-right">
+                    {selected.nextStopName ?? '—'}
+                    {selected.nextStopTimeMin !== null && (
+                      <span className="mono text-[var(--fg-muted)] ml-1">
+                        {formatMinutesHHMM(selected.nextStopTimeMin)}
+                      </span>
+                    )}
+                  </span>
+                </div>
+              </div>
+
+              <div className="text-[11px] text-[var(--fg-subtle)] flex items-center gap-1.5">
+                <MapPin size={12} strokeWidth={1.75} aria-hidden="true" />
+                <span>
+                  {selectedRouteOverlay.stops.length}{' '}
+                  {lang === 'hr'
+                    ? 'stanica i stajališta označeno na karti'
+                    : 'stations & halts marked on map'}
+                </span>
+              </div>
+
+              {selected.hasReplacementBus && (
+                <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--status-warn)]">
+                  <Bus size={14} strokeWidth={2} aria-hidden="true" />
+                  {t.busWarning}
+                </div>
+              )}
+
+              <Link
+                to={`/vlak/${encodeURIComponent(selected.trainNumber)}`}
+                className="btn-primary !min-h-[38px] text-xs mt-1"
+              >
+                <span>{lang === 'hr' ? 'Otvori puni pregled vlaka' : 'Open train details'}</span>
+                <ArrowRight size={14} strokeWidth={2} aria-hidden="true" />
+              </Link>
+            </div>
+          ) : (
+            <div className="px-3.5 py-2.5 rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface-subtle)] text-xs text-[var(--fg-muted)]">
+              {lang === 'hr'
+                ? 'Klikni bilo koji vlak na karti ili popisu da vidiš njegovu stvarnu prugu, sva manja stajališta, zadnju i predviđenu lokaciju.'
+                : 'Click any train on the map or list to inspect its curved track, all stops and halts, last stop, and predicted position.'}
+            </div>
+          )}
+
+          <div className="flex flex-col max-h-[380px] overflow-y-auto">
+            <div className="text-xs font-semibold text-[var(--fg-subtle)] pb-2">
+              {lang === 'hr' ? 'Aktivni vlakovi na karti' : 'Active trains on map'}
+            </div>
+            {filtered.length === 0 ? (
+              <div className="py-6 text-xs text-[var(--fg-muted)] border-t border-[var(--border)]">
+                {t.noActiveTrains}
+              </div>
+            ) : (
+              filtered.slice(0, 50).map((tr) => (
+                <button
+                  key={tr.trainNumber}
+                  type="button"
+                  onClick={() => setSelectedTrainNum(tr.trainNumber)}
+                  className={`hairline-row py-2 px-1.5 text-left grid grid-cols-[58px_1fr_auto] gap-2 items-center cursor-pointer transition-colors ${
+                    selected?.trainNumber === tr.trainNumber
+                      ? 'bg-[var(--surface)]'
+                      : 'hover:bg-[var(--surface-subtle)]'
+                  }`}
+                >
+                  <span className="mono text-xs font-bold text-[var(--fg)] inline-flex items-center gap-1">
+                    <TrainFront
+                      size={12}
+                      strokeWidth={1.75}
+                      className={
+                        tr.hasReplacementBus
+                          ? 'text-[var(--status-warn)]'
+                          : tr.delayMinutes
+                            ? 'text-[var(--status-danger)]'
+                            : 'text-[var(--accent-text)]'
+                      }
+                      aria-hidden="true"
+                    />
+                    {tr.trainNumber}
+                  </span>
+                  <span className="text-xs text-[var(--fg-muted)] truncate">
+                    {tr.originName} → {tr.destinationName}
+                  </span>
+                  <span className="mono text-[11px] text-[var(--fg-subtle)]">
+                    {tr.hasReplacementBus ? 'BUS' : `${tr.avgSpeedKmh}`}
+                  </span>
+                </button>
+              ))
+            )}
+          </div>
+        </aside>
+      </div>
+    </main>
+  );
+}

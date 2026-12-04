@@ -1,0 +1,189 @@
+export interface StopRecord {
+  id: string;
+  name: string;
+  lat: number;
+  lon: number;
+}
+
+export interface RouteRecord {
+  id: string;
+  name: string;
+}
+
+/**
+ * Compact calendar validity window:
+ * [startYYYYMMDD, endYYYYMMDD, weekdayMask]
+ * weekdayMask bits: 0=Mon, 1=Tue, 2=Wed, 3=Thu, 4=Fri, 5=Sat, 6=Sun
+ */
+export type CalendarWindow = [number, number, number];
+
+export interface CompactTrip {
+  /** Train number (GTFS trip_short_name), e.g. "4061" */
+  n: string;
+  /** Index into ScheduleBundle.routes */
+  r: number;
+  /** Bikes allowed (0 | 1) */
+  b: 0 | 1;
+  /** Wheelchair accessible / low-floor indicator in HŽPP GTFS (0 | 1) */
+  w: 0 | 1;
+  /** Ordered stop indices into ScheduleBundle.stops */
+  s: number[];
+  /** Arrival minutes since 00:00 (can exceed 1440 for overnight trips) */
+  a: number[];
+  /** Departure minutes since 00:00 */
+  d: number[];
+  /** Validity windows */
+  c: CalendarWindow[];
+  /** Approximate track distance in km (computed from stop-to-stop geometry) */
+  km: number;
+}
+
+export interface ScheduleBundle {
+  version: string;
+  generatedAt: string;
+  sourceLastModified: string | null;
+  stops: StopRecord[];
+  routes: RouteRecord[];
+  trips: CompactTrip[];
+}
+
+export interface RailNetworkGeoJSON {
+  type: 'FeatureCollection';
+  generatedAt: string;
+  source: 'osm' | 'gtfs-fallback';
+  features: Array<{
+    type: 'Feature';
+    properties: {
+      name?: string;
+      ref?: string;
+      usage?: string;
+    };
+    geometry: {
+      type: 'LineString';
+      coordinates: [number, number][];
+    };
+  }>;
+}
+
+export type TrainCategory = 'ICN' | 'IC' | 'B' | 'U' | 'P' | 'IR';
+
+export type DataProvenance = 'live_npt' | 'hzpp_notice' | 'schedule_estimate' | 'no_live_data';
+
+export type TrainRunState = 'running' | 'upcoming' | 'finished' | 'not_running_today';
+
+export type TransferRiskLevel = 'safe' | 'tight' | 'risky' | 'missed';
+
+export interface ServiceAlert {
+  id: string;
+  category: 'daily' | 'works' | 'disruption';
+  title: string;
+  summary: string;
+  /** Structured key change items extracted from HŽPP notice text */
+  changes?: string[];
+  /** Operational time window if stated, e.g. "09:15 – 15:55" */
+  timeWindow?: string | null;
+  /** Closure/impact type */
+  impactType?: 'bus_replacement' | 'single_track' | 'closure' | 'schedule_change';
+  corridor: string | null;
+  isReplacementBus: boolean;
+  trainNumbers: string[];
+  stopNames: string[];
+  /** Full ordered GTFS stop IDs & names along the affected corridor (including intermediate stops) */
+  corridorStopIds?: string[];
+  corridorStopNames?: string[];
+  /** Extracted HŽPP "Mjesta zaustavljanja autobusa" pickup notes when published */
+  busStopLocations?: string[];
+  /** Real road route for replacement bus (OSRM driving geometry), side-by-side with muted rail */
+  busRouteCoords?: [number, number][];
+  /** Driving distance (km) & duration (min) for replacement bus route */
+  busDistanceKm?: number | null;
+  busDurationMin?: number | null;
+  delayMinutes: number | null;
+  validFrom: string | null;
+  validTo: string | null;
+  sourceUrl: string;
+  lastSeenAt: string;
+}
+
+export interface CorridorStat {
+  corridor: string;
+  alertDays: number;
+  busReplacementCount: number;
+  observations: number;
+  maxDelayMinutes: number;
+  avgDelayMinutes: number;
+  lastIncidentAt: string;
+}
+
+export interface TrainDelayHistory {
+  trainNumber: string;
+  daysWindow: number;
+  observations: number;
+  busReplacementDays: number;
+  avgDelayMinutes: number;
+  maxDelayMinutes: number;
+  recent: Array<{
+    serviceDate: string;
+    delayMinutes: number;
+    isReplacementBus: boolean;
+    source: string;
+    note: string | null;
+  }>;
+}
+
+export interface LiveTrainTelemetry {
+  trainNumber: string;
+  delayMinutes: number | null;
+  lat: number | null;
+  lon: number | null;
+  provenance: DataProvenance;
+  updatedAt: string;
+  note?: string;
+}
+
+export interface JourneyLeg {
+  tripIndex: number;
+  trainNumber: string;
+  category: TrainCategory;
+  routeName: string;
+  fromStopIdx: number;
+  toStopIdx: number;
+  fromStopName: string;
+  toStopName: string;
+  depMin: number;
+  arrMin: number;
+  durationMin: number;
+  stopCount: number;
+  distanceKm: number;
+  avgSpeedKmh: number;
+  bikesAllowed: boolean;
+  lowFloor: boolean;
+  stopSliceIndices: number[];
+  matchedAlerts: ServiceAlert[];
+  hasReplacementBus: boolean;
+  estimatedDelayMin: number;
+}
+
+export interface TransferInfo {
+  stationIdx: number;
+  stationName: string;
+  scheduledWaitMin: number;
+  effectiveWaitMin: number;
+  risk: TransferRiskLevel;
+  incomingDelayMin: number;
+  affectedByBus: boolean;
+}
+
+export interface JourneyOption {
+  id: string;
+  legs: JourneyLeg[];
+  transfers: TransferInfo[];
+  depMin: number;
+  arrMin: number;
+  totalDurationMin: number;
+  totalDistanceKm: number;
+  avgSpeedKmh: number;
+  worstTransferRisk: TransferRiskLevel | null;
+  hasReplacementBus: boolean;
+  hasDisruption: boolean;
+}

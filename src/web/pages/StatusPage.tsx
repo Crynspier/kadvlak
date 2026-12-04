@@ -1,0 +1,499 @@
+import { useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
+import {
+  AlertTriangle,
+  Bus,
+  Clock,
+  ExternalLink,
+  Map as MapIcon,
+  Search,
+  Wrench,
+} from 'lucide-react';
+import { formatRelativeMinutes } from '../../lib/i18n';
+import { normalizeCroatianText } from '../../lib/transit/calendar';
+import { buildTrainTrackCoords } from '../../lib/transit/geometry';
+import type { CorridorStat, ScheduleBundle, ServiceAlert } from '../../lib/transit/types';
+import { RailMap, type MapRouteStop } from '../components/RailMap';
+import { useApp } from '../context/AppContext';
+
+function resolveCorridorRailAndStops(
+  bundle: ScheduleBundle | null,
+  railSegments: Record<string, [number, number][]> | null,
+  alert: ServiceAlert | null,
+): {
+  railLines: [number, number][][];
+  stops: MapRouteStop[];
+} {
+  if (!bundle || !alert) {
+    return { railLines: [], stops: [] };
+  }
+
+  // Prefer precomputed shortest local stopping path from alerts-snapshot
+  let fullStopPath: number[] = [];
+  if (alert.corridorStopIds && alert.corridorStopIds.length >= 2) {
+    const idToIdx = new Map<string, number>();
+    bundle.stops.forEach((s, i) => idToIdx.set(s.id, i));
+    fullStopPath = alert.corridorStopIds
+      .map((id) => idToIdx.get(id))
+      .filter((i): i is number => i !== undefined);
+  }
+
+  if (fullStopPath.length < 2 && alert.stopNames.length >= 2) {
+    for (const rawName of alert.stopNames) {
+      const norm = normalizeCroatianText(rawName);
+      if (!norm) continue;
+      let idx = bundle.stops.findIndex((s) => normalizeCroatianText(s.name) === norm);
+      if (idx < 0) {
+        idx = bundle.stops.findIndex((s) => {
+          const sn = normalizeCroatianText(s.name);
+          return sn.startsWith(norm) || norm.startsWith(sn);
+        });
+      }
+      if (idx >= 0 && !fullStopPath.includes(idx)) {
+        fullStopPath.push(idx);
+      }
+    }
+  }
+
+  if (fullStopPath.length < 2) return { railLines: [], stops: [] };
+
+  const railCoords = buildTrainTrackCoords(bundle, railSegments, fullStopPath);
+  const stops: MapRouteStop[] = fullStopPath.map((sIdx, i) => {
+    const s = bundle.stops[sIdx];
+    return {
+      id: s.id,
+      name: s.name,
+      lat: s.lat,
+      lon: s.lon,
+      status: 'upcoming',
+      isEndpoint: i === 0 || i === fullStopPath.length - 1,
+    };
+  });
+
+  return {
+    railLines: railCoords.length >= 2 ? [railCoords] : [],
+    stops,
+  };
+}
+
+export function StatusPage() {
+  const {
+    lang,
+    t,
+    theme,
+    schedule,
+    railNetwork,
+    railSegments,
+    alerts,
+    alertsUpdatedAt,
+  } = useApp();
+
+  const [filter, setFilter] = useState<'all' | 'works' | 'daily'>('all');
+  const [query, setQuery] = useState('');
+  const [selectedAlertId, setSelectedAlertId] = useState<string | null>(null);
+  const [corridors, setCorridors] = useState<CorridorStat[]>([]);
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/stats/corridors')
+      .then((r) => (r.ok && (r.headers.get('content-type') || '').includes('json') ? r.json() : null))
+      .then((data: { corridors?: CorridorStat[] } | null) => {
+        if (active && data?.corridors) setCorridors(data.corridors);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [alertsUpdatedAt]);
+
+  const filteredAlerts = useMemo(() => {
+    const q = normalizeCroatianText(query);
+    return alerts.filter((a) => {
+      if (filter === 'works' && a.category !== 'works' && !a.isReplacementBus) return false;
+      if (filter === 'daily' && a.category === 'works') return false;
+      if (!q) return true;
+      const hay = normalizeCroatianText(
+        `${a.title} ${a.summary} ${a.corridor ?? ''} ${a.trainNumbers.join(' ')}`,
+      );
+      return hay.includes(q);
+    });
+  }, [alerts, filter, query]);
+
+  // Default map selection to the first corridor alert with a replacement bus (or any corridor alert)
+  const selectedAlert = useMemo(() => {
+    if (selectedAlertId) {
+      const hit = filteredAlerts.find((a) => a.id === selectedAlertId);
+      if (hit) return hit;
+    }
+    return (
+      filteredAlerts.find((a) => a.isReplacementBus && a.stopNames.length >= 2) ??
+      filteredAlerts.find((a) => a.stopNames.length >= 2) ??
+      null
+    );
+  }, [filteredAlerts, selectedAlertId]);
+
+  const mapOverlay = useMemo(
+    () => resolveCorridorRailAndStops(schedule, railSegments, selectedAlert),
+    [schedule, railSegments, selectedAlert],
+  );
+
+  const busLines =
+    selectedAlert?.busRouteCoords && selectedAlert.busRouteCoords.length >= 2
+      ? [selectedAlert.busRouteCoords]
+      : [];
+
+  return (
+    <main className="container-shell py-5 sm:py-6 flex flex-col gap-6">
+      <div className="flex flex-wrap items-end justify-between gap-3 pb-4 border-b border-[var(--border)]">
+        <div>
+          <h1 className="text-2xl font-bold text-[var(--fg)]">
+            {lang === 'hr'
+              ? 'Stanje u prometu i zamjenski autobusi'
+              : 'Service status & replacement buses'}
+          </h1>
+          <p className="text-xs text-[var(--fg-muted)] mt-0.5">
+            {lang === 'hr' ? 'Izvor: službene HŽPP obavijesti' : 'Source: official HŽPP traffic notices'} ·{' '}
+            <span className="mono">{alerts.length}</span>{' '}
+            {lang === 'hr' ? 'obavijesti' : 'notices'} ·{' '}
+            <span className="mono">{formatRelativeMinutes(alertsUpdatedAt, lang)}</span>
+          </p>
+        </div>
+
+        <a
+          href="https://www.hzpp.hr/hr/informacije?type=info"
+          target="_blank"
+          rel="noreferrer"
+          className="btn-ghost !min-h-[34px] !px-2.5 text-xs"
+        >
+          <span>{t.officialLink}</span>
+          <ExternalLink size={13} strokeWidth={1.75} aria-hidden="true" />
+        </a>
+      </div>
+
+      {/* Filter & Search Bar */}
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="inline-flex items-center gap-1">
+          {(
+            [
+              ['all', t.filterAll],
+              ['works', t.filterWorks],
+              ['daily', t.filterDaily],
+            ] as const
+          ).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() => setFilter(key)}
+              className={`min-h-[36px] px-3 rounded-[var(--radius-sm)] text-xs font-semibold border cursor-pointer ${
+                filter === key
+                  ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]'
+                  : 'border-[var(--border)] text-[var(--fg-muted)] hover:text-[var(--fg)]'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        <div className="relative flex-1 min-w-[200px] max-w-sm ml-auto">
+          <Search
+            size={14}
+            strokeWidth={1.75}
+            className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--fg-subtle)] pointer-events-none"
+            aria-hidden="true"
+          />
+          <input
+            id="status-filter-query"
+            name="query"
+            type="search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            aria-label={lang === 'hr' ? 'Filtriraj dionicu ili broj vlaka' : 'Filter corridor or train'}
+            placeholder={lang === 'hr' ? 'Filtriraj dionicu ili broj vlaka…' : 'Filter corridor or train…'}
+            className="field-input !min-h-[36px] !pl-8 text-xs"
+          />
+        </div>
+      </div>
+
+      {/* Side-by-Side Split: Structured Alerts List + Interactive Rail vs. Bus Map */}
+      <div className="grid grid-cols-1 lg:grid-cols-[1.1fr_1fr] gap-6 items-start">
+        <section className="flex flex-col">
+          {filteredAlerts.length === 0 ? (
+            <div className="py-8 border-t border-b border-[var(--border)] text-sm text-[var(--fg-muted)]">
+              {lang === 'hr'
+                ? 'Trenutno nema obavijesti koje odgovaraju filtru.'
+                : 'No notices match the current filter.'}
+            </div>
+          ) : (
+            filteredAlerts.map((alert) => {
+              const isSelected = selectedAlert?.id === alert.id;
+              const hasMap = alert.stopNames.length >= 2;
+              const changes = alert.changes && alert.changes.length > 0 ? alert.changes : [alert.summary];
+
+              return (
+                <article
+                  key={alert.id}
+                  className={`hairline-row py-3.5 px-2 flex flex-col gap-2 transition-colors ${
+                    isSelected ? 'bg-[var(--surface)]' : ''
+                  }`}
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="flex items-start gap-2 min-w-0">
+                      {alert.isReplacementBus ? (
+                        <Bus
+                          size={16}
+                          strokeWidth={2}
+                          className="text-[var(--status-warn)] shrink-0 mt-0.5"
+                          aria-hidden="true"
+                        />
+                      ) : alert.impactType === 'single_track' ? (
+                        <Wrench
+                          size={16}
+                          strokeWidth={2}
+                          className="text-[var(--status-warn)] shrink-0 mt-0.5"
+                          aria-hidden="true"
+                        />
+                      ) : (
+                        <AlertTriangle
+                          size={16}
+                          strokeWidth={2}
+                          className="text-[var(--accent-text)] shrink-0 mt-0.5"
+                          aria-hidden="true"
+                        />
+                      )}
+                      <h2 className="text-sm sm:text-base font-bold text-[var(--fg)] leading-snug">
+                        {alert.title}
+                      </h2>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5 text-xs shrink-0">
+                      {alert.isReplacementBus && (
+                        <span className="mono font-semibold px-1.5 py-0.5 rounded bg-[var(--status-warn-soft)] text-[var(--status-warn)]">
+                          {lang === 'hr' ? 'Zamjenski bus' : 'Bus replacement'}
+                        </span>
+                      )}
+                      {alert.impactType === 'single_track' && (
+                        <span className="font-semibold px-1.5 py-0.5 rounded bg-[var(--status-warn-soft)] text-[var(--status-warn)]">
+                          {lang === 'hr' ? 'Jedan kolosijek' : 'Single track'}
+                        </span>
+                      )}
+                      {alert.delayMinutes && alert.delayMinutes > 0 ? (
+                        <span className="mono font-semibold px-1.5 py-0.5 rounded bg-[var(--status-danger-soft)] text-[var(--status-danger)]">
+                          +{alert.delayMinutes} min
+                        </span>
+                      ) : null}
+                      {alert.timeWindow && (
+                        <span className="mono inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[var(--bg)] border border-[var(--border)] text-[var(--fg-muted)]">
+                          <Clock size={11} strokeWidth={1.75} aria-hidden="true" />
+                          {alert.timeWindow}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Structured change items (instead of wall of raw text) */}
+                  <ul className="m-0 pl-5 flex flex-col gap-1 text-xs sm:text-sm text-[var(--fg-muted)] leading-relaxed">
+                    {changes.slice(0, alert.category === 'daily' ? 5 : 2).map((item, idx) => (
+                      <li key={idx}>{item}</li>
+                    ))}
+                  </ul>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                    {alert.trainNumbers.length > 0 ? (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-xs text-[var(--fg-subtle)]">
+                          {lang === 'hr' ? 'Vlakovi:' : 'Trains:'}
+                        </span>
+                        {alert.trainNumbers.slice(0, 10).map((tn) => (
+                          <Link
+                            key={tn}
+                            to={`/vlak/${encodeURIComponent(tn)}`}
+                            className="mono text-xs font-semibold px-2 py-0.5 rounded bg-[var(--bg)] border border-[var(--border)] text-[var(--accent-text)] hover:border-[var(--border-strong)]"
+                          >
+                            {tn}
+                          </Link>
+                        ))}
+                      </div>
+                    ) : (
+                      <span className="text-xs text-[var(--fg-subtle)]">
+                        {alert.validFrom
+                          ? `${alert.validFrom}${alert.validTo ? ` – ${alert.validTo}` : ''}`
+                          : ''}
+                      </span>
+                    )}
+
+                    {hasMap && (
+                      <button
+                        type="button"
+                        onClick={() => setSelectedAlertId(alert.id)}
+                        className={`btn-ghost !min-h-[32px] !px-2.5 text-xs ${
+                          isSelected ? '!border-[var(--accent)] !text-[var(--accent-text)]' : ''
+                        }`}
+                      >
+                        <MapIcon size={13} strokeWidth={1.75} aria-hidden="true" />
+                        <span>
+                          {isSelected
+                            ? lang === 'hr'
+                              ? 'Prikazano na karti'
+                              : 'Shown on map'
+                            : lang === 'hr'
+                              ? 'Karta izmjene'
+                              : 'Map view'}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                </article>
+              );
+            })
+          )}
+        </section>
+
+        {/* Sticky Interactive Side-by-Side Rail vs. Temporary Bus Route Map */}
+        <aside className="lg:sticky lg:top-20 flex flex-col gap-3">
+          {selectedAlert ? (
+            <>
+              <div className="p-3.5 rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface)] flex flex-col gap-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-sm font-bold text-[var(--fg)]">{selectedAlert.title}</span>
+                  {selectedAlert.isReplacementBus && (
+                    <span className="mono text-xs font-semibold px-1.5 py-0.5 rounded bg-[var(--status-warn-soft)] text-[var(--status-warn)] shrink-0">
+                      BUS
+                    </span>
+                  )}
+                </div>
+                <p className="text-xs text-[var(--fg-muted)]">
+                  {busLines.length > 0
+                    ? lang === 'hr'
+                      ? `Usporedba: žuta privremena autobusna ruta (${selectedAlert.busDistanceKm ?? '—'} km, ~${selectedAlert.busDurationMin ?? '—'} min cestom) uz utišanu uobičajenu prugu.`
+                      : `Comparison: amber temporary bus route (${selectedAlert.busDistanceKm ?? '—'} km, ~${selectedAlert.busDurationMin ?? '—'} min by road) alongside the muted normal rail line.`
+                    : lang === 'hr'
+                      ? 'Prikaz zahvaćene dionice pruge i kolodvora pod posebnom regulacijom.'
+                      : 'Affected railway corridor and stations under special regulation.'}
+                </p>
+              </div>
+
+              <RailMap
+                theme={theme}
+                railNetwork={railNetwork}
+                trains={[]}
+                stops={mapOverlay.stops}
+                contextLines={mapOverlay.railLines}
+                busLines={busLines}
+                highlightLines={busLines.length === 0 ? mapOverlay.railLines : []}
+                hasContextLegend={mapOverlay.railLines.length > 0}
+                hasBusRouteLegend={busLines.length > 0}
+                fitKey={`alert-${selectedAlert.id}`}
+                heightClass="h-[340px] sm:h-[380px]"
+                lang={lang}
+              />
+
+              {/* Ordered stops served on the extraordinary / bus corridor */}
+              {(mapOverlay.stops.length > 0 ||
+                (selectedAlert.busStopLocations && selectedAlert.busStopLocations.length > 0)) && (
+                <div className="p-3.5 rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface)] flex flex-col gap-3">
+                  {mapOverlay.stops.length > 0 && (
+                    <div>
+                      <div className="flex items-center justify-between gap-2 mb-1.5">
+                        <span className="text-xs font-semibold text-[var(--fg)]">
+                          {lang === 'hr'
+                            ? 'Kolodvori i stajališta na dionici'
+                            : 'Stations & halts on affected corridor'}
+                        </span>
+                        <span className="mono text-[11px] text-[var(--fg-subtle)]">
+                          {mapOverlay.stops.length} {lang === 'hr' ? 'stanica' : 'stops'}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-[var(--fg-muted)]">
+                        {mapOverlay.stops.map((st, idx) => (
+                          <span key={st.id} className="inline-flex items-center gap-1.5">
+                            <Link
+                              to={`/kolodvor/${encodeURIComponent(st.id)}`}
+                              className={`hover:underline ${
+                                st.isEndpoint
+                                  ? 'font-semibold text-[var(--fg)]'
+                                  : 'text-[var(--fg-muted)] hover:text-[var(--fg)]'
+                              }`}
+                            >
+                              {st.name}
+                            </Link>
+                            {idx < mapOverlay.stops.length - 1 && (
+                              <span className="text-[var(--fg-subtle)]" aria-hidden="true">
+                                →
+                              </span>
+                            )}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {selectedAlert.busStopLocations && selectedAlert.busStopLocations.length > 0 && (
+                    <div className="pt-2.5 border-t border-[var(--border)]">
+                      <div className="text-xs font-semibold text-[var(--fg)] mb-1.5">
+                        {lang === 'hr'
+                          ? 'Mjesta zaustavljanja zamjenskog autobusa (HŽPP)'
+                          : 'Replacement bus boarding locations (HŽPP)'}
+                      </div>
+                      <ul className="m-0 pl-4 flex flex-col gap-1 text-[11px] text-[var(--fg-muted)] leading-relaxed max-h-[200px] overflow-y-auto">
+                        {selectedAlert.busStopLocations.map((loc, idx) => (
+                          <li key={idx}>{loc}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+              )}
+            </>
+          ) : (
+            <div className="p-4 rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface-subtle)] text-xs text-[var(--fg-muted)]">
+              {lang === 'hr'
+                ? 'Odaberi obavijest s relacijom za usporedni prikaz uobičajene pruge i privremene rute zamjenskog autobusa.'
+                : 'Select a corridor notice to compare the normal rail track and temporary replacement bus route.'}
+            </div>
+          )}
+        </aside>
+      </div>
+
+      {/* 30-Day Corridor Disruption Statistics (from Cloudflare D1) */}
+      <section className="pt-2 flex flex-col gap-3">
+        <div>
+          <h2 className="text-lg font-bold text-[var(--fg)]">{t.historyCorridorsTitle}</h2>
+          <p className="text-xs text-[var(--fg-subtle)] mt-0.5">{t.historyNoticeOnlyNote}</p>
+        </div>
+
+        {corridors.length === 0 ? (
+          <div className="py-6 border-t border-b border-[var(--border)] text-xs text-[var(--fg-muted)]">
+            {lang === 'hr'
+              ? 'D1 arhiva se automatski puni svakih 15 minuta putem Cloudflare Crona nakon deploya. Trenutne aktivne obavijesti iznad već su učitane iz službenog HŽPP izvora.'
+              : 'The D1 archive populates automatically every 15 minutes via Cloudflare Cron once deployed. Current active notices above are already loaded from official HŽPP data.'}
+          </div>
+        ) : (
+          <div className="flex flex-col">
+            <div className="grid grid-cols-[1fr_80px_80px_90px] gap-3 pb-2 text-xs text-[var(--fg-subtle)]">
+              <span>{lang === 'hr' ? 'Dionica' : 'Corridor'}</span>
+              <span className="text-right">{lang === 'hr' ? 'Dana' : 'Days'}</span>
+              <span className="text-right">BUS</span>
+              <span className="text-right">{lang === 'hr' ? 'Max kašnjenje' : 'Max delay'}</span>
+            </div>
+            {corridors.map((c) => (
+              <div
+                key={c.corridor}
+                className="hairline-row py-2.5 grid grid-cols-[1fr_80px_80px_90px] gap-3 items-center text-sm"
+              >
+                <span className="font-medium text-[var(--fg)] truncate">{c.corridor}</span>
+                <span className="mono text-right text-[var(--fg)]">{c.alertDays}</span>
+                <span className="mono text-right text-[var(--status-warn)]">
+                  {c.busReplacementCount}
+                </span>
+                <span className="mono text-right text-[var(--status-danger)]">
+                  {c.maxDelayMinutes > 0 ? `+${c.maxDelayMinutes} min` : '—'}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+    </main>
+  );
+}

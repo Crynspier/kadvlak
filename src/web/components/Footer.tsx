@@ -31,6 +31,15 @@ export function Footer() {
             <span>{lang === 'hr' ? 'O aplikaciji i napomena' : 'About & disclaimer'}</span>
           </Link>
           <a
+            href="https://github.com/Crynspier/kadvlak"
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center gap-1 text-[var(--fg-muted)] hover:text-[var(--fg)] hover:underline"
+          >
+            <span>GitHub</span>
+            <ExternalLink size={12} strokeWidth={1.75} aria-hidden="true" />
+          </a>
+          <a
             href="https://www.hzpp.hr"
             target="_blank"
             rel="noreferrer"

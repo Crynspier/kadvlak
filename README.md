@@ -2,6 +2,8 @@
 
 Nezavisna Web + PWA aplikacija otvorenog koda (MIT) za brzi pregled voznog reda, pametnih presjedanja, karte vlakova i obavijesti o stanju u prometu za hrvatske željeznice (HŽPP).
 
+**Aplikacija uživo:** [kadvlak.leon-zjakic.workers.dev](https://kadvlak.leon-zjakic.workers.dev)
+
 > **Pravna napomena:** Kadvlak je nezavisni, neprofitni open-source projekt i **nije službena aplikacija HŽ Putničkog prijevoza d.o.o. (HŽPP)** niti HŽ Infrastrukture. Za prometovanje vlakova, zamjenskih autobusa, kašnjenja, prodaju karata i prigovore isključivo je nadležan HŽPP ([hzpp.hr](https://www.hzpp.hr)). Svi podaci prikazuju se isključivo informativno („kakvi jesu”).
 
 ## Mogućnosti

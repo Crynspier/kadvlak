@@ -1,5 +1,13 @@
 import { Link } from 'react-router-dom';
-import { ArrowLeft, ExternalLink, Scale, ShieldAlert, ShieldCheck, TrainFront } from 'lucide-react';
+import {
+  ArrowLeft,
+  Code2,
+  ExternalLink,
+  Scale,
+  ShieldAlert,
+  ShieldCheck,
+  TrainFront,
+} from 'lucide-react';
 import { formatShortHumanDate } from '../../lib/i18n';
 import { useApp } from '../context/AppContext';
 
@@ -195,6 +203,67 @@ export function AboutPage() {
             ? 'Aplikacija ne koristi korisničke račune, kolačiće za praćenje ni vanjsku analitiku. Nedavne pretrage, odabir teme i jezika spremaju se isključivo lokalno u tvom pregledniku (localStorage). Ako klikneš „Najbliži kolodvor”, tvoja GPS lokacija koristi se samo lokalno na uređaju za izračun udaljenosti i nikada se ne šalje na poslužitelj.'
             : 'This app has no user accounts, tracking cookies, or third-party analytics. Recent searches, theme, and language preferences stay strictly in your browser (localStorage). If you tap "Nearest station", your GPS coordinates stay on-device and are never sent to any server.'}
         </p>
+      </section>
+
+      {/* Author & Open Source Repository */}
+      <section className="flex flex-col gap-2.5 pb-5 border-b border-[var(--border)]">
+        <div className="flex items-center gap-2">
+          <Code2 size={16} strokeWidth={1.75} className="text-[var(--accent-text)]" aria-hidden="true" />
+          <h2 className="text-base font-bold text-[var(--fg)] m-0">
+            {isHr ? 'Autor i izvorni kod' : 'Author & source code'}
+          </h2>
+        </div>
+        <p className="text-xs sm:text-sm text-[var(--fg-muted)] leading-relaxed m-0">
+          {isHr ? (
+            <>
+              Aplikaciju je izradio{' '}
+              <a
+                href="https://github.com/Crynspier"
+                target="_blank"
+                rel="noreferrer"
+                className="font-semibold text-[var(--fg)] hover:underline"
+              >
+                Crynspier
+              </a>{' '}
+              kao nezavisni projekt otvorenog koda pod MIT licencom. Prijedlozi, prijave grešaka i
+              doprinosi dobrodošli su na GitHubu.
+            </>
+          ) : (
+            <>
+              Built by{' '}
+              <a
+                href="https://github.com/Crynspier"
+                target="_blank"
+                rel="noreferrer"
+                className="font-semibold text-[var(--fg)] hover:underline"
+              >
+                Crynspier
+              </a>{' '}
+              as an independent open-source project under the MIT License. Bug reports, suggestions,
+              and pull requests are welcome on GitHub.
+            </>
+          )}
+        </p>
+        <div className="flex flex-wrap items-center gap-4 text-xs">
+          <a
+            href="https://github.com/Crynspier/kadvlak"
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center gap-1 font-semibold text-[var(--accent-text)] hover:underline"
+          >
+            <span>github.com/Crynspier/kadvlak</span>
+            <ExternalLink size={12} strokeWidth={1.75} aria-hidden="true" />
+          </a>
+          <a
+            href="https://github.com/Crynspier/kadvlak/issues"
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center gap-1 text-[var(--fg-muted)] hover:text-[var(--fg)] hover:underline"
+          >
+            <span>{isHr ? 'Prijavi grešku ili prijedlog' : 'Report an issue'}</span>
+            <ExternalLink size={12} strokeWidth={1.75} aria-hidden="true" />
+          </a>
+        </div>
       </section>
 
       {/* Sources & Open Source License */}

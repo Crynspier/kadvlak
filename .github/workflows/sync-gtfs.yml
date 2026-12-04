@@ -43,15 +43,3 @@ jobs:
           else
             echo "No schedule or alert changes today."
           fi
-
-      - name: Deploy to Cloudflare Workers & Pages (when secrets configured)
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: |
-          if [ -n "$CLOUDFLARE_API_TOKEN" ]; then
-            npm run deploy
-            npx wrangler pages deploy dist --project-name=kadvlak --branch=main
-          else
-            echo "Skipping Cloudflare deploy (CLOUDFLARE_API_TOKEN not set)."
-          fi

@@ -131,17 +131,21 @@ async function getCachedLiveTelemetry(
 
     const updatedAt = new Date().toISOString();
 
-    // Hydrate today's confirmed-station trails from D1 once per isolate/day, then merge current live stops
+    // Sync today's confirmed-station trails from D1 on every 45s refresh (keeps all Cloudflare PoPs in sync!)
     if (Object.keys(live).length > 0) {
       if (cachedTrailsDate !== clock.dateStr) {
-        cachedTrailsByTrain = env.DB
-          ? await loadTodayConfirmedTrailsFromD1(env.DB, clock.dateStr)
-          : {};
+        cachedTrailsByTrain = {};
         cachedTrailsDate = clock.dateStr;
       }
+      const dbTrails = env.DB
+        ? await loadTodayConfirmedTrailsFromD1(env.DB, clock.dateStr)
+        : {};
       const b = bundleForLearning ?? (await getWorkerScheduleBundle(env, originUrl));
       for (const [tn, item] of Object.entries(live)) {
-        const existingTrail = cachedTrailsByTrain[tn] ? { ...cachedTrailsByTrain[tn] } : {};
+        const existingTrail: Record<string, ConfirmedStopRecord> = {
+          ...(dbTrails[tn] ?? {}),
+          ...(cachedTrailsByTrain[tn] ?? {}),
+        };
         if (b && item.confirmedStopName && item.delayMinutes !== null) {
           const m = findTripForTrainOnDate(b, tn, clock.dateStr);
           if (m && m.activeToday) {

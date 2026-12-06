@@ -717,8 +717,8 @@ describe('RAPTOR multi-hop routing & transfer risk', () => {
       },
     };
 
-    // With live confirmation at Koprivnica (Delay: 0): live fact wins at Koprivnica (no train prior applied!),
-    // while learned +4m drift smoothly calibrates downstream Kloštar (+1.1m) & Osijek (+4m)!
+    // With live confirmation at Koprivnica (Delay: 0): official timetable stays safe & uncrossed (900 at Osijek),
+    // while learned +4m drift is exposed as a dual `typicalTimeMin` (904) and calibrates moving-dot pace!
     const liveAtKc = parseHzppLivePayload(
       { '2019': { TrainNumber: 2019, Station: 'Koprivnica', Delay: 0, FinishedAt: null, Status: null } },
       '2026-12-06T13:15:00Z',
@@ -735,12 +735,14 @@ describe('RAPTOR multi-hop routing & transfer risk', () => {
       { learned },
     );
     expect(snapLiveLearned.timeline[1].estimatedArrMin).toBe(780); // Live 0m at Koprivnica preserved!
-    expect(snapLiveLearned.timeline[2].estimatedArrMin).toBeGreaterThan(820.9); // ~821.09
-    expect(snapLiveLearned.timeline[3].estimatedArrMin).toBe(904); // +4m at Osijek
+    expect(snapLiveLearned.timeline[2].estimatedArrMin).toBe(820); // Official time NEVER overwritten by habit!
+    expect(snapLiveLearned.timeline[3].estimatedArrMin).toBe(900); // Official time stays 900 so passenger never misses train!
+    expect(snapLiveLearned.timeline[3].typicalDeltaMin).toBe(4);
+    expect(snapLiveLearned.timeline[3].typicalTimeMin).toBe(904); // Dual informational "obično ~15:04"
     expect(snapLiveLearned.learnedAdjustmentMin).toBe(4);
     expect(snapLiveLearned.learnedSamples).toBe(10);
 
-    // Without live feed: historical train prior (+5m) shifts estimated arrival while staying honest (isLiveConfirmed=false)
+    // Without live feed: official timetable stays 780 (NEVER overwritten!), while dual typicalTimeMin shows 785 (+5m)
     const snapPrior = computeTrainSnapshot(
       bundle,
       tripIdx,
@@ -754,7 +756,9 @@ describe('RAPTOR multi-hop routing & transfer risk', () => {
     );
     expect(snapPrior.isLiveConfirmed).toBe(false);
     expect(snapPrior.provenance).toBe('schedule_estimate');
-    expect(snapPrior.timeline[1].estimatedArrMin).toBe(785); // 780 + 5m learned prior
+    expect(snapPrior.timeline[1].estimatedDepMin).toBe(790); // Official timetable untouched!
+    expect(snapPrior.timeline[1].typicalDeltaMin).toBe(5);
+    expect(snapPrior.timeline[1].typicalTimeMin).toBe(795); // Dual informational hint (790 + 5m)
     expect(snapPrior.learnedSamples).toBe(10);
   });
 

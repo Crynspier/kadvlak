@@ -42,8 +42,12 @@ export interface StopTimelineEntry {
   scheduledDepMin: number;
   estimatedArrMin: number;
   estimatedDepMin: number;
-  /** Signed cumulative delay at this stop in minutes (+ late, 0 on time, - early) */
+  /** Signed cumulative delay at this stop in minutes (+ late, 0 on time, - early), strictly from today's official/live data */
   delayMin: number;
+  /** Optional historical learned offset in minutes (NEVER overwrites official/live timetable!) */
+  typicalDeltaMin?: number;
+  /** Optional historical typical arrival/departure time in minutes (dual informational label only) */
+  typicalTimeMin?: number | null;
   /** True ONLY when backed by an official live feed arrival/departure report */
   confirmed: boolean;
   status: 'passed' | 'current' | 'upcoming';
@@ -405,8 +409,10 @@ export function computeTrainSnapshot(
     learnedBundle,
   );
 
-  // Never smear a later confirmed station's live delay backwards onto earlier unconfirmed stops!
-  // Anchor at either the matched trip stop (`hzppAnchorPos`) OR the express passing-through segment (`passingAnchorPos`).
+  // Never smear a later confirmed station's live delay backwards onto earlier unconfirmed stops,
+  // and NEVER overwrite official timetable times with historical learned habits (passenger safety!).
+  // Historical learned profiles are kept separately (`typicalDeltaMin` / `typicalTimeMin`) for dual labels
+  // and smoother map motion between confirmed stations.
   let runningDelay =
     hasPerStopLive || effectiveAnchorPos >= 0
       ? 0
@@ -414,12 +420,14 @@ export function computeTrainSnapshot(
         ? live.delayMinutes
         : noticeDelay > 0
           ? noticeDelay
-          : learnedPriorDelay;
+          : 0;
 
   const computedArr: number[] = new Array(trip.s.length);
   const computedDep: number[] = new Array(trip.s.length);
   const stopDelayMin: number[] = new Array(trip.s.length);
   const stopConfirmed: boolean[] = new Array(trip.s.length);
+  const stopTypicalDelta: number[] = new Array(trip.s.length).fill(0);
+  let cumulativeLearnedDelta = learnedPriorDelay;
 
   for (let i = 0; i < trip.s.length; i++) {
     const stop = bundle.stops[trip.s[i]];
@@ -432,8 +440,11 @@ export function computeTrainSnapshot(
     const schedDep = trip.d[i];
     const schedDwell = Math.max(0, schedDep - schedArr);
     const learnedEdgeDelta = i > learningAnchorPos ? learnedEdges.edgeDeltaMin[i] : 0;
+    if (i > learningAnchorPos) {
+      cumulativeLearnedDelta += learnedEdgeDelta;
+    }
 
-    // 1. Arrival at stop i
+    // 1. Arrival at stop i (strictly official timetable + today's real live/notice delay)
     let estArr: number;
     if (upd && typeof upd.actualArrivalMin === 'number') {
       estArr = upd.actualArrivalMin;
@@ -443,7 +454,7 @@ export function computeTrainSnapshot(
       estArr = schedArr + runningDelay;
     } else if ((isHzppAnchor || isPassingAnchor) && live && live.delayMinutes !== null) {
       // Anchor to the official HŽPP delay right at the confirmed station (or passing segment)
-      // so upstream stops stay clean and downstream stops propagate forward with layover recovery & learned drift.
+      // so upstream stops stay clean and downstream stops propagate forward with layover recovery.
       runningDelay = live.delayMinutes;
       estArr = schedArr + runningDelay;
       // If HŽPP already reports the train at this exact stop earlier than scheduled, reflect early arrival immediately
@@ -465,7 +476,6 @@ export function computeTrainSnapshot(
       runningDelay = trailRec.delayMin;
       estArr = schedArr + runningDelay;
     } else {
-      runningDelay += learnedEdgeDelta;
       estArr = schedArr + runningDelay;
     }
 
@@ -515,6 +525,9 @@ export function computeTrainSnapshot(
 
     computedArr[i] = Math.round(estArr * 100) / 100;
     computedDep[i] = Math.round(estDep * 100) / 100;
+    if (i > learningAnchorPos || (!hasTripLive && learnedPriorDelay !== 0)) {
+      stopTypicalDelta[i] = Math.round(cumulativeLearnedDelta * 10) / 10;
+    }
     stopDelayMin[i] =
       isBeforeAnchor
         ? trailRec
@@ -577,6 +590,8 @@ export function computeTrainSnapshot(
       segmentSpeedKmh = Math.round((segKm / (segMin / 60)) * 10) / 10;
     }
 
+    const typDelta = stopTypicalDelta[i];
+    const baseTimeForTypical = i === trip.s.length - 1 ? estArr : estDep;
     timeline.push({
       stopIdx: trip.s[i],
       stopId: stop.id,
@@ -588,6 +603,12 @@ export function computeTrainSnapshot(
       estimatedArrMin: estArr,
       estimatedDepMin: estDep,
       delayMin: stopDelayMin[i],
+      ...(Math.abs(typDelta) >= 1 && status === 'upcoming'
+        ? {
+            typicalDeltaMin: Math.round(typDelta),
+            typicalTimeMin: Math.round(baseTimeForTypical + typDelta),
+          }
+        : {}),
       confirmed: stopConfirmed[i],
       status,
       segmentSpeedKmh,
@@ -671,9 +692,14 @@ export function computeTrainSnapshot(
       if (i < timeline.length - 1) {
         const next = timeline[i + 1];
         if (nowMin > cur.estimatedDepMin && nowMin < next.estimatedArrMin) {
-          const frac =
-            (nowMin - cur.estimatedDepMin) /
-            Math.max(1, next.estimatedArrMin - cur.estimatedDepMin);
+          // Calibrate moving-dot pace on this active segment using learned segment duration
+          // without ever altering the official timetable displayed to passengers!
+          const segLearnedDelta = i + 1 > learningAnchorPos ? learnedEdges.edgeDeltaMin[i + 1] : 0;
+          const calibratedSegDur = Math.max(
+            1,
+            next.estimatedArrMin - cur.estimatedDepMin + segLearnedDelta,
+          );
+          const frac = Math.max(0, Math.min(1, (nowMin - cur.estimatedDepMin) / calibratedSegDur));
           // If this segment is covered by an active replacement bus with an OSRM main-road route,
           // glide the estimated marker along the main road instead of the closed rail track!
           isCurrentlyBus = isEdgeBusReplaced(cur.stopId, next.stopId);

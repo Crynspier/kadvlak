@@ -509,12 +509,12 @@ export function TrainPage() {
 
         <p className="text-xs text-[var(--fg-subtle)]">
           {provenanceLabel}
-          {snapshot.learnedSamples > 0 && Math.abs(snapshot.learnedAdjustmentMin) >= 0.4 && (
+          {snapshot.learnedSamples > 0 && Math.abs(snapshot.learnedAdjustmentMin) >= 1 && (
             <>
               {' · '}
               {lang === 'hr'
-                ? `Kalibrirano po ${snapshot.learnedSamples}+ vožnji (${snapshot.learnedAdjustmentMin > 0 ? '+' : ''}${snapshot.learnedAdjustmentMin} min)`
-                : `Calibrated from ${snapshot.learnedSamples}+ runs (${snapshot.learnedAdjustmentMin > 0 ? '+' : ''}${snapshot.learnedAdjustmentMin} min)`}
+                ? `Povijesni trend (${snapshot.learnedSamples}+ vožnji): obično ${snapshot.learnedAdjustmentMin > 0 ? '+' : ''}${Math.round(snapshot.learnedAdjustmentMin)} min · službeni vozni red ostaje nepromijenjen`
+                : `Historical trend (${snapshot.learnedSamples}+ runs): typically ${snapshot.learnedAdjustmentMin > 0 ? '+' : ''}${Math.round(snapshot.learnedAdjustmentMin)} min · official timetable unchanged`}
             </>
           )}
           {scopeRange && (
@@ -962,6 +962,21 @@ export function TrainPage() {
                           >
                             {stop.delayMin > 0 ? `+${stop.delayMin}m` : `${stop.delayMin}m`}
                           </span>
+                        </div>
+                      ) : stop.typicalTimeMin !== null &&
+                        stop.typicalTimeMin !== undefined &&
+                        stop.typicalDeltaMin !== undefined &&
+                        Math.abs(stop.typicalDeltaMin) >= 2 ? (
+                        <div
+                          className="text-[10px] text-[var(--fg-subtle)]"
+                          title={
+                            lang === 'hr'
+                              ? 'Povijesni prosjek prethodnih vožnji — uvijek dođi na stanicu po službenom vremenu gore.'
+                              : 'Historical average from prior runs — always arrive by the official time above.'
+                          }
+                        >
+                          {lang === 'hr' ? 'obično ~' : 'typ. ~'}
+                          {formatMinutesHHMM(stop.typicalTimeMin)}
                         </div>
                       ) : null}
                     </div>

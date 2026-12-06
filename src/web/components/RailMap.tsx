@@ -241,7 +241,10 @@ function buildLastStopData(
         features: [
           {
             type: 'Feature',
-            properties: { name: curLastStop.name },
+            properties: {
+              name: curLastStop.name,
+              confirmed: curLastStop.confirmed ? 1 : 0,
+            },
             geometry: { type: 'Point', coordinates: [curLastStop.lon, curLastStop.lat] },
           },
         ],
@@ -324,6 +327,8 @@ export function RailMap({
   const popupRef = useRef<maplibregl.Popup | null>(null);
   const loadedRef = useRef(false);
   const inViewportRef = useRef(true);
+  const renderedTrainPosRef = useRef<Map<string, [number, number]>>(new Map());
+  const glideRafRef = useRef<number | null>(null);
   const lastFitKeyRef = useRef<string | undefined>(undefined);
   const onSelectRef = useRef(onSelectTrain);
   onSelectRef.current = onSelectTrain;
@@ -628,7 +633,7 @@ export function RailMap({
       },
     });
 
-    // 6. Last passed / confirmed station ring
+    // 6. Last passed station ring: solid green ONLY when officially live-confirmed, muted slate when schedule-estimated
     map.addSource('last-stop-marker', { type: 'geojson', data: buildLastStopData(cur.lastStopCoord) });
     map.addLayer({
       id: 'last-stop-ring',
@@ -637,8 +642,14 @@ export function RailMap({
       paint: {
         'circle-radius': 9,
         'circle-color': 'transparent',
-        'circle-stroke-width': 2.5,
-        'circle-stroke-color': isDark ? '#2FB36D' : '#177B47',
+        'circle-stroke-width': ['case', ['==', ['get', 'confirmed'], 1], 2.6, 2.0],
+        'circle-stroke-color': [
+          'case',
+          ['==', ['get', 'confirmed'], 1],
+          isDark ? '#2FB36D' : '#177B47',
+          isDark ? '#94A3B8' : '#64748B',
+        ],
+        'circle-stroke-opacity': ['case', ['==', ['get', 'confirmed'], 1], 0.98, 0.72],
       },
     });
 
@@ -859,6 +870,10 @@ export function RailMap({
     return () => {
       loadedRef.current = false;
       if (dashTimer !== null) window.clearInterval(dashTimer);
+      if (glideRafRef.current !== null) {
+        window.cancelAnimationFrame(glideRafRef.current);
+        glideRafRef.current = null;
+      }
       if (popupRef.current) popupRef.current.remove();
       if (import.meta.env.DEV) {
         const w = window as unknown as { __kadvlakMap?: maplibregl.Map };
@@ -929,7 +944,72 @@ export function RailMap({
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !loadedRef.current) return;
-    updateGeoJsonSource(map, 'active-trains', buildTrainsData(trains, selectedTrainNumber));
+
+    if (glideRafRef.current !== null) {
+      window.cancelAnimationFrame(glideRafRef.current);
+      glideRafRef.current = null;
+    }
+
+    const prevMap = renderedTrainPosRef.current;
+    const prefersReduced =
+      typeof window !== 'undefined' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    // Detect if any train was re-anchored by a delay/early-arrival update (60 m .. 30 km jump)
+    // and smoothly ease it over 1.2 s so the marker never teleports abruptly!
+    const transitions = new Map<string, { from: [number, number]; to: [number, number] }>();
+    if (!prefersReduced && !document.hidden && inViewportRef.current) {
+      for (const tr of trains) {
+        const prev = prevMap.get(tr.trainNumber);
+        if (!prev) continue;
+        const jumpM = approxDistMeters(prev[1], prev[0], tr.lat, tr.lon);
+        if (jumpM > 60 && jumpM < 30_000) {
+          transitions.set(tr.trainNumber, { from: prev, to: [tr.lon, tr.lat] });
+        }
+      }
+    }
+
+    if (transitions.size === 0) {
+      const nextMap = new Map<string, [number, number]>();
+      for (const tr of trains) nextMap.set(tr.trainNumber, [tr.lon, tr.lat]);
+      renderedTrainPosRef.current = nextMap;
+      updateGeoJsonSource(map, 'active-trains', buildTrainsData(trains, selectedTrainNumber));
+      return;
+    }
+
+    const durationMs = 1200;
+    const startTs = performance.now();
+    const step = (nowTs: number) => {
+      const rawT = Math.min(1, (nowTs - startTs) / durationMs);
+      const eased = 1 - (1 - rawT) ** 3;
+      const frameMap = new Map<string, [number, number]>();
+      const interpolated = trains.map((tr) => {
+        const anim = transitions.get(tr.trainNumber);
+        if (!anim) {
+          frameMap.set(tr.trainNumber, [tr.lon, tr.lat]);
+          return tr;
+        }
+        const lon = anim.from[0] + (anim.to[0] - anim.from[0]) * eased;
+        const lat = anim.from[1] + (anim.to[1] - anim.from[1]) * eased;
+        frameMap.set(tr.trainNumber, [lon, lat]);
+        return { ...tr, lon, lat };
+      });
+      renderedTrainPosRef.current = frameMap;
+      updateGeoJsonSource(map, 'active-trains', buildTrainsData(interpolated, selectedTrainNumber));
+      if (rawT < 1 && loadedRef.current) {
+        glideRafRef.current = window.requestAnimationFrame(step);
+      } else {
+        glideRafRef.current = null;
+      }
+    };
+    glideRafRef.current = window.requestAnimationFrame(step);
+
+    return () => {
+      if (glideRafRef.current !== null) {
+        window.cancelAnimationFrame(glideRafRef.current);
+        glideRafRef.current = null;
+      }
+    };
   }, [trains, selectedTrainNumber]);
 
   // Fit bounds ONLY when `fitKey` changes (so 1-second real-time train motion never hijacks zoom/pan!)
@@ -978,8 +1058,20 @@ export function RailMap({
             {lang === 'hr' ? 'Predviđena lokacija (u pokretu)' : 'Live predicted position'}
           </span>
           <span className="inline-flex items-center gap-1.5">
-            <span className="w-2.5 h-2.5 rounded-full border-2 border-[var(--status-ok)] inline-block" />
-            {lang === 'hr' ? 'Zadnja stanica' : 'Last stop'}
+            <span
+              className={`w-2.5 h-2.5 rounded-full border-2 inline-block ${
+                lastStopCoord?.confirmed
+                  ? 'border-[var(--status-ok)]'
+                  : 'border-[#94A3B8]'
+              }`}
+            />
+            {lastStopCoord?.confirmed
+              ? lang === 'hr'
+                ? 'Potvrđena stanica'
+                : 'Confirmed stop'
+              : lang === 'hr'
+                ? 'Zadnja stanica (procjena)'
+                : 'Last stop (estimated)'}
           </span>
           {hasBusRouteLegend && (
             <span className="inline-flex items-center gap-1.5">

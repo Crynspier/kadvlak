@@ -647,7 +647,7 @@ export function HomePage() {
 
           <p className="text-xs text-[var(--fg-subtle)]">
             {t.provenanceEstimate} · {formatHumanDate(clock.dateStr, lang)} ·{' '}
-            <span className="mono">{formatMinutesHHMM(clock.minutesOfDay)}</span>
+            <span className="mono">{formatMinutesHHMM(Math.floor(effectiveNowMin))}</span>
           </p>
         </div>
 

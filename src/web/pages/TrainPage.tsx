@@ -575,6 +575,17 @@ export function TrainPage() {
             <div className="mono text-lg font-bold text-[var(--status-danger)]">
               +{snapshot.delayMinutes} min
             </div>
+          ) : snapshot.delayMinutes !== null && snapshot.delayMinutes < 0 ? (
+            <div className="mono text-lg font-bold text-[var(--status-ok)]">
+              {snapshot.delayMinutes} min{' '}
+              <span className="text-xs font-medium">
+                ({lang === 'hr' ? 'ranije' : 'early'})
+              </span>
+            </div>
+          ) : snapshot.isLiveConfirmed && snapshot.delayMinutes === 0 ? (
+            <div className="text-sm font-semibold text-[var(--status-ok)] pt-0.5">
+              {lang === 'hr' ? 'Na vrijeme (potvrđeno)' : 'On time (confirmed)'}
+            </div>
           ) : (
             <div className="text-sm font-medium text-[var(--fg-muted)] pt-0.5">
               {t.provenanceNoLive}
@@ -827,11 +838,30 @@ export function TrainPage() {
                               : 'text-[var(--fg)]'
                         }`}
                       >
-                        {formatMinutesHHMM(stop.estimatedDepMin)}
+                        {formatMinutesHHMM(
+                          idx === snapshot.timeline.length - 1
+                            ? stop.estimatedArrMin
+                            : stop.estimatedDepMin,
+                        )}
                       </div>
-                      {snapshot.delayMinutes && snapshot.delayMinutes > 0 ? (
-                        <div className="text-[11px] text-[var(--fg-subtle)] line-through">
-                          {formatMinutesHHMM(stop.scheduledDepMin)}
+                      {stop.delayMin !== 0 ? (
+                        <div className="flex items-center justify-end gap-1 text-[11px]">
+                          <span className="text-[var(--fg-subtle)] line-through">
+                            {formatMinutesHHMM(
+                              idx === snapshot.timeline.length - 1
+                                ? stop.scheduledArrMin
+                                : stop.scheduledDepMin,
+                            )}
+                          </span>
+                          <span
+                            className={
+                              stop.delayMin > 0
+                                ? 'text-[var(--status-danger)] font-semibold'
+                                : 'text-[var(--status-ok)] font-semibold'
+                            }
+                          >
+                            {stop.delayMin > 0 ? `+${stop.delayMin}m` : `${stop.delayMin}m`}
+                          </span>
                         </div>
                       ) : null}
                     </div>

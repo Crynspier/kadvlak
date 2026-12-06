@@ -155,7 +155,7 @@ export function MapPage() {
           <p className="text-xs text-[var(--fg-muted)] mt-0.5">
             <span className="mono font-semibold text-[var(--fg)]">{filtered.length}</span>{' '}
             {t.activeTrainsNow} · {t.provenanceEstimate} ({formatHumanDate(clock.dateStr, lang)},{' '}
-            <span className="mono">{formatMinutesHHMM(clock.minutesOfDay)}</span>)
+            <span className="mono">{formatMinutesHHMM(Math.floor(effectiveMin))}</span>)
           </p>
         </div>
 

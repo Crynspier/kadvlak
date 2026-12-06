@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { parseGtfsRtJsonPayload } from '../realtime/provider';
 import {
   classifyTrainCategory,
   describeTrainAmenities,
@@ -457,5 +458,88 @@ describe('RAPTOR multi-hop routing & transfer risk', () => {
       expect(gapStartM).toBeLessThan(5);
       expect(gapEndM).toBeLessThan(5);
     }
+  });
+
+  it('propagates cumulative delays with layover recovery and handles early arrivals cleanly', () => {
+    const bundle = createSyntheticBundle();
+    // Add a 4-stop synthetic trip with a 10-min layover at Koprivnica (780 -> 790)
+    bundle.trips.push({
+      n: '9999',
+      r: 0,
+      b: 1,
+      w: 1,
+      s: [0, 1, 2, 3],
+      a: [720, 780, 820, 900],
+      d: [720, 790, 820, 900],
+      c: [[20260101, 20261231, 127]],
+      km: 200,
+    });
+    const tripIdx = bundle.trips.length - 1;
+
+    // 1. Without live telemetry: strictly schedule estimate (never marked confirmed)
+    const estOnly = computeTrainSnapshot(bundle, tripIdx, '2026-12-06', 785, true);
+    expect(estOnly.isLiveConfirmed).toBe(false);
+    expect(estOnly.timeline.every((s) => !s.confirmed)).toBe(true);
+
+    // 2. Live GTFS-RT: +12 min late into Koprivnica (10-min layover trims to 2-min dwell -> +4 min downstream!)
+    const parsedLate = parseGtfsRtJsonPayload(
+      {
+        entity: [
+          {
+            trip_update: {
+              trip: { trip_id: 'T9999' },
+              stop_time_update: [{ stop_id: 's-kc', arrival: { delay: 12 * 60 } }],
+            },
+            vehicle: { trip: { trip_id: 'T9999' }, stop_id: 's-kc' },
+          },
+        ],
+      },
+      '2026-12-06T12:12:00Z',
+    );
+    const snapLate = computeTrainSnapshot(
+      bundle,
+      tripIdx,
+      '2026-12-06',
+      792,
+      true,
+      [],
+      parsedLate['9999'],
+    );
+    expect(snapLate.isLiveConfirmed).toBe(true);
+    expect(snapLate.timeline[1].confirmed).toBe(true);
+    expect(snapLate.timeline[1].estimatedArrMin).toBe(792); // 780 + 12
+    expect(snapLate.timeline[1].estimatedDepMin).toBe(794); // 792 + 2 min dwell recovery (recovered 8 min!)
+    expect(snapLate.timeline[2].estimatedArrMin).toBe(824); // +4 min cumulative
+    expect(snapLate.timeline[3].estimatedArrMin).toBe(904); // +4 min cumulative
+
+    // 3. Live GTFS-RT: early arrival (-4 min into Koprivnica) re-anchors arrival early while holding departure at 790
+    const parsedEarly = parseGtfsRtJsonPayload(
+      {
+        entity: [
+          {
+            trip_update: {
+              trip: { trip_id: 'T9999' },
+              stop_time_update: [{ stop_id: 's-kc', arrival: { delay: -4 * 60 } }],
+            },
+          },
+        ],
+      },
+      '2026-12-06T11:57:00Z',
+    );
+    const snapEarly = computeTrainSnapshot(
+      bundle,
+      tripIdx,
+      '2026-12-06',
+      777, // 3 min BEFORE scheduled arrival 780, but train already arrived at 776!
+      true,
+      [],
+      parsedEarly['9999'],
+    );
+    expect(snapEarly.timeline[1].estimatedArrMin).toBe(776);
+    expect(snapEarly.timeline[1].estimatedDepMin).toBe(790); // Holds until scheduled departure!
+    expect(snapEarly.timeline[1].status).toBe('current');
+    expect(snapEarly.currentPositionLabel).toBe('Koprivnica');
+    expect(snapEarly.delayMinutes).toBe(-4);
+    expect(snapEarly.timeline[2].estimatedArrMin).toBe(820); // Back on schedule after holding at Koprivnica
   });
 });

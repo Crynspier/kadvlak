@@ -17,6 +17,7 @@ import type {
   BusBoardingPoint,
   CompactTrip,
   DataProvenance,
+  LiveStopTimeUpdate,
   LiveTrainTelemetry,
   ScheduleBundle,
   ServiceAlert,
@@ -35,6 +36,10 @@ export interface StopTimelineEntry {
   scheduledDepMin: number;
   estimatedArrMin: number;
   estimatedDepMin: number;
+  /** Signed cumulative delay at this stop in minutes (+ late, 0 on time, - early) */
+  delayMin: number;
+  /** True ONLY when backed by an official live feed arrival/departure report */
+  confirmed: boolean;
   status: 'passed' | 'current' | 'upcoming';
   segmentSpeedKmh: number | null;
 }
@@ -234,21 +239,110 @@ export function computeTrainSnapshot(
     0,
   );
 
-  let delayMinutes: number | null = null;
   let provenance: DataProvenance = 'schedule_estimate';
   let isLiveConfirmed = false;
-  if (live && live.provenance === 'live_npt' && live.delayMinutes !== null) {
-    delayMinutes = live.delayMinutes;
+  const hasPerStopLive = Boolean(
+    live && live.provenance === 'live_npt' && live.stopTimeUpdates && live.stopTimeUpdates.length > 0,
+  );
+  const hasTripLive = Boolean(
+    live &&
+      live.provenance === 'live_npt' &&
+      (live.delayMinutes !== null || hasPerStopLive || live.lat !== null || live.confirmedStopId),
+  );
+
+  if (hasTripLive) {
     provenance = 'live_npt';
     isLiveConfirmed = true;
   } else if (noticeDelay > 0 || matchedAlerts.length > 0) {
-    delayMinutes = noticeDelay > 0 ? noticeDelay : null;
     provenance = 'hzpp_notice';
   }
 
-  const effectiveDelay = delayMinutes ?? 0;
-  const startMin = trip.d[0] + effectiveDelay;
-  const endMin = trip.a[trip.a.length - 1] + effectiveDelay;
+  // Index any official GTFS-RT per-stop updates by stopId and stopSequence
+  const updateByStopId = new Map<string, LiveStopTimeUpdate>();
+  const updateBySeq = new Map<number, LiveStopTimeUpdate>();
+  if (hasPerStopLive && live?.stopTimeUpdates) {
+    for (const u of live.stopTimeUpdates) {
+      if (u.stopId) updateByStopId.set(u.stopId, u);
+      if (typeof u.stopSequence === 'number') updateBySeq.set(u.stopSequence, u);
+    }
+  }
+
+  // Cumulative delay propagation (+ late, - early) with dwell recovery at long layovers
+  // and real railway rule: an early arrival waits until scheduled departure unless live feed confirms early departure.
+  let runningDelay = hasPerStopLive
+    ? 0
+    : hasTripLive && live?.delayMinutes !== null && live?.delayMinutes !== undefined
+      ? live.delayMinutes
+      : noticeDelay > 0
+        ? noticeDelay
+        : 0;
+
+  const computedArr: number[] = new Array(trip.s.length);
+  const computedDep: number[] = new Array(trip.s.length);
+  const stopDelayMin: number[] = new Array(trip.s.length);
+  const stopConfirmed: boolean[] = new Array(trip.s.length);
+
+  for (let i = 0; i < trip.s.length; i++) {
+    const stop = bundle.stops[trip.s[i]];
+    const upd = updateByStopId.get(stop.id) ?? updateBySeq.get(i) ?? updateBySeq.get(i + 1);
+    const schedArr = trip.a[i];
+    const schedDep = trip.d[i];
+    const schedDwell = Math.max(0, schedDep - schedArr);
+
+    // 1. Arrival at stop i
+    let estArr: number;
+    if (upd && typeof upd.actualArrivalMin === 'number') {
+      estArr = upd.actualArrivalMin;
+      runningDelay = Math.round(estArr - schedArr);
+    } else if (upd && typeof upd.arrivalDelayMin === 'number') {
+      runningDelay = upd.arrivalDelayMin;
+      estArr = schedArr + runningDelay;
+    } else {
+      estArr = schedArr + runningDelay;
+    }
+
+    // Keep arrival monotonic relative to previous departure
+    if (i > 0) {
+      const minNextArr =
+        trip.a[i] > trip.d[i - 1] ? computedDep[i - 1] + 1 : computedDep[i - 1];
+      if (estArr < minNextArr) estArr = minNextArr;
+    }
+    const arrDelayHere = Math.round(estArr - schedArr);
+
+    // 2. Departure from stop i
+    let estDep: number;
+    if (upd && typeof upd.actualDepartureMin === 'number') {
+      estDep = Math.max(estArr, upd.actualDepartureMin);
+      runningDelay = Math.round(estDep - schedDep);
+    } else if (upd && typeof upd.departureDelayMin === 'number') {
+      runningDelay = upd.departureDelayMin;
+      estDep = Math.max(estArr, schedDep + runningDelay);
+    } else if (i === trip.s.length - 1) {
+      // Final destination: preserve early or late arrival directly
+      estDep = estArr;
+    } else if (runningDelay < 0) {
+      // Early arrival at an intermediate stop: train holds until scheduled departure time
+      estDep = Math.max(estArr, schedDep);
+      runningDelay = Math.round(estDep - schedDep);
+    } else if (runningDelay > 0 && schedDwell > 2) {
+      // Dwell recovery: late trains can trim long scheduled layovers down to a 2-min minimum dwell
+      estDep = Math.max(schedDep, estArr + 2);
+      runningDelay = Math.round(estDep - schedDep);
+    } else {
+      estDep = Math.max(estArr, schedDep + runningDelay);
+      runningDelay = Math.round(estDep - schedDep);
+    }
+
+    computedArr[i] = estArr;
+    computedDep[i] = estDep;
+    stopDelayMin[i] = i === trip.s.length - 1 || arrDelayHere !== 0 ? arrDelayHere : runningDelay;
+    stopConfirmed[i] = Boolean(
+      isLiveConfirmed && (upd || (live?.confirmedStopId && live.confirmedStopId === stop.id)),
+    );
+  }
+
+  const startMin = computedDep[0];
+  const endMin = computedArr[trip.s.length - 1];
 
   let runState: TrainRunState;
   if (!activeToday) {
@@ -264,8 +358,8 @@ export function computeTrainSnapshot(
   const timeline: StopTimelineEntry[] = [];
   for (let i = 0; i < trip.s.length; i++) {
     const stop = bundle.stops[trip.s[i]];
-    const estArr = trip.a[i] + effectiveDelay;
-    const estDep = trip.d[i] + effectiveDelay;
+    const estArr = computedArr[i];
+    const estDep = computedDep[i];
     let status: 'passed' | 'current' | 'upcoming' = 'upcoming';
     if (runState === 'finished') {
       status = 'passed';
@@ -292,9 +386,26 @@ export function computeTrainSnapshot(
       scheduledDepMin: trip.d[i],
       estimatedArrMin: estArr,
       estimatedDepMin: estDep,
+      delayMin: stopDelayMin[i],
+      confirmed: stopConfirmed[i],
       status,
       segmentSpeedKmh,
     });
+  }
+
+  // Determine the active signed delay shown in telemetry (supports both +late and -early!)
+  let delayMinutes: number | null = null;
+  if (isLiveConfirmed) {
+    const activeEntry =
+      timeline.find((s) => s.status === 'current') ??
+      timeline.find((s) => s.status === 'upcoming') ??
+      timeline[timeline.length - 1];
+    delayMinutes =
+      activeEntry !== undefined
+        ? activeEntry.delayMin
+        : live?.delayMinutes ?? 0;
+  } else if (noticeDelay > 0) {
+    delayMinutes = noticeDelay;
   }
 
   let lat = originStop.lat;
@@ -503,8 +614,10 @@ export function getAllActiveTrains(
     const trip = bundle.trips[i];
     if (!isTripActiveOnDate(trip, dateNum, weekdayBit)) continue;
     const live = liveByTrain?.[trip.n];
-    const start = trip.d[0];
-    const end = trip.a[trip.a.length - 1] + (live?.delayMinutes ?? 0);
+    // Wide coarse window handles early arrivals (-30m) and large delays (+180m);
+    // computeTrainSnapshot enforces the exact active window from cumulative per-stop times.
+    const start = trip.d[0] - 30;
+    const end = trip.a[trip.a.length - 1] + Math.max(0, live?.delayMinutes ?? 0) + 180;
     if (nowMin < start || nowMin > end) continue;
 
     const snap = computeTrainSnapshot(

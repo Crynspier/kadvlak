@@ -146,11 +146,31 @@ export interface TrainDelayHistory {
   }>;
 }
 
+export interface LiveStopTimeUpdate {
+  /** GTFS stop_id when published */
+  stopId?: string;
+  /** 0-based stop sequence fallback when stopId is omitted */
+  stopSequence?: number;
+  /** Arrival delay in minutes (positive = late, negative = early) */
+  arrivalDelayMin?: number | null;
+  /** Departure delay in minutes (positive = late, negative = early) */
+  departureDelayMin?: number | null;
+  /** Confirmed/actual arrival time in minutes since 00:00 */
+  actualArrivalMin?: number | null;
+  /** Confirmed/actual departure time in minutes since 00:00 */
+  actualDepartureMin?: number | null;
+}
+
 export interface LiveTrainTelemetry {
   trainNumber: string;
+  /** Signed delay in minutes: positive = late, 0 = on time, negative = early */
   delayMinutes: number | null;
   lat: number | null;
   lon: number | null;
+  /** Last confirmed passed/arrived GTFS stop_id when published by official live feed */
+  confirmedStopId?: string | null;
+  /** Ordered per-stop live arrival/departure updates (GTFS-RT TripUpdate style) */
+  stopTimeUpdates?: LiveStopTimeUpdate[];
   provenance: DataProvenance;
   updatedAt: string;
   note?: string;

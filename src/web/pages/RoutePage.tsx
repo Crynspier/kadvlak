@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
-  Accessibility,
   AlertTriangle,
   ArrowLeftRight,
   Bike,
@@ -67,6 +66,12 @@ export function RoutePage() {
   const [draftFromIdx, setDraftFromIdx] = useState<number | null>(initialFromIdx);
   const [draftToIdx, setDraftToIdx] = useState<number | null>(initialToIdx);
   const [draftDate, setDraftDate] = useState(dateParam);
+
+  useEffect(() => {
+    setDraftFromIdx(initialFromIdx);
+    setDraftToIdx(initialToIdx);
+    setDraftDate(dateParam);
+  }, [initialFromIdx, initialToIdx, dateParam]);
   const [simDelayMin, setSimDelayMin] = useState(0);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [mapJourneyId, setMapJourneyId] = useState<string | null>(null);
@@ -108,7 +113,9 @@ export function RoutePage() {
     const upcoming: JourneyOption[] = [];
 
     for (const j of allJourneys) {
-      if (!isToday) {
+      if (dateParam < clock.dateStr) {
+        past.push(j);
+      } else if (!isToday) {
         upcoming.push(j);
       } else if (j.arrMin < clock.minutesOfDay) {
         past.push(j);
@@ -119,7 +126,7 @@ export function RoutePage() {
       }
     }
     return { past, active, upcoming };
-  }, [allJourneys, isToday, clock.minutesOfDay]);
+  }, [allJourneys, dateParam, isToday, clock.dateStr, clock.minutesOfDay]);
 
   const fromStop = activeFromIdx !== null ? stops[activeFromIdx] : null;
   const toStop = activeToIdx !== null ? stops[activeToIdx] : null;
@@ -443,8 +450,15 @@ export function RoutePage() {
 
                   <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-[var(--fg-muted)] pl-6">
                     {leg.lowFloor && (
-                      <span className="inline-flex items-center gap-1 text-[var(--fg)]">
-                        <Accessibility size={13} strokeWidth={1.75} aria-hidden="true" />
+                      <span
+                        title={
+                          lang === 'hr'
+                            ? 'Niskopodni ulaz bez stepenica (potvrđeno u HŽPP voznom redu)'
+                            : 'Step-free low-floor boarding (confirmed in HŽPP timetable)'
+                        }
+                        className="inline-flex items-center gap-1 text-[var(--status-ok)]"
+                      >
+                        <TrainFront size={13} strokeWidth={1.75} aria-hidden="true" />
                         {t.lowFloorYes}
                       </span>
                     )}
@@ -498,7 +512,7 @@ export function RoutePage() {
                               )}
                               {primaryAlert.busDistanceKm ? (
                                 <span className="mono font-normal opacity-90">
-                                  · {primaryAlert.busDistanceKm} km cestom
+                                  · {primaryAlert.busDistanceKm} km {lang === 'hr' ? 'cestom' : 'by road'}
                                 </span>
                               ) : null}
                             </div>
@@ -765,7 +779,9 @@ export function RoutePage() {
               <span />
             </div>
 
-            {classified.upcoming.length === 0 ? (
+            {dateParam < clock.dateStr ? (
+              classified.past.map((j) => renderJourneyRow(j, 'past'))
+            ) : classified.upcoming.length === 0 ? (
               <div className="py-6 border-t border-b border-[var(--border)] text-sm text-[var(--fg-muted)] flex flex-wrap items-center justify-between gap-3">
                 <span>
                   {lang === 'hr'

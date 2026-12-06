@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { Accessibility, ArrowLeft, Bike, Bus, Route as RouteIcon } from 'lucide-react';
+import { ArrowLeft, Bike, Bus, Route as RouteIcon, TrainFront } from 'lucide-react';
 import { formatHumanDate } from '../../lib/i18n';
 import { addDaysToDateStr, formatMinutesHHMM } from '../../lib/transit/calendar';
 import { getStationBoard } from '../../lib/transit/position';
@@ -21,12 +21,16 @@ export function StationPage() {
 
   const stop = stopIdx >= 0 && schedule ? schedule.stops[stopIdx] : null;
 
+  const isToday = dateStr === clock.dateStr;
+  const isPastDate = dateStr < clock.dateStr;
+  const effectiveNowMin =
+    dateStr > clock.dateStr ? -1 : isPastDate ? 9999 : clock.minutesOfDay;
+
   const board = useMemo(() => {
     if (!schedule || stopIdx < 0) return { departures: [], arrivals: [] };
-    return getStationBoard(schedule, stopIdx, dateStr, clock.minutesOfDay, alerts);
-  }, [schedule, stopIdx, dateStr, clock.minutesOfDay, alerts]);
+    return getStationBoard(schedule, stopIdx, dateStr, effectiveNowMin, alerts);
+  }, [schedule, stopIdx, dateStr, effectiveNowMin, alerts]);
 
-  const isToday = dateStr === clock.dateStr;
   const rows = tab === 'departures' ? board.departures : board.arrivals;
   const visibleRows = useMemo(() => {
     if (!isToday || showPast) return rows;
@@ -189,7 +193,7 @@ export function StationPage() {
       ) : (
         <div className="flex flex-col">
           {visibleRows.map((row) => {
-            const passed = isToday && row.timeMin < clock.minutesOfDay;
+            const passed = isPastDate || (isToday && row.timeMin < clock.minutesOfDay);
             return (
               <Link
                 key={`${row.trainNumber}-${row.timeMin}`}
@@ -217,8 +221,16 @@ export function StationPage() {
                     {tab === 'departures' ? `→ ${row.counterpartStopName}` : `← ${row.counterpartStopName}`}
                   </div>
                   <div className="flex items-center gap-2 text-xs text-[var(--fg-subtle)] mt-0.5">
-                    {row.lowFloor && <Accessibility size={12} strokeWidth={1.75} aria-label={t.lowFloorYes} />}
-                    {row.bikesAllowed && <Bike size={12} strokeWidth={1.75} aria-label={t.bikesYes} />}
+                    {row.lowFloor && (
+                      <span title={t.lowFloorYes} className="inline-flex text-[var(--status-ok)]">
+                        <TrainFront size={12} strokeWidth={1.75} aria-label={t.lowFloorYes} />
+                      </span>
+                    )}
+                    {row.bikesAllowed && (
+                      <span title={t.bikesYes} className="inline-flex">
+                        <Bike size={12} strokeWidth={1.75} aria-label={t.bikesYes} />
+                      </span>
+                    )}
                     <span className="truncate">{row.routeName}</span>
                   </div>
                 </div>

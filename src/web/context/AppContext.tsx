@@ -216,6 +216,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return () => window.clearInterval(id);
   }, [refreshCooldownSec]);
 
+  // Keep local Zagreb clock fresh every 60s (zero network calls)
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      setClock(getZagrebNow());
+    }, 60_000);
+    return () => window.clearInterval(id);
+  }, []);
+
   // Initial load: schedule + rail network + alerts + status (no background polling!)
   useEffect(() => {
     let active = true;

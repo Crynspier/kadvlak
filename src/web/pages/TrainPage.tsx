@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import {
-  Accessibility,
   AlertTriangle,
   ArrowLeft,
   Bike,
@@ -13,6 +12,7 @@ import {
   Gauge,
   Plug,
   Share2,
+  TrainFront,
   Wifi,
 } from 'lucide-react';
 import { formatHumanDate, formatShortHumanDate } from '../../lib/i18n';
@@ -75,12 +75,16 @@ export function TrainPage() {
   useEffect(() => {
     if (!trainId) return;
     let active = true;
-    fetch(`/api/train/${encodeURIComponent(trainId)}/live`)
-      .then((r) => (r.ok && (r.headers.get('content-type') || '').includes('json') ? r.json() : null))
-      .then((data: { telemetry?: LiveTrainTelemetry | null } | null) => {
-        if (active && data?.telemetry) setLiveTelemetry(data.telemetry);
-      })
-      .catch(() => {});
+    if (isToday) {
+      fetch(`/api/train/${encodeURIComponent(trainId)}/live`)
+        .then((r) => (r.ok && (r.headers.get('content-type') || '').includes('json') ? r.json() : null))
+        .then((data: { telemetry?: LiveTrainTelemetry | null } | null) => {
+          if (active) setLiveTelemetry(data?.telemetry ?? null);
+        })
+        .catch(() => {});
+    } else {
+      setLiveTelemetry(null);
+    }
 
     fetch(`/api/stats/train/${encodeURIComponent(trainId)}`)
       .then((r) => (r.ok && (r.headers.get('content-type') || '').includes('json') ? r.json() : null))
@@ -92,9 +96,10 @@ export function TrainPage() {
     return () => {
       active = false;
     };
-  }, [trainId, clock.minutesOfDay]);
+  }, [trainId, isToday, clock.minutesOfDay]);
 
-  const effectiveNowMin = isToday ? liveExactMin : clock.minutesOfDay;
+  const effectiveNowMin =
+    dateStr > clock.dateStr ? -1 : dateStr < clock.dateStr ? 9999 : liveExactMin;
 
   const snapshot = useMemo(() => {
     if (!schedule || !match) return null;
@@ -275,31 +280,34 @@ export function TrainPage() {
     };
   });
 
-  const singleMapTrain: ActiveMapTrain[] = [
-    {
-      tripIndex: snapshot.tripIndex,
-      trainNumber: snapshot.trainNumber,
-      category: snapshot.category,
-      originName: snapshot.originName,
-      destinationName: snapshot.destinationName,
-      lat: snapshot.lat,
-      lon: snapshot.lon,
-      progressRatio: snapshot.progressRatio,
-      currentPositionLabel: snapshot.currentPositionLabel,
-      lastStopName: snapshot.lastStopName,
-      lastStopLat: snapshot.lastStopLat,
-      lastStopLon: snapshot.lastStopLon,
-      lastStopTimeMin: snapshot.lastStopTimeMin,
-      nextStopName: snapshot.nextStopName,
-      nextStopTimeMin: snapshot.nextStopTimeMin,
-      delayMinutes: snapshot.delayMinutes,
-      hasReplacementBus: snapshot.hasReplacementBus,
-      hasAlert: snapshot.alerts.length > 0,
-      avgSpeedKmh: snapshot.overallAvgSpeedKmh,
-      provenance: snapshot.provenance,
-      isLiveConfirmed: snapshot.isLiveConfirmed,
-    },
-  ];
+  const singleMapTrain: ActiveMapTrain[] =
+    snapshot.runState === 'running'
+      ? [
+          {
+            tripIndex: snapshot.tripIndex,
+            trainNumber: snapshot.trainNumber,
+            category: snapshot.category,
+            originName: snapshot.originName,
+            destinationName: snapshot.destinationName,
+            lat: snapshot.lat,
+            lon: snapshot.lon,
+            progressRatio: snapshot.progressRatio,
+            currentPositionLabel: snapshot.currentPositionLabel,
+            lastStopName: snapshot.lastStopName,
+            lastStopLat: snapshot.lastStopLat,
+            lastStopLon: snapshot.lastStopLon,
+            lastStopTimeMin: snapshot.lastStopTimeMin,
+            nextStopName: snapshot.nextStopName,
+            nextStopTimeMin: snapshot.nextStopTimeMin,
+            delayMinutes: snapshot.delayMinutes,
+            hasReplacementBus: snapshot.hasReplacementBus,
+            hasAlert: snapshot.alerts.length > 0,
+            avgSpeedKmh: snapshot.overallAvgSpeedKmh,
+            provenance: snapshot.provenance,
+            isLiveConfirmed: snapshot.isLiveConfirmed,
+          },
+        ]
+      : [];
 
   const clearScope = () => {
     const next = new URLSearchParams(searchParams);
@@ -421,40 +429,78 @@ export function TrainPage() {
 
       {/* Unboxed Hairline Telemetry Ledger */}
       <section className="grid grid-cols-2 lg:grid-cols-4 gap-4 pb-4 border-b border-[var(--border)]">
-        <div>
-          <div className="text-xs text-[var(--fg-subtle)] mb-1">
-            {snapshot.isLiveConfirmed
-              ? lang === 'hr'
-                ? 'Potvrđena lokacija'
-                : 'Confirmed position'
-              : lang === 'hr'
-                ? 'Predviđena lokacija'
-                : 'Predicted position'}
-          </div>
-          <div className="text-base sm:text-lg font-bold text-[var(--fg)] leading-snug">
-            {snapshot.currentPositionLabel}
-          </div>
-          {snapshot.lastStopName && (
-            <div className="text-xs text-[var(--fg-muted)] mt-0.5">
-              {t.lastStop}: {snapshot.lastStopName}
-              {snapshot.lastStopTimeMin !== null ? (
-                <span className="mono ml-1">({formatMinutesHHMM(snapshot.lastStopTimeMin)})</span>
-              ) : null}
+        {snapshot.runState === 'running' ? (
+          <>
+            <div>
+              <div className="text-xs text-[var(--fg-subtle)] mb-1">
+                {snapshot.isLiveConfirmed
+                  ? lang === 'hr'
+                    ? 'Potvrđena lokacija'
+                    : 'Confirmed position'
+                  : lang === 'hr'
+                    ? 'Predviđena lokacija'
+                    : 'Predicted position'}
+              </div>
+              <div className="text-base sm:text-lg font-bold text-[var(--fg)] leading-snug">
+                {snapshot.currentPositionLabel}
+              </div>
+              {snapshot.lastStopName && (
+                <div className="text-xs text-[var(--fg-muted)] mt-0.5">
+                  {t.lastStop}: {snapshot.lastStopName}
+                  {snapshot.lastStopTimeMin !== null ? (
+                    <span className="mono ml-1">({formatMinutesHHMM(snapshot.lastStopTimeMin)})</span>
+                  ) : null}
+                </div>
+              )}
             </div>
-          )}
-        </div>
 
-        <div>
-          <div className="text-xs text-[var(--fg-subtle)] mb-1">{t.nextStop}</div>
-          <div className="text-base sm:text-lg font-bold text-[var(--fg)] leading-snug">
-            {snapshot.nextStopName ?? '—'}
-          </div>
-          {snapshot.nextStopTimeMin !== null && (
-            <div className="mono text-xs text-[var(--fg-muted)] mt-0.5">
-              {formatMinutesHHMM(snapshot.nextStopTimeMin)}
+            <div>
+              <div className="text-xs text-[var(--fg-subtle)] mb-1">{t.nextStop}</div>
+              <div className="text-base sm:text-lg font-bold text-[var(--fg)] leading-snug">
+                {snapshot.nextStopName ?? '—'}
+              </div>
+              {snapshot.nextStopTimeMin !== null && (
+                <div className="mono text-xs text-[var(--fg-muted)] mt-0.5">
+                  {formatMinutesHHMM(snapshot.nextStopTimeMin)}
+                </div>
+              )}
             </div>
-          )}
-        </div>
+          </>
+        ) : (
+          <>
+            <div>
+              <div className="text-xs text-[var(--fg-subtle)] mb-1">
+                {lang === 'hr' ? 'Polazak' : 'Departure'}
+              </div>
+              <div className="text-base sm:text-lg font-bold text-[var(--fg)] leading-snug">
+                {scopeRange ? scopeRange.fromName : snapshot.originName}
+              </div>
+              <div className="mono text-xs text-[var(--fg-muted)] mt-0.5">
+                {formatMinutesHHMM(
+                  scopeRange
+                    ? snapshot.timeline[scopeRange.startPos].scheduledDepMin
+                    : snapshot.depMin,
+                )}
+              </div>
+            </div>
+
+            <div>
+              <div className="text-xs text-[var(--fg-subtle)] mb-1">
+                {lang === 'hr' ? 'Odredište' : 'Destination'}
+              </div>
+              <div className="text-base sm:text-lg font-bold text-[var(--fg)] leading-snug">
+                {scopeRange ? scopeRange.toName : snapshot.destinationName}
+              </div>
+              <div className="mono text-xs text-[var(--fg-muted)] mt-0.5">
+                {formatMinutesHHMM(
+                  scopeRange
+                    ? snapshot.timeline[scopeRange.endPos].scheduledArrMin
+                    : snapshot.arrMin,
+                )}
+              </div>
+            </div>
+          </>
+        )}
 
         <div>
           <div className="text-xs text-[var(--fg-subtle)] mb-1">{t.delayLabel}</div>
@@ -479,7 +525,9 @@ export function TrainPage() {
           </div>
           <div className="mono text-xs text-[var(--fg-muted)] mt-0.5">
             {snapshot.totalDistanceKm} km
-            {snapshot.segmentSpeedKmh ? ` · dionica ${snapshot.segmentSpeedKmh} km/h` : ''}
+            {snapshot.segmentSpeedKmh
+              ? ` · ${lang === 'hr' ? 'dionica' : 'segment'} ${snapshot.segmentSpeedKmh} km/h`
+              : ''}
           </div>
         </div>
       </section>
@@ -504,7 +552,7 @@ export function TrainPage() {
               )}
               {primaryAlert.busDistanceKm ? (
                 <span className="mono text-xs text-[var(--fg-muted)] shrink-0">
-                  · {primaryAlert.busDistanceKm} km cestom
+                  · {primaryAlert.busDistanceKm} km {lang === 'hr' ? 'cestom' : 'by road'}
                 </span>
               ) : null}
             </div>
@@ -524,9 +572,13 @@ export function TrainPage() {
                     ? lang === 'hr'
                       ? `Detalji i stajališta (+${extraAlertsCount})`
                       : `Details & stops (+${extraAlertsCount})`
-                    : lang === 'hr'
-                      ? 'Detalji i stajališta busa'
-                      : 'Details & bus stops'}
+                    : primaryAlert.isReplacementBus
+                      ? lang === 'hr'
+                        ? 'Detalji i stajališta busa'
+                        : 'Details & bus stops'
+                      : lang === 'hr'
+                        ? 'Detalji obavijesti'
+                        : 'Notice details'}
               </span>
               {alertsExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
             </button>
@@ -567,8 +619,15 @@ export function TrainPage() {
         <span className="font-semibold text-[var(--fg)]">{t.amenitiesTitle}:</span>
 
         {snapshot.amenities.lowFloorConfirmed && (
-          <span className="inline-flex items-center gap-1.5 text-[var(--status-ok)] font-medium">
-            <Accessibility size={14} strokeWidth={1.75} aria-hidden="true" />
+          <span
+            title={
+              lang === 'hr'
+                ? 'Niskopodni ulaz bez stepenica (potvrđeno u HŽPP voznom redu)'
+                : 'Step-free low-floor boarding (confirmed in HŽPP timetable)'
+            }
+            className="inline-flex items-center gap-1.5 text-[var(--status-ok)] font-medium"
+          >
+            <TrainFront size={14} strokeWidth={1.75} aria-hidden="true" />
             {t.lowFloorYes}
           </span>
         )}

@@ -1,6 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { decodeHzppComposition } from '../realtime/composition';
+import {
+  decodeGtfsRtFeedMessage,
+  resolveGtfsRtEntitiesToTelemetry,
+} from '../realtime/gtfsRtProtobuf';
 import {
   buildActiveHzppTrainQuery,
   matchHzppStationToStop,
@@ -23,7 +28,7 @@ import {
   isTripActiveOnDate,
   parseDateStr,
 } from '../transit/calendar';
-import { splitRailAndBusForSlice } from '../transit/geometry';
+import { snapGpsToTrack, splitRailAndBusForSlice } from '../transit/geometry';
 import {
   computeTrainSnapshot,
   findNearestStops,
@@ -874,5 +879,178 @@ describe('RAPTOR multi-hop routing & transfer risk', () => {
     expect(stabilizeSameStationDelay(8, 11, 21 * 60 + 11, 21 * 60 + 22)).toBe(11);
     // Pre-departure provisional delay cleared BEFORE scheduled departure is accepted as 0
     expect(stabilizeSameStationDelay(8, 0, 21 * 60 + 11, 21 * 60 + 5)).toBe(0);
+  });
+
+  it('decodes HŽPP rolling-stock compositions, GTFS-RT binary protobufs, and GPS track snapping', () => {
+    // 1. Rolling-stock composition decoder
+    const koncar = decodeHzppComposition('6112-109');
+    expect(koncar?.family).toBe('koncar_emu');
+    expect(koncar?.isLowFloor).toBe(true);
+    expect(koncar?.labelHr).toContain('Končar HŽ 6112-109');
+
+    const coupledKoncar = decodeHzppComposition('947861121095,6112-109;947861121129,6112-112');
+    expect(coupledKoncar?.isLowFloor).toBe(true);
+    expect(coupledKoncar?.labelHr).toContain('2× garnitura');
+
+    const macosa = decodeHzppComposition('7121-017, 4121-017');
+    expect(macosa?.family).toBe('macosa_dmu');
+    expect(macosa?.isLowFloor).toBe(false);
+    expect(macosa?.labelHr).toContain('Macosa');
+
+    const sleeperLoco = decodeHzppComposition('2044-028, Bee, WLee, Bee, Bee');
+    expect(sleeperLoco?.family).toBe('loco_coaches');
+    expect(sleeperLoco?.isLowFloor).toBe(false);
+    expect(sleeperLoco?.hasSleeper).toBe(true);
+    expect(sleeperLoco?.coachCount).toBe(4);
+    expect(sleeperLoco?.labelHr).toContain('spavaći vagon');
+
+    // 2. Zero-dependency GTFS-RT 2.0 binary Protobuf encoder helper for testing
+    const encVarint = (n: number): number[] => {
+      let v = BigInt.asUintN(64, BigInt(n));
+      const out: number[] = [];
+      while (v >= 0x80n) {
+        out.push(Number((v & 0x7fn) | 0x80n));
+        v >>= 7n;
+      }
+      out.push(Number(v));
+      return out;
+    };
+    const encFieldBytes = (field: number, payload: number[]): number[] => [
+      ...encVarint((field << 3) | 2),
+      ...encVarint(payload.length),
+      ...payload,
+    ];
+    const encStr = (field: number, s: string): number[] =>
+      encFieldBytes(field, Array.from(new TextEncoder().encode(s)));
+    const encVarField = (field: number, n: number): number[] => [
+      ...encVarint((field << 3) | 0),
+      ...encVarint(n),
+    ];
+    const encFloat32Field = (field: number, val: number): number[] => {
+      const ab = new ArrayBuffer(4);
+      new DataView(ab).setFloat32(0, val, true);
+      return [...encVarint((field << 3) | 5), ...Array.from(new Uint8Array(ab))];
+    };
+
+    // Entity 1: TripUpdate for synthetic trip i-tr1052_52 with +7m (420s) delay & Končar 6112-109
+    const tuBytes = [
+      ...encFieldBytes(1, [...encStr(1, 'i-tr1052_52'), ...encStr(3, '20261206')]), // TripDescriptor
+      ...encFieldBytes(2, [
+        ...encVarField(1, 2), // stop_sequence = 2
+        ...encFieldBytes(2, encVarField(1, 420)), // arrival delay = +420s (+7m)
+        ...encFieldBytes(3, encVarField(1, -120)), // departure delay = -120s (-2m signed int32 test!)
+        ...encStr(4, 's-kc'), // stop_id
+      ]),
+      ...encFieldBytes(3, [...encStr(1, '947861121095'), ...encStr(2, '6112-109')]), // VehicleDescriptor
+      ...encVarField(5, 420), // trip delay = +420s
+    ];
+    const entity1 = [...encStr(1, '20261206_12:00_1052'), ...encFieldBytes(3, tuBytes)];
+
+    // Entity 2: VehiclePosition with raw GPS float32 coords slightly off-track (~85m north of polyline)
+    const vpBytes = [
+      ...encFieldBytes(1, [...encStr(1, 'i-tr2099_1')]),
+      ...encFieldBytes(2, [...encFloat32Field(1, 46.2458), ...encFloat32Field(2, 16.585)]),
+      ...encStr(7, 's-kc'),
+      ...encFieldBytes(8, [...encStr(2, '7121-017, 4121-017')]),
+    ];
+    const entity2 = [...encStr(1, 'vp-2099'), ...encFieldBytes(4, vpBytes)];
+
+    const feedBytes = new Uint8Array([
+      ...encFieldBytes(1, [...encStr(1, '2.0'), ...encVarField(3, 1796588000)]),
+      ...encFieldBytes(2, entity1),
+      ...encFieldBytes(2, entity2),
+    ]);
+
+    const decoded = decodeGtfsRtFeedMessage(feedBytes);
+    expect(decoded.timestampUnix).toBe(1796588000);
+    expect(decoded.entities).toHaveLength(2);
+    expect(decoded.entities[0].tripId).toBe('i-tr1052_52');
+    expect(decoded.entities[0].delaySec).toBe(420);
+    expect(decoded.entities[0].stopUpdates[0].departureDelaySec).toBe(-120);
+    expect(decoded.entities[0].vehicleLabel).toBe('6112-109');
+    expect(decoded.entities[1].lat).toBeCloseTo(46.2458, 3);
+    expect(decoded.entities[1].lon).toBeCloseTo(16.585, 3);
+
+    const bundle = createSyntheticBundle();
+    bundle.trips.push(
+      {
+        id: 'i-tr1052',
+        n: '1052',
+        r: 0,
+        b: 1,
+        w: 0, // GTFS didn't flag low-floor, live Končar 6112 will confirm it!
+        s: [0, 1, 2],
+        a: [720, 760, 800],
+        d: [720, 762, 800],
+        c: [[20260101, 20261231, 127]],
+        km: 90,
+      },
+      {
+        id: 'i-tr2099',
+        n: '2099',
+        r: 0,
+        b: 0,
+        w: 1, // GTFS guessed low-floor, live Macosa 7121 overrides to false!
+        s: [0, 1],
+        a: [720, 760],
+        d: [720, 760],
+        c: [[20260101, 20261231, 127]],
+        km: 45,
+      },
+    );
+
+    const resolved = resolveGtfsRtEntitiesToTelemetry(decoded.entities, bundle, '2026-12-06T12:20:00Z');
+    expect(resolved['1052']).toBeDefined();
+    expect(resolved['1052'].delayMinutes).toBe(7);
+    expect(resolved['1052'].composition?.unitCode).toBe('6112-109');
+    expect(resolved['1052'].provenance).toBe('live_gtfs_rt');
+    expect(resolved['2099']).toBeDefined();
+    expect(resolved['2099'].isGpsLive).toBe(true);
+    expect(resolved['2099'].provenance).toBe('live_gps');
+
+    // 3. GPS map-matching snaps ~85m drift onto polyline, leaves >500m outlier untouched
+    const trackLine: [number, number][] = [
+      [16.34, 46.305],
+      [16.585, 46.245],
+      [16.83, 46.16],
+    ];
+    const snappedNear = snapGpsToTrack(46.2458, 16.585, trackLine, 280);
+    expect(snappedNear.snapped).toBe(true);
+    expect(snappedNear.distMeters).toBeLessThan(120);
+    expect(snappedNear.lat).toBeCloseTo(46.245, 3);
+
+    const snappedFar = snapGpsToTrack(46.26, 16.585, trackLine, 280);
+    expect(snappedFar.snapped).toBe(false);
+    expect(snappedFar.lat).toBe(46.26);
+
+    // 4. Snapshot honors live GPS provenance, snaps coords to track, and updates lowFloor from consist
+    const snapKoncar = computeTrainSnapshot(
+      bundle,
+      bundle.trips.length - 2,
+      '2026-12-06',
+      740,
+      true,
+      [],
+      resolved['1052'],
+    );
+    expect(snapKoncar.provenance).toBe('live_gtfs_rt');
+    expect(snapKoncar.isGpsLive).toBe(false);
+    expect(snapKoncar.composition?.unitCode).toBe('6112-109');
+    expect(snapKoncar.amenities.lowFloorConfirmed).toBe(true);
+
+    const snapMacosaGps = computeTrainSnapshot(
+      bundle,
+      bundle.trips.length - 1,
+      '2026-12-06',
+      740,
+      true,
+      [],
+      resolved['2099'],
+      { '0-1': trackLine },
+    );
+    expect(snapMacosaGps.provenance).toBe('live_gps');
+    expect(snapMacosaGps.isGpsLive).toBe(true);
+    expect(snapMacosaGps.lat).toBeCloseTo(46.245, 3); // snapped onto trackLine!
+    expect(snapMacosaGps.amenities.lowFloorConfirmed).toBe(false); // Macosa overrides stale GTFS flag!
   });
 });

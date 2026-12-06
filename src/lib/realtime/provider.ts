@@ -1,4 +1,13 @@
-import type { LiveStopTimeUpdate, LiveTrainTelemetry } from '../transit/types';
+import { decodeHzppComposition } from './composition';
+import {
+  decodeGtfsRtFeedMessage,
+  resolveGtfsRtEntitiesToTelemetry,
+} from './gtfsRtProtobuf';
+import type {
+  LiveStopTimeUpdate,
+  LiveTrainTelemetry,
+  ScheduleBundle,
+} from '../transit/types';
 
 interface GtfsRtStopTimeEvent {
   delay?: number;
@@ -15,11 +24,13 @@ interface GtfsRtStopTimeUpdate {
 interface GtfsRtEntity {
   trip_update?: {
     trip?: { trip_id?: string; route_id?: string };
+    vehicle?: { id?: string; label?: string };
     delay?: number;
     stop_time_update?: GtfsRtStopTimeUpdate[];
   };
   vehicle?: {
     trip?: { trip_id?: string };
+    vehicle?: { id?: string; label?: string };
     stop_id?: string;
     position?: { latitude?: number; longitude?: number };
   };
@@ -105,16 +116,34 @@ export function parseGtfsRtJsonPayload(
 
     const lat = ent.vehicle?.position?.latitude ?? prev?.lat ?? null;
     const lon = ent.vehicle?.position?.longitude ?? prev?.lon ?? null;
+    const hasGps =
+      typeof lat === 'number' &&
+      typeof lon === 'number' &&
+      Number.isFinite(lat) &&
+      Number.isFinite(lon) &&
+      lat >= 42 &&
+      lat <= 47 &&
+      lon >= 13 &&
+      lon <= 20;
     const confirmedStopId = ent.vehicle?.stop_id ?? prev?.confirmedStopId ?? null;
+    const rawVehicle =
+      ent.trip_update?.vehicle?.label ||
+      ent.trip_update?.vehicle?.id ||
+      ent.vehicle?.vehicle?.label ||
+      ent.vehicle?.vehicle?.id ||
+      null;
+    const composition = decodeHzppComposition(rawVehicle) ?? prev?.composition ?? null;
 
     out[trainNumber] = {
       trainNumber,
       delayMinutes,
-      lat,
-      lon,
+      lat: hasGps ? lat : null,
+      lon: hasGps ? lon : null,
+      ...(hasGps ? { isGpsLive: true } : {}),
       ...(confirmedStopId ? { confirmedStopId } : {}),
+      ...(composition ? { composition } : {}),
       ...(stopTimeUpdates ? { stopTimeUpdates } : {}),
-      provenance: 'live_npt',
+      provenance: hasGps ? 'live_gps' : 'live_npt',
       updatedAt: nowIso,
     };
   }
@@ -124,8 +153,8 @@ export function parseGtfsRtJsonPayload(
 export interface RealtimeProvider {
   readonly name: string;
   readonly enabled: boolean;
-  fetchAll(): Promise<Record<string, LiveTrainTelemetry>>;
-  fetchTrain(trainNumber: string): Promise<LiveTrainTelemetry | null>;
+  fetchAll(bundle?: ScheduleBundle | null): Promise<Record<string, LiveTrainTelemetry>>;
+  fetchTrain(trainNumber: string, bundle?: ScheduleBundle | null): Promise<LiveTrainTelemetry | null>;
 }
 
 export class NullRealtimeProvider implements RealtimeProvider {
@@ -164,11 +193,14 @@ export class NptRealtimeProvider implements RealtimeProvider {
     this.enabled = Boolean(config.enabled && this.feedUrl);
   }
 
-  async fetchAll(): Promise<Record<string, LiveTrainTelemetry>> {
+  async fetchAll(bundle?: ScheduleBundle | null): Promise<Record<string, LiveTrainTelemetry>> {
     if (!this.enabled) return {};
     try {
+      const isProtobufUrl = /\.pb(\?|$)/i.test(this.feedUrl);
       const headers: Record<string, string> = {
-        Accept: 'application/json',
+        Accept: isProtobufUrl
+          ? 'application/x-protobuf, application/octet-stream, application/json'
+          : 'application/json, application/x-protobuf',
         'User-Agent': 'Kadvlak-NPT-Client/1.0',
       };
       if (this.apiKey) {
@@ -176,6 +208,17 @@ export class NptRealtimeProvider implements RealtimeProvider {
       }
       const res = await fetch(this.feedUrl, { headers });
       if (!res.ok) return {};
+      const ct = (res.headers.get('content-type') || '').toLowerCase();
+      if (
+        (isProtobufUrl || ct.includes('protobuf') || ct.includes('octet-stream')) &&
+        !ct.includes('json')
+      ) {
+        if (!bundle) return {};
+        const bytes = new Uint8Array(await res.arrayBuffer());
+        if (bytes.length < 4) return {};
+        const decoded = decodeGtfsRtFeedMessage(bytes);
+        return resolveGtfsRtEntitiesToTelemetry(decoded.entities, bundle, new Date().toISOString());
+      }
       const payload = (await res.json()) as { entity?: GtfsRtEntity[] };
       return parseGtfsRtJsonPayload(payload, new Date().toISOString());
     } catch {
@@ -183,9 +226,12 @@ export class NptRealtimeProvider implements RealtimeProvider {
     }
   }
 
-  async fetchTrain(trainNumber: string): Promise<LiveTrainTelemetry | null> {
+  async fetchTrain(
+    trainNumber: string,
+    bundle?: ScheduleBundle | null,
+  ): Promise<LiveTrainTelemetry | null> {
     if (!this.enabled) return null;
-    const all = await this.fetchAll();
+    const all = await this.fetchAll(bundle);
     return all[trainNumber.trim()] ?? null;
   }
 }

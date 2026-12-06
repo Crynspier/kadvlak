@@ -271,8 +271,10 @@ async function main() {
         const p2 = stops[s[k]];
         km += haversineKm(p1.lat, p1.lon, p2.lat, p2.lon) * RAIL_TORTUOSITY_FACTOR;
       }
+      const tripStem = tripId.replace(/_\d+$/, '');
       dedupMap.set(sig, {
         n: meta.trainNum,
+        id: tripStem,
         r: meta.routeIdx,
         b: meta.bikes,
         w: meta.wheelchair,

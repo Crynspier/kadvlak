@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import { parseHzppInfoHtml } from '../lib/alerts/hzppParser';
+import { fetchBaguetteHzppTripUpdates } from '../lib/realtime/gtfsRtProtobuf';
 import {
   buildActiveHzppTrainQuery,
   fetchHzppLiveDelays,
@@ -36,12 +37,18 @@ const STALE_REVALIDATE_MS = 15 * 60 * 1000;
 const BG_LOCK_MS = 90_000;
 const LIVE_CACHE_TTL_MS = 45_000;
 const LIVE_MIN_FORCE_MS = 20_000;
+const BAGUETTE_CACHE_TTL_MS = 60_000;
 const LEARNED_CACHE_TTL_MS = 10 * 60 * 1000;
 
 interface LiveSnapshotCache {
   live: Record<string, LiveTrainTelemetry>;
   updatedAt: string;
   provider: string;
+  fetchedAtMs: number;
+}
+
+interface BaguetteCache {
+  data: Record<string, LiveTrainTelemetry>;
   fetchedAtMs: number;
 }
 
@@ -52,6 +59,7 @@ interface LearnedCacheEntry {
 
 let cachedScheduleBundle: ScheduleBundle | null = null;
 let cachedLiveSnapshot: LiveSnapshotCache | null = null;
+let cachedBaguette: BaguetteCache | null = null;
 let inFlightLiveFetch: Promise<LiveSnapshotCache> | null = null;
 let cachedTrailsDate: string | null = null;
 let cachedTrailsByTrain: Record<string, Record<string, ConfirmedStopRecord>> = {};
@@ -99,24 +107,68 @@ async function getCachedLiveTelemetry(
     const clock = getZagrebNow();
 
     if (npt.enabled) {
-      live = await npt.fetchAll();
+      bundleForLearning = await getWorkerScheduleBundle(env, originUrl);
+      live = await npt.fetchAll(bundleForLearning);
       providerName = npt.name;
     }
 
     if (Object.keys(live).length === 0) {
-      bundleForLearning = await getWorkerScheduleBundle(env, originUrl);
+      bundleForLearning = bundleForLearning ?? (await getWorkerScheduleBundle(env, originUrl));
       if (bundleForLearning) {
         const queryTrains = buildActiveHzppTrainQuery(
           bundleForLearning,
           clock.dateStr,
           clock.minutesOfDay,
         );
-        if (queryTrains.length > 0) {
-          const hzppLive = await fetchHzppLiveDelays(queryTrains);
-          if (Object.keys(hzppLive).length > 0) {
-            live = hzppLive;
-            providerName = 'hzpp';
+        const baguettePromise =
+          cachedBaguette && nowMs - cachedBaguette.fetchedAtMs < BAGUETTE_CACHE_TTL_MS
+            ? Promise.resolve(cachedBaguette.data)
+            : fetchBaguetteHzppTripUpdates(bundleForLearning).then((res) => {
+                if (Object.keys(res).length > 0) {
+                  cachedBaguette = { data: res, fetchedAtMs: Date.now() };
+                }
+                return res;
+              });
+
+        const [hzppLive, baguetteLive] = await Promise.all([
+          queryTrains.length > 0 ? fetchHzppLiveDelays(queryTrains) : Promise.resolve({}),
+          baguettePromise,
+        ]);
+
+        const hzppCount = Object.keys(hzppLive).length;
+        const bagCount = Object.keys(baguetteLive).length;
+
+        if (hzppCount > 0) {
+          // Primary = direct official HŽPP feed; enrich with live rolling stock (composition)
+          // from Baguette GTFS-RT without ever overwriting HŽPP delays or station confirmations.
+          live = { ...hzppLive };
+          for (const [tn, bag] of Object.entries(baguetteLive)) {
+            if (live[tn]) {
+              if (bag.composition) {
+                live[tn] = {
+                  ...live[tn],
+                  composition: bag.composition,
+                };
+              }
+              if (bag.isGpsLive && bag.lat !== null && bag.lon !== null) {
+                live[tn] = {
+                  ...live[tn],
+                  lat: bag.lat,
+                  lon: bag.lon,
+                  isGpsLive: true,
+                  provenance: 'live_gps',
+                };
+              }
+            } else {
+              // Graceful fill for active trains present in GTFS-RT but omitted from HŽPP batch
+              live[tn] = bag;
+            }
           }
+          providerName = 'hzpp';
+        } else if (bagCount > 0) {
+          // Graceful fallback if prodaja.hzpp.hr is temporarily unreachable
+          live = baguetteLive;
+          providerName = 'gtfs-rt';
         }
       }
     }

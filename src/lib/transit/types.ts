@@ -20,6 +20,8 @@ export type CalendarWindow = [number, number, number];
 export interface CompactTrip {
   /** Train number (GTFS trip_short_name), e.g. "4061" */
   n: string;
+  /** Canonical GTFS trip_id stem (without weekly _N suffix), e.g. "i-tr1052", for GTFS-RT matching */
+  id?: string;
   /** Index into ScheduleBundle.routes */
   r: number;
   /** Bikes allowed (0 | 1) */
@@ -68,7 +70,9 @@ export interface RailNetworkGeoJSON {
 export type TrainCategory = 'ICN' | 'IC' | 'B' | 'U' | 'P' | 'IR';
 
 export type DataProvenance =
+  | 'live_gps'
   | 'live_hzpp'
+  | 'live_gtfs_rt'
   | 'live_npt'
   | 'hzpp_notice'
   | 'schedule_estimate'
@@ -173,12 +177,42 @@ export interface ConfirmedStopRecord {
   observedMin?: number | null;
 }
 
+export interface TrainComposition {
+  /** Raw vehicle label from GTFS-RT, e.g. "6112-109" or "2044-028, Bee, WLee, Bee, Bee" */
+  rawLabel: string;
+  /** Primary locomotive or EMU/DMU unit code, e.g. "6112-109" or "1142-013" */
+  unitCode: string | null;
+  /** Rolling stock family key */
+  family:
+    | 'koncar_emu'
+    | 'koncar_dmu'
+    | 'koncar_bemu'
+    | 'icn_tilting'
+    | 'macosa_dmu'
+    | 'macosa_emu'
+    | 'loco_coaches'
+    | 'unknown';
+  /** Human-readable rolling stock title in Croatian / English */
+  labelHr: string;
+  labelEn: string;
+  /** True when the live unit is a confirmed modern low-floor train (e.g. Končar 6112/7023/6012) */
+  isLowFloor: boolean | null;
+  /** True when a sleeping car (WLee/WL) is confirmed in today's consist */
+  hasSleeper: boolean;
+  /** True when a couchette car (Bcee/Bc) is confirmed in today's consist */
+  hasCouchette: boolean;
+  /** Count of passenger coaches attached behind a locomotive (0 for EMU/DMU) */
+  coachCount: number;
+}
+
 export interface LiveTrainTelemetry {
   trainNumber: string;
   /** Signed delay in minutes: positive = late, 0 = on time, negative = early */
   delayMinutes: number | null;
   lat: number | null;
   lon: number | null;
+  /** True ONLY when `lat`/`lon` came from a real live GPS receiver / VehiclePositions feed */
+  isGpsLive?: boolean;
   /** Last confirmed passed/arrived GTFS stop_id when published by official live feed */
   confirmedStopId?: string | null;
   /** Last confirmed station name from HŽPP public status (e.g. "Nova Gradiška") */
@@ -189,6 +223,8 @@ export interface LiveTrainTelemetry {
   liveStatus?: string | null;
   /** Official finished timestamp if HŽPP already marked the train arrived at destination */
   finishedAt?: string | null;
+  /** Real-time rolling stock / train composition observed today (e.g. Končar 6112-109, 2044 + WLee) */
+  composition?: TrainComposition | null;
   /** Accumulated confirmed stops for today's run, keyed by GTFS stopId */
   confirmedStops?: Record<string, ConfirmedStopRecord>;
   /** Ordered per-stop live arrival/departure updates (GTFS-RT TripUpdate style) */

@@ -88,6 +88,61 @@ export function interpolateAlongPolyline(
 }
 
 /**
+ * Projects a raw GPS (lat, lon) onto the nearest point on a `[lon, lat][]` rail polyline.
+ * Prevents GPS drift off-track while ignoring wildly out-of-corridor points (> maxSnapMeters).
+ */
+export function snapGpsToTrack(
+  lat: number,
+  lon: number,
+  polyline: [number, number][],
+  maxSnapMeters = 280,
+): { lat: number; lon: number; distMeters: number; snapped: boolean } {
+  if (polyline.length === 0) {
+    return { lat, lon, distMeters: Infinity, snapped: false };
+  }
+  const mPerDegLat = 111_320;
+  const mPerDegLon = 111_320 * Math.cos((lat * Math.PI) / 180);
+
+  if (polyline.length === 1) {
+    const [pLon, pLat] = polyline[0];
+    const dist = Math.hypot((pLon - lon) * mPerDegLon, (pLat - lat) * mPerDegLat);
+    return dist <= maxSnapMeters
+      ? { lat: pLat, lon: pLon, distMeters: Math.round(dist), snapped: true }
+      : { lat, lon, distMeters: Math.round(dist), snapped: false };
+  }
+
+  let bestDist = Infinity;
+  let bestLat = lat;
+  let bestLon = lon;
+
+  for (let i = 1; i < polyline.length; i++) {
+    const [aLon, aLat] = polyline[i - 1];
+    const [bLon, bLat] = polyline[i];
+    const ax = (aLon - lon) * mPerDegLon;
+    const ay = (aLat - lat) * mPerDegLat;
+    const bx = (bLon - lon) * mPerDegLon;
+    const by = (bLat - lat) * mPerDegLat;
+    const dx = bx - ax;
+    const dy = by - ay;
+    const lenSq = dx * dx + dy * dy;
+    const t = lenSq > 1e-6 ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / lenSq)) : 0;
+    const projX = ax + t * dx;
+    const projY = ay + t * dy;
+    const dist = Math.hypot(projX, projY);
+    if (dist < bestDist) {
+      bestDist = dist;
+      bestLon = aLon + (bLon - aLon) * t;
+      bestLat = aLat + (bLat - aLat) * t;
+    }
+  }
+
+  if (bestDist <= maxSnapMeters) {
+    return { lat: bestLat, lon: bestLon, distMeters: Math.round(bestDist), snapped: true };
+  }
+  return { lat, lon, distMeters: Math.round(bestDist), snapped: false };
+}
+
+/**
  * Slices an OSRM main-road bus polyline strictly between the first and last overlapping stops
  * of a specific train or journey leg, using exact precomputed stop anchors when available.
  */

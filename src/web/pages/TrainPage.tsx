@@ -378,13 +378,17 @@ export function TrainPage() {
         : 'var(--fg-muted)';
 
   const provenanceLabel =
-    snapshot.provenance === 'live_hzpp'
-      ? t.provenanceLiveHzpp
-      : snapshot.provenance === 'live_npt'
-        ? t.provenanceLive
-        : snapshot.provenance === 'hzpp_notice'
-          ? t.provenanceNotice
-          : t.provenanceEstimate;
+    snapshot.provenance === 'live_gps'
+      ? t.provenanceLiveGps
+      : snapshot.provenance === 'live_hzpp'
+        ? t.provenanceLiveHzpp
+        : snapshot.provenance === 'live_gtfs_rt'
+          ? t.provenanceLiveGtfsRt
+          : snapshot.provenance === 'live_npt'
+            ? t.provenanceLive
+            : snapshot.provenance === 'hzpp_notice'
+              ? t.provenanceNotice
+              : t.provenanceEstimate;
 
   const { highlightLines, contextLines, busLines, busStopIds, busBoardingPoints } = routeOverlay;
 
@@ -424,6 +428,8 @@ export function TrainPage() {
             avgSpeedKmh: snapshot.overallAvgSpeedKmh,
             provenance: snapshot.provenance,
             isLiveConfirmed: snapshot.isLiveConfirmed,
+            isGpsLive: snapshot.isGpsLive,
+            composition: snapshot.composition,
           },
         ]
       : [];
@@ -560,7 +566,13 @@ export function TrainPage() {
           <>
             <div>
               <div className="text-xs text-[var(--fg-subtle)] mb-1">
-                {lang === 'hr' ? 'Predviđena lokacija' : 'Predicted position'}
+                {snapshot.isGpsLive
+                  ? lang === 'hr'
+                    ? 'GPS lokacija uživo'
+                    : 'Live GPS position'
+                  : lang === 'hr'
+                    ? 'Predviđena lokacija'
+                    : 'Predicted position'}
               </div>
               <div className="text-base sm:text-lg font-bold text-[var(--fg)] leading-snug">
                 {snapshot.currentPositionLabel}
@@ -782,12 +794,32 @@ export function TrainPage() {
       <section className="flex flex-wrap items-center gap-x-5 gap-y-2 pb-4 border-b border-[var(--border)] text-xs text-[var(--fg-muted)]">
         <span className="font-semibold text-[var(--fg)]">{t.amenitiesTitle}:</span>
 
-        {snapshot.amenities.lowFloorConfirmed && (
+        {snapshot.composition && (
           <span
             title={
               lang === 'hr'
-                ? 'Niskopodni ulaz bez stepenica (potvrđeno u HŽPP voznom redu)'
-                : 'Step-free low-floor boarding (confirmed in HŽPP timetable)'
+                ? `Stvarni sastav vlaka iz GTFS-RT podataka (${snapshot.composition.rawLabel})`
+                : `Real-time train consist from GTFS-RT (${snapshot.composition.rawLabel})`
+            }
+            className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-[var(--accent-soft)] border border-[var(--accent-border)] text-[var(--accent-text)] font-semibold"
+          >
+            <TrainFront size={13} strokeWidth={2} aria-hidden="true" />
+            <span>
+              {lang === 'hr' ? snapshot.composition.labelHr : snapshot.composition.labelEn}
+            </span>
+          </span>
+        )}
+
+        {snapshot.amenities.lowFloorConfirmed && (
+          <span
+            title={
+              snapshot.composition?.isLowFloor
+                ? lang === 'hr'
+                  ? 'Niskopodni ulaz bez stepenica (potvrđeno današnjom garniturom)'
+                  : 'Step-free low-floor boarding (confirmed by today’s consist)'
+                : lang === 'hr'
+                  ? 'Niskopodni ulaz bez stepenica (potvrđeno u HŽPP voznom redu)'
+                  : 'Step-free low-floor boarding (confirmed in HŽPP timetable)'
             }
             className="inline-flex items-center gap-1.5 text-[var(--status-ok)] font-medium"
           >

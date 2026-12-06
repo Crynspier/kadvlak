@@ -15,6 +15,7 @@ import {
   buildTrainTrackCoords,
   getSegmentCoords,
   interpolateAlongPolyline,
+  snapGpsToTrack,
   type RailSegmentsMap,
 } from './geometry';
 import { computeSliceDistanceKm, haversineKm, matchAlertsForTrip } from './raptor';
@@ -29,6 +30,7 @@ import type {
   ServiceAlert,
   StopRecord,
   TrainCategory,
+  TrainComposition,
   TrainRunState,
 } from './types';
 
@@ -64,6 +66,10 @@ export interface TrainSnapshot {
   runState: TrainRunState;
   provenance: DataProvenance;
   isLiveConfirmed: boolean;
+  /** True ONLY when coordinates come directly from live GPS telemetry (snapped to track) */
+  isGpsLive: boolean;
+  /** Live rolling-stock / consist composition when reported by GTFS-RT */
+  composition: TrainComposition | null;
   delayMinutes: number | null;
   progressRatio: number;
   lat: number;
@@ -317,7 +323,18 @@ export function computeTrainSnapshot(
   let provenance: DataProvenance = 'schedule_estimate';
   let isLiveConfirmed = false;
   const isOfficialLiveSource = Boolean(
-    live && (live.provenance === 'live_npt' || live.provenance === 'live_hzpp'),
+    live &&
+      (live.provenance === 'live_npt' ||
+        live.provenance === 'live_hzpp' ||
+        live.provenance === 'live_gtfs_rt' ||
+        live.provenance === 'live_gps'),
+  );
+  const isGpsLive = Boolean(
+    isOfficialLiveSource &&
+      live &&
+      live.lat !== null &&
+      live.lon !== null &&
+      (live.isGpsLive || live.provenance === 'live_gps'),
   );
   const hasPerStopLive = Boolean(
     isOfficialLiveSource && live?.stopTimeUpdates && live.stopTimeUpdates.length > 0,
@@ -354,7 +371,13 @@ export function computeTrainSnapshot(
   );
 
   if (hasTripLive && live) {
-    provenance = live.provenance === 'live_hzpp' ? 'live_hzpp' : 'live_npt';
+    provenance = isGpsLive
+      ? 'live_gps'
+      : live.provenance === 'live_hzpp'
+        ? 'live_hzpp'
+        : live.provenance === 'live_gtfs_rt'
+          ? 'live_gtfs_rt'
+          : 'live_npt';
     isLiveConfirmed = true;
   } else if (noticeDelay > 0 || matchedAlerts.length > 0) {
     provenance = 'hzpp_notice';
@@ -750,9 +773,12 @@ export function computeTrainSnapshot(
     currentPositionLabel = originStop.name;
   }
 
+  let precomputedTrackCoords: [number, number][] | null = null;
   if (isOfficialLiveSource && live && live.lat !== null && live.lon !== null) {
-    lat = live.lat;
-    lon = live.lon;
+    precomputedTrackCoords = buildTrainTrackCoords(bundle, railSegments, trip.s);
+    const snapped = snapGpsToTrack(live.lat, live.lon, precomputedTrackCoords, 280);
+    lat = snapped.lat;
+    lon = snapped.lon;
   }
 
   // Last officially confirmed stop reached/passed by the train.
@@ -806,6 +832,28 @@ export function computeTrainSnapshot(
   const overallAvgSpeedKmh =
     Math.round((trip.km / (totalDurationMin / 60)) * 10) / 10;
 
+  const baseAmenities = describeTrainAmenities(trip, category);
+  const composition = live?.composition ?? null;
+  let amenities: TrainAmenitiesSummary = baseAmenities;
+  if (composition && composition.isLowFloor !== null) {
+    if (composition.isLowFloor) {
+      amenities = {
+        ...baseAmenities,
+        lowFloorConfirmed: true,
+        wifiStatus: 'typical_low_floor',
+        outletsStatus: 'typical_low_floor',
+      };
+    } else {
+      const isFastCat = category === 'B' || category === 'IC' || category === 'ICN' || category === 'IR';
+      amenities = {
+        ...baseAmenities,
+        lowFloorConfirmed: false,
+        wifiStatus: isFastCat ? 'varies_fast' : 'unknown',
+        outletsStatus: isFastCat ? 'select_compartments' : 'unknown',
+      };
+    }
+  }
+
   return {
     tripIndex,
     trainNumber: trip.n,
@@ -816,6 +864,8 @@ export function computeTrainSnapshot(
     runState,
     provenance,
     isLiveConfirmed,
+    isGpsLive,
+    composition,
     delayMinutes,
     progressRatio,
     lat: Math.round(lat * 1e5) / 1e5,
@@ -838,7 +888,7 @@ export function computeTrainSnapshot(
     totalDistanceKm: trip.km,
     depMin: trip.d[0],
     arrMin: trip.a[trip.a.length - 1],
-    amenities: describeTrainAmenities(trip, category),
+    amenities,
     alerts: matchedAlerts,
     hasReplacementBus,
     isCurrentlyBus,
@@ -849,7 +899,7 @@ export function computeTrainSnapshot(
     trackCoords:
       options?.includeTrackCoords === false
         ? []
-        : buildTrainTrackCoords(bundle, railSegments, trip.s),
+        : precomputedTrackCoords ?? buildTrainTrackCoords(bundle, railSegments, trip.s),
     nextActiveDates: activeToday ? [] : getNextActiveDates(trip, dateStr, 14, 3),
   };
 }
@@ -883,6 +933,8 @@ export interface ActiveMapTrain {
   avgSpeedKmh: number;
   provenance: DataProvenance;
   isLiveConfirmed: boolean;
+  isGpsLive?: boolean;
+  composition?: TrainComposition | null;
 }
 
 export function getAllActiveTrains(
@@ -964,6 +1016,8 @@ export function getAllActiveTrains(
         avgSpeedKmh: snap.overallAvgSpeedKmh,
         provenance: snap.provenance,
         isLiveConfirmed: snap.isLiveConfirmed,
+        isGpsLive: snap.isGpsLive,
+        composition: snap.composition,
       },
     });
   }

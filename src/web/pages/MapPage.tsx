@@ -280,6 +280,21 @@ export function MapPage() {
                 {selected.originName} → {selected.destinationName}
               </div>
 
+              {(selected.composition || selected.isGpsLive) && (
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                  {selected.isGpsLive && (
+                    <span className="px-1.5 py-0.5 rounded bg-[var(--status-ok-soft)] text-[var(--status-ok)] font-semibold">
+                      {t.provenanceLiveGps}
+                    </span>
+                  )}
+                  {selected.composition && (
+                    <span className="px-1.5 py-0.5 rounded bg-[var(--accent-soft)] border border-[var(--accent-border)] text-[var(--accent-text)] font-medium">
+                      {lang === 'hr' ? selected.composition.labelHr : selected.composition.labelEn}
+                    </span>
+                  )}
+                </div>
+              )}
+
               <div className="flex flex-col gap-1.5 pt-1 border-t border-[var(--border)] text-xs">
                 <div className="flex items-start justify-between gap-2">
                   <span className="text-[var(--fg-subtle)]">

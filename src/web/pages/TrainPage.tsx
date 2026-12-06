@@ -904,18 +904,36 @@ export function TrainPage() {
 
                 const isPassed = stop.status === 'passed';
                 const isCurrent = stop.status === 'current';
-                const isBoard = scopeRange && idx === scopeRange.startPos;
-                const isAlight = scopeRange && idx === scopeRange.endPos;
+                const isFinalStop = idx === snapshot.timeline.length - 1;
+                const isBoard = Boolean(scopeRange && idx === scopeRange.startPos);
+                const isAlight = Boolean(scopeRange && idx === scopeRange.endPos);
                 const isBusStop = busStopIds.has(stop.stopId);
                 const isConfirmedReached = Boolean(stop.confirmed && (isPassed || isCurrent));
+
+                const shownEstMin = isFinalStop ? stop.estimatedArrMin : stop.estimatedDepMin;
+                const shownSchedMin = isFinalStop ? stop.scheduledArrMin : stop.scheduledDepMin;
+                const shownDelayMin = Math.round(shownEstMin - shownSchedMin);
+                const prevStop = idx > 0 ? snapshot.timeline[idx - 1] : null;
+                const prevShownDelayMin = prevStop
+                  ? Math.round(prevStop.estimatedDepMin - prevStop.scheduledDepMin)
+                  : null;
+                const delayChangedHere =
+                  prevShownDelayMin === null || shownDelayMin !== prevShownDelayMin;
+                // Only show strikethrough + ±Xm on meaningful points (confirmed stops, delay transitions
+                // like layover recovery +7m -> +4m, boarding/alighting stops, and final destination)
+                // so long lists stay clean instead of repeating "+4m" on every single row!
+                const showDelayDetail =
+                  shownDelayMin !== 0 &&
+                  (isConfirmedReached || delayChangedHere || isFinalStop || isBoard || isAlight);
+
                 const stopToneColor = isConfirmedReached
                   ? getPunctualityHex(
                       classifyPunctuality(stop.delayMin, true, false),
                       theme === 'dark',
                     )
-                  : stop.delayMin !== 0
+                  : shownDelayMin !== 0
                     ? getPunctualityHex(
-                        classifyPunctuality(stop.delayMin, false, false),
+                        classifyPunctuality(shownDelayMin, false, false),
                         theme === 'dark',
                       )
                     : null;
@@ -927,7 +945,16 @@ export function TrainPage() {
                       outOfScope ? 'opacity-50' : ''
                     }`}
                   >
-                    <div className="py-2 mono text-right">
+                    <div
+                      className="py-2 mono text-right"
+                      title={
+                        shownDelayMin !== 0
+                          ? lang === 'hr'
+                            ? `Redovno ${formatMinutesHHMM(shownSchedMin)} (${shownDelayMin > 0 ? '+' : ''}${shownDelayMin} min)`
+                            : `Scheduled ${formatMinutesHHMM(shownSchedMin)} (${shownDelayMin > 0 ? '+' : ''}${shownDelayMin} min)`
+                          : undefined
+                      }
+                    >
                       <div
                         className={`text-sm font-semibold ${
                           isCurrent
@@ -937,33 +964,26 @@ export function TrainPage() {
                               : 'text-[var(--fg)]'
                         }`}
                       >
-                        {formatMinutesHHMM(
-                          idx === snapshot.timeline.length - 1
-                            ? stop.estimatedArrMin
-                            : stop.estimatedDepMin,
-                        )}
+                        {formatMinutesHHMM(shownEstMin)}
                       </div>
-                      {stop.delayMin !== 0 ? (
+                      {showDelayDetail ? (
                         <div className="flex items-center justify-end gap-1 text-[11px]">
                           <span className="text-[var(--fg-subtle)] line-through">
-                            {formatMinutesHHMM(
-                              idx === snapshot.timeline.length - 1
-                                ? stop.scheduledArrMin
-                                : stop.scheduledDepMin,
-                            )}
+                            {formatMinutesHHMM(shownSchedMin)}
                           </span>
                           <span
                             className="font-semibold"
                             style={{
                               color:
                                 stopToneColor ??
-                                (stop.delayMin > 0 ? 'var(--status-danger)' : 'var(--status-ok)'),
+                                (shownDelayMin > 0 ? 'var(--status-danger)' : 'var(--status-ok)'),
                             }}
                           >
-                            {stop.delayMin > 0 ? `+${stop.delayMin}m` : `${stop.delayMin}m`}
+                            {shownDelayMin > 0 ? `+${shownDelayMin}m` : `${shownDelayMin}m`}
                           </span>
                         </div>
-                      ) : stop.typicalTimeMin !== null &&
+                      ) : shownDelayMin === 0 &&
+                        stop.typicalTimeMin !== null &&
                         stop.typicalTimeMin !== undefined &&
                         stop.typicalDeltaMin !== undefined &&
                         Math.abs(stop.typicalDeltaMin) >= 2 ? (

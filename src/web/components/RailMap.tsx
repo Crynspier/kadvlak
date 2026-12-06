@@ -1058,20 +1058,12 @@ export function RailMap({
             {lang === 'hr' ? 'Predviđena lokacija (u pokretu)' : 'Live predicted position'}
           </span>
           <span className="inline-flex items-center gap-1.5">
-            <span
-              className={`w-2.5 h-2.5 rounded-full border-2 inline-block ${
-                lastStopCoord?.confirmed
-                  ? 'border-[var(--status-ok)]'
-                  : 'border-[#94A3B8]'
-              }`}
-            />
-            {lastStopCoord?.confirmed
-              ? lang === 'hr'
-                ? 'Potvrđena stanica'
-                : 'Confirmed stop'
-              : lang === 'hr'
-                ? 'Zadnja stanica (procjena)'
-                : 'Last stop (estimated)'}
+            <span className="w-2.5 h-2.5 rounded-full border-2 border-[#94A3B8] inline-block" />
+            {lang === 'hr' ? 'Zadnja stanica (procjena)' : 'Last stop (estimated)'}
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="w-2.5 h-2.5 rounded-full border-2 border-[var(--status-ok)] inline-block" />
+            {lang === 'hr' ? 'Zadnja stanica (potvrđena)' : 'Last stop (confirmed)'}
           </span>
           {hasBusRouteLegend && (
             <span className="inline-flex items-center gap-1.5">

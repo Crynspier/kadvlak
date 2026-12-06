@@ -624,8 +624,8 @@ export function HomePage() {
                   <span>
                     {selectedMapTrain.isLiveConfirmed
                       ? lang === 'hr'
-                        ? 'Potvrđena zadnja stanica: '
-                        : 'Confirmed last stop: '
+                        ? 'Zadnja stanica (potvrđena): '
+                        : 'Last stop (confirmed): '
                       : lang === 'hr'
                         ? 'Zadnja stanica (procjena): '
                         : 'Last stop (est.): '}

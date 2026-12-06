@@ -238,8 +238,8 @@ export function MapPage() {
                   <span className="text-[var(--fg-subtle)]">
                     {selected.isLiveConfirmed
                       ? lang === 'hr'
-                        ? 'Potvrđena stanica'
-                        : 'Confirmed stop'
+                        ? 'Zadnja stanica (potvrđena)'
+                        : 'Last stop (confirmed)'
                       : lang === 'hr'
                         ? 'Zadnja stanica (procjena)'
                         : 'Last stop (estimated)'}

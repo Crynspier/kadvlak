@@ -42,6 +42,7 @@ export function RoutePage() {
     scheduleLoading,
     alerts,
     liveByTrain,
+    learnedProfiles,
     clock,
     addRecentSearch,
   } = useApp();
@@ -236,7 +237,7 @@ export function RoutePage() {
           alerts,
           liveByTrain[leg.trainNumber] ?? null,
           railSegments,
-          { includeTrackCoords: false },
+          { includeTrackCoords: false, learned: learnedProfiles },
         );
         if (snap.runState === 'running') {
           liveTrains.push({

@@ -189,6 +189,31 @@ export interface LiveTrainTelemetry {
   note?: string;
 }
 
+export type DayTypeBucket = 'weekday' | 'weekend';
+
+export interface LearnedSegmentProfile {
+  /** EWMA excess delay drift on (fromStopId -> toStopId) in minutes (+ slower, - faster) */
+  deltaMin: number;
+  /** Number of confirmed real transitions folded into this profile */
+  samples: number;
+}
+
+export interface LearnedTrainProfile {
+  /** EWMA typical running delay in minutes for this train number & day type */
+  delayMin: number;
+  /** Number of confirmed real runs folded into this profile */
+  samples: number;
+}
+
+export interface LearnedProfilesBundle {
+  dayType: DayTypeBucket;
+  updatedAt: string | null;
+  /** Keyed by "<fromStopId>|<toStopId>|<category>" (and optional "<fromStopId>|<toStopId>|*" fallback) */
+  segments: Record<string, LearnedSegmentProfile>;
+  /** Keyed by "<trainNumber>" */
+  trains: Record<string, LearnedTrainProfile>;
+}
+
 export interface JourneyLeg {
   tripIndex: number;
   trainNumber: string;

@@ -1,5 +1,9 @@
 import { matchHzppStationToStop } from '../realtime/hzppLive';
 import {
+  computeLearnedConfidence,
+  computeLearnedEdgeAdjustments,
+} from '../realtime/learning';
+import {
   classifyTrainCategory,
   describeTrainAmenities,
   getNextActiveDates,
@@ -18,6 +22,7 @@ import type {
   BusBoardingPoint,
   CompactTrip,
   DataProvenance,
+  LearnedProfilesBundle,
   LiveStopTimeUpdate,
   LiveTrainTelemetry,
   ScheduleBundle,
@@ -81,6 +86,10 @@ export interface TrainSnapshot {
   hasReplacementBus: boolean;
   /** True ONLY when the train is currently running on a bus-replaced section right now */
   isCurrentlyBus: boolean;
+  /** Learned downstream adjustment applied from historical segment/train profiles (minutes, 0 if none) */
+  learnedAdjustmentMin: number;
+  /** Sample count backing the active learned calibration (0 if none) */
+  learnedSamples: number;
   timeline: StopTimelineEntry[];
   trackCoords: [number, number][];
   nextActiveDates: string[];
@@ -213,6 +222,8 @@ function getCachedMatchedAlertsForFullTrip(
 export interface ComputeSnapshotOptions {
   /** Skip stitching full polyline trackCoords when caller only needs live marker position (e.g. map dots) */
   includeTrackCoords?: boolean;
+  /** Learned day-by-day segment travel drift and train delay profiles */
+  learned?: LearnedProfilesBundle | null;
 }
 
 export function computeTrainSnapshot(
@@ -287,15 +298,48 @@ export function computeTrainSnapshot(
     }
   }
 
-  // Cumulative delay propagation (+ late, - early) with dwell recovery at long layovers
+  // Cumulative delay propagation (+ late, - early) with dwell recovery at long layovers,
+  // day-by-day learned segment travel drift on unconfirmed downstream edges,
   // and real railway rule: an early arrival waits until scheduled departure unless live feed confirms early departure.
+  let learnedPriorDelay = 0;
+  let learnedPriorSamples = 0;
+  const learnedBundle = options?.learned ?? null;
+  if (!hasTripLive && noticeDelay === 0 && learnedBundle?.trains?.[trip.n]) {
+    const tp = learnedBundle.trains[trip.n];
+    const conf = computeLearnedConfidence(tp.samples, 5);
+    const weighted = Math.max(-5, Math.min(15, tp.delayMin * conf));
+    if (Math.abs(weighted) >= 1.2) {
+      learnedPriorDelay = Math.round(weighted * 10) / 10;
+      learnedPriorSamples = tp.samples;
+    }
+  }
+
+  let lastPerStopUpdatePos = -1;
+  if (hasPerStopLive) {
+    for (let i = 0; i < trip.s.length; i++) {
+      const stop = bundle.stops[trip.s[i]];
+      if (updateByStopId.has(stop.id) || updateBySeq.has(i) || updateBySeq.has(i + 1)) {
+        lastPerStopUpdatePos = i;
+      }
+    }
+  }
+  const learningAnchorPos =
+    hzppAnchorPos >= 0 ? hzppAnchorPos : lastPerStopUpdatePos >= 0 ? lastPerStopUpdatePos : 0;
+  const learnedEdges = computeLearnedEdgeAdjustments(
+    bundle,
+    trip,
+    category,
+    learningAnchorPos,
+    learnedBundle,
+  );
+
   let runningDelay = hasPerStopLive
     ? 0
     : hasTripLive && live?.delayMinutes !== null && live?.delayMinutes !== undefined
       ? live.delayMinutes
       : noticeDelay > 0
         ? noticeDelay
-        : 0;
+        : learnedPriorDelay;
 
   const computedArr: number[] = new Array(trip.s.length);
   const computedDep: number[] = new Array(trip.s.length);
@@ -309,12 +353,13 @@ export function computeTrainSnapshot(
     const schedArr = trip.a[i];
     const schedDep = trip.d[i];
     const schedDwell = Math.max(0, schedDep - schedArr);
+    const learnedEdgeDelta = i > learningAnchorPos ? learnedEdges.edgeDeltaMin[i] : 0;
 
     // 1. Arrival at stop i
     let estArr: number;
     if (upd && typeof upd.actualArrivalMin === 'number') {
       estArr = upd.actualArrivalMin;
-      runningDelay = Math.round(estArr - schedArr);
+      runningDelay = estArr - schedArr;
     } else if (upd && typeof upd.arrivalDelayMin === 'number') {
       runningDelay = upd.arrivalDelayMin;
       estArr = schedArr + runningDelay;
@@ -326,17 +371,21 @@ export function computeTrainSnapshot(
       // If HŽPP already reports the train at this station earlier than scheduled, reflect early arrival immediately
       if (activeToday && nowMin < estArr && nowMin >= schedArr - 30) {
         estArr = Math.floor(nowMin);
-        runningDelay = Math.round(estArr - schedArr);
+        runningDelay = estArr - schedArr;
       }
     } else {
+      runningDelay += learnedEdgeDelta;
       estArr = schedArr + runningDelay;
     }
 
     // Keep arrival monotonic relative to previous departure
     if (i > 0) {
       const minNextArr =
-        trip.a[i] > trip.d[i - 1] ? computedDep[i - 1] + 1 : computedDep[i - 1];
-      if (estArr < minNextArr) estArr = minNextArr;
+        trip.a[i] > trip.d[i - 1] ? computedDep[i - 1] + 0.5 : computedDep[i - 1];
+      if (estArr < minNextArr) {
+        estArr = minNextArr;
+        runningDelay = estArr - schedArr;
+      }
     }
     const arrDelayHere = Math.round(estArr - schedArr);
 
@@ -344,7 +393,7 @@ export function computeTrainSnapshot(
     let estDep: number;
     if (upd && typeof upd.actualDepartureMin === 'number') {
       estDep = Math.max(estArr, upd.actualDepartureMin);
-      runningDelay = Math.round(estDep - schedDep);
+      runningDelay = estDep - schedDep;
     } else if (upd && typeof upd.departureDelayMin === 'number') {
       runningDelay = upd.departureDelayMin;
       estDep = Math.max(estArr, schedDep + runningDelay);
@@ -354,20 +403,21 @@ export function computeTrainSnapshot(
     } else if (runningDelay < 0) {
       // Early arrival at an intermediate stop: train holds until scheduled departure time
       estDep = Math.max(estArr, schedDep);
-      runningDelay = Math.round(estDep - schedDep);
+      runningDelay = estDep - schedDep;
     } else if (runningDelay > 0 && schedDwell > 2 && (hzppAnchorPos < 0 || i >= hzppAnchorPos)) {
       // Dwell recovery: late trains can trim long scheduled layovers down to a 2-min minimum dwell
       // (only applied at/after the confirmed HŽPP anchor stop so upstream reports stay intact)
       estDep = Math.max(schedDep, estArr + 2);
-      runningDelay = Math.round(estDep - schedDep);
+      runningDelay = estDep - schedDep;
     } else {
       estDep = Math.max(estArr, schedDep + runningDelay);
-      runningDelay = Math.round(estDep - schedDep);
+      runningDelay = estDep - schedDep;
     }
 
-    computedArr[i] = estArr;
-    computedDep[i] = estDep;
-    stopDelayMin[i] = i === trip.s.length - 1 || arrDelayHere !== 0 ? arrDelayHere : runningDelay;
+    computedArr[i] = Math.round(estArr * 100) / 100;
+    computedDep[i] = Math.round(estDep * 100) / 100;
+    stopDelayMin[i] =
+      i === trip.s.length - 1 || arrDelayHere !== 0 ? arrDelayHere : Math.round(runningDelay);
     stopConfirmed[i] = Boolean(
       isLiveConfirmed &&
         (upd ||
@@ -642,6 +692,9 @@ export function computeTrainSnapshot(
     alerts: matchedAlerts,
     hasReplacementBus,
     isCurrentlyBus,
+    learnedAdjustmentMin:
+      Math.round((learnedPriorDelay + learnedEdges.totalAppliedDeltaMin) * 10) / 10,
+    learnedSamples: Math.max(learnedPriorSamples, learnedEdges.minSpanSamples),
     timeline,
     trackCoords:
       options?.includeTrackCoords === false
@@ -687,6 +740,7 @@ export function getAllActiveTrains(
   alerts: ServiceAlert[] = [],
   liveByTrain?: Record<string, LiveTrainTelemetry>,
   railSegments?: RailSegmentsMap | null,
+  learned?: LearnedProfilesBundle | null,
 ): ActiveMapTrain[] {
   const { dateNum, weekdayBit } = parseDateStr(dateStr);
   // Deduplicate simultaneously active duplicate GTFS entries for the same train number
@@ -713,7 +767,7 @@ export function getAllActiveTrains(
       alerts,
       live,
       railSegments,
-      { includeTrackCoords: false },
+      { includeTrackCoords: false, learned },
     );
     if (snap.runState !== 'running') continue;
 

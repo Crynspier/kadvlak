@@ -35,6 +35,7 @@ export function HomePage() {
     scheduleError,
     alerts,
     liveByTrain,
+    learnedProfiles,
     clock,
     userLocation,
     nearestStops,
@@ -82,8 +83,9 @@ export function HomePage() {
       alerts,
       liveByTrain,
       railSegments,
+      learnedProfiles,
     );
-  }, [schedule, clock.dateStr, effectiveNowMin, alerts, liveByTrain, railSegments]);
+  }, [schedule, clock.dateStr, effectiveNowMin, alerts, liveByTrain, railSegments, learnedProfiles]);
 
   const selectedMapTrain = useMemo(
     () => activeTrains.find((x) => x.trainNumber === selectedMapTrainNum) ?? null,

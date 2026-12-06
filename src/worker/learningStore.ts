@@ -1,0 +1,583 @@
+import { matchHzppStationToStop } from '../lib/realtime/hzppLive';
+import {
+  buildSegmentDbKey,
+  buildSegmentLookupKey,
+  buildTrainDbKey,
+  computeBaselineDelayAtTarget,
+  getDayTypeForDateStr,
+  MIN_LEARNED_SAMPLES,
+  SEGMENT_EWMA_ALPHA,
+  TRAIN_EWMA_ALPHA,
+  updateWinsorizedEwma,
+} from '../lib/realtime/learning';
+import { classifyTrainCategory } from '../lib/transit/calendar';
+import { findTripForTrainOnDate } from '../lib/transit/position';
+import type {
+  DayTypeBucket,
+  LearnedProfilesBundle,
+  LiveTrainTelemetry,
+  ScheduleBundle,
+  TrainCategory,
+} from '../lib/transit/types';
+
+let learnedSchemaEnsured = false;
+
+export async function ensureLearnedSchema(db: D1Database): Promise<boolean> {
+  if (learnedSchemaEnsured) return true;
+  try {
+    await db.batch([
+      db.prepare(`
+        CREATE TABLE IF NOT EXISTS live_train_state (
+          train_number TEXT PRIMARY KEY,
+          service_date TEXT NOT NULL,
+          last_stop_id TEXT,
+          last_stop_name TEXT,
+          last_trip_pos INTEGER,
+          last_delay_min INTEGER,
+          last_observed_at TEXT NOT NULL,
+          max_delay_logged INTEGER NOT NULL DEFAULT -999,
+          profile_logged INTEGER NOT NULL DEFAULT 0
+        )
+      `),
+      db.prepare(`
+        CREATE TABLE IF NOT EXISTS learned_segment_profiles (
+          segment_key TEXT PRIMARY KEY,
+          from_stop_id TEXT NOT NULL,
+          to_stop_id TEXT NOT NULL,
+          category TEXT NOT NULL,
+          day_type TEXT NOT NULL,
+          ewma_delta_min REAL NOT NULL,
+          sample_count INTEGER NOT NULL,
+          last_delta_min REAL NOT NULL,
+          updated_at TEXT NOT NULL
+        )
+      `),
+      db.prepare(`
+        CREATE INDEX IF NOT EXISTS idx_learned_seg_day_samples
+          ON learned_segment_profiles(day_type, sample_count)
+      `),
+      db.prepare(`
+        CREATE TABLE IF NOT EXISTS learned_train_profiles (
+          profile_key TEXT PRIMARY KEY,
+          train_number TEXT NOT NULL,
+          day_type TEXT NOT NULL,
+          ewma_delay_min REAL NOT NULL,
+          sample_count INTEGER NOT NULL,
+          on_time_count INTEGER NOT NULL DEFAULT 0,
+          late_count INTEGER NOT NULL DEFAULT 0,
+          early_count INTEGER NOT NULL DEFAULT 0,
+          max_delay_min INTEGER NOT NULL DEFAULT 0,
+          updated_at TEXT NOT NULL
+        )
+      `),
+      db.prepare(`
+        CREATE INDEX IF NOT EXISTS idx_learned_train_day_samples
+          ON learned_train_profiles(day_type, sample_count)
+      `),
+    ]);
+    learnedSchemaEnsured = true;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+interface PrevTrainStateRow {
+  train_number: string;
+  service_date: string;
+  last_stop_id: string | null;
+  last_stop_name: string | null;
+  last_trip_pos: number | null;
+  last_delay_min: number | null;
+  last_observed_at: string;
+  max_delay_logged: number;
+  profile_logged: number;
+}
+
+interface ExistingSegRow {
+  segment_key: string;
+  ewma_delta_min: number;
+  sample_count: number;
+}
+
+interface ExistingTrainProfileRow {
+  profile_key: string;
+  ewma_delay_min: number;
+  sample_count: number;
+  on_time_count: number;
+  late_count: number;
+  early_count: number;
+  max_delay_min: number;
+}
+
+export interface RecordTransitionsResult {
+  statesUpdated: number;
+  segmentsLearned: number;
+  trainsLearned: number;
+  delaysLogged: number;
+}
+
+/**
+ * Observes a fresh batch of live HŽPP train statuses, detects confirmed station-to-station
+ * transitions since the previous snapshot, folds outlier-guarded segment travel drift into
+ * `learned_segment_profiles`, updates daily train profiles, and records significant live delays
+ * into `delay_observations` (deduplicated so D1 free-tier writes remain tiny).
+ */
+export async function recordLiveTransitionsToD1(
+  db: D1Database | undefined,
+  bundle: ScheduleBundle | null,
+  liveByTrain: Record<string, LiveTrainTelemetry>,
+  serviceDate: string,
+  nowIso: string,
+): Promise<RecordTransitionsResult> {
+  const empty: RecordTransitionsResult = {
+    statesUpdated: 0,
+    segmentsLearned: 0,
+    trainsLearned: 0,
+    delaysLogged: 0,
+  };
+  if (!db || !bundle) return empty;
+  const items = Object.values(liveByTrain);
+  if (items.length === 0) return empty;
+
+  const ready = await ensureLearnedSchema(db);
+  if (!ready) return empty;
+
+  const dayType = getDayTypeForDateStr(serviceDate);
+  const nowMs = new Date(nowIso).getTime();
+
+  // 1. Read all current live_train_state rows in one cheap query
+  const prevByTrain = new Map<string, PrevTrainStateRow>();
+  try {
+    const res = await db
+      .prepare(
+        `SELECT train_number, service_date, last_stop_id, last_stop_name,
+                last_trip_pos, last_delay_min, last_observed_at, max_delay_logged, profile_logged
+         FROM live_train_state`,
+      )
+      .all();
+    for (const r of res.results ?? []) {
+      const row = r as unknown as PrevTrainStateRow;
+      prevByTrain.set(row.train_number, row);
+    }
+  } catch {
+    return empty;
+  }
+
+  // 2. Determine which trains actually changed state and collect candidate segment/train keys
+  interface PendingSegObservation {
+    segKey: string;
+    fromStopId: string;
+    toStopId: string;
+    category: TrainCategory;
+    rawDelta: number;
+  }
+  interface PendingTrainObservation {
+    profileKey: string;
+    trainNumber: string;
+    delayMin: number;
+  }
+
+  const pendingSegs: PendingSegObservation[] = [];
+  const pendingTrains: PendingTrainObservation[] = [];
+  const stateUpserts: D1PreparedStatement[] = [];
+  const delayInserts: D1PreparedStatement[] = [];
+
+  for (const item of items) {
+    if (item.delayMinutes === null && !item.confirmedStopName) continue;
+    const match = findTripForTrainOnDate(bundle, item.trainNumber, serviceDate);
+    if (!match || !match.activeToday) continue;
+
+    const matchedStop = item.confirmedStopName
+      ? matchHzppStationToStop(item.confirmedStopName, bundle, match.trip.s)
+      : null;
+    const currStopId = matchedStop && matchedStop.tripPos >= 0 ? matchedStop.stopId : null;
+    const currStopName = item.confirmedStopName ?? matchedStop?.stopName ?? null;
+    const currTripPos = matchedStop && matchedStop.tripPos >= 0 ? matchedStop.tripPos : null;
+    const currDelay = item.delayMinutes;
+
+    const prev = prevByTrain.get(item.trainNumber);
+    const sameDay = prev?.service_date === serviceDate;
+
+    // Skip unchanged state completely -> zero wasted D1 writes!
+    if (
+      sameDay &&
+      prev &&
+      prev.last_stop_id === currStopId &&
+      prev.last_stop_name === currStopName &&
+      prev.last_delay_min === currDelay
+    ) {
+      continue;
+    }
+
+    // Detect a valid forward station-to-station transition on the same service day
+    if (
+      sameDay &&
+      prev &&
+      prev.last_stop_id &&
+      prev.last_trip_pos !== null &&
+      prev.last_delay_min !== null &&
+      currStopId &&
+      currTripPos !== null &&
+      currDelay !== null &&
+      currTripPos > prev.last_trip_pos &&
+      currTripPos - prev.last_trip_pos <= 12
+    ) {
+      const prevMs = new Date(prev.last_observed_at).getTime();
+      const elapsedMin = (nowMs - prevMs) / 60_000;
+      if (elapsedMin >= 0.75 && elapsedMin <= 180) {
+        const baselineDelayB = computeBaselineDelayAtTarget(
+          match.trip,
+          prev.last_trip_pos,
+          prev.last_delay_min,
+          currTripPos,
+        );
+        const rawDelta = currDelay - baselineDelayB;
+        const category = classifyTrainCategory(match.trip.n);
+        const segKey = buildSegmentDbKey(prev.last_stop_id, currStopId, category, dayType);
+        pendingSegs.push({
+          segKey,
+          fromStopId: prev.last_stop_id,
+          toStopId: currStopId,
+          category,
+          rawDelta,
+        });
+      }
+    }
+
+    // Update daily per-train delay profile strictly once per train per service day,
+    // waiting until the train is at least 2 stops into its trip (or finished) so we measure real running delay
+    let nextProfileLogged = sameDay && prev ? prev.profile_logged : 0;
+    const reachedMidTrip =
+      Boolean(item.finishedAt) ||
+      (currTripPos !== null && currTripPos >= Math.min(2, match.trip.s.length - 1));
+    if (nextProfileLogged === 0 && currDelay !== null && currStopName && reachedMidTrip) {
+      nextProfileLogged = 1;
+      pendingTrains.push({
+        profileKey: buildTrainDbKey(item.trainNumber, dayType),
+        trainNumber: item.trainNumber,
+        delayMin: currDelay,
+      });
+    }
+
+    // Log significant live delays into delay_observations at most once per +3 min step per day
+    let nextMaxDelayLogged = sameDay && prev ? prev.max_delay_logged : -999;
+    if (
+      currDelay !== null &&
+      currDelay >= 3 &&
+      (nextMaxDelayLogged < 0 || currDelay >= nextMaxDelayLogged + 3)
+    ) {
+      nextMaxDelayLogged = currDelay;
+      const originName = bundle.stops[match.trip.s[0]]?.name ?? '';
+      const destName = bundle.stops[match.trip.s[match.trip.s.length - 1]]?.name ?? '';
+      const corridor = originName && destName ? `${originName} - ${destName}` : null;
+      const note = currStopName
+        ? `HŽPP uživo (${currStopName}): +${currDelay} min`
+        : `HŽPP uživo: +${currDelay} min`;
+      delayInserts.push(
+        db
+          .prepare(
+            `INSERT INTO delay_observations (
+              observed_at, service_date, train_number, corridor,
+              delay_minutes, is_replacement_bus, source, note
+            ) VALUES (?, ?, ?, ?, ?, 0, 'hzpp_live', ?)`,
+          )
+          .bind(nowIso, serviceDate, item.trainNumber, corridor, currDelay, note),
+      );
+    }
+
+    stateUpserts.push(
+      db
+        .prepare(
+          `INSERT INTO live_train_state (
+            train_number, service_date, last_stop_id, last_stop_name,
+            last_trip_pos, last_delay_min, last_observed_at, max_delay_logged, profile_logged
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(train_number) DO UPDATE SET
+            service_date = excluded.service_date,
+            last_stop_id = excluded.last_stop_id,
+            last_stop_name = excluded.last_stop_name,
+            last_trip_pos = excluded.last_trip_pos,
+            last_delay_min = excluded.last_delay_min,
+            last_observed_at = excluded.last_observed_at,
+            max_delay_logged = excluded.max_delay_logged,
+            profile_logged = excluded.profile_logged`,
+        )
+        .bind(
+          item.trainNumber,
+          serviceDate,
+          currStopId,
+          currStopName,
+          currTripPos,
+          currDelay,
+          nowIso,
+          nextMaxDelayLogged,
+          nextProfileLogged,
+        ),
+    );
+  }
+
+  // 3. Fold pending segment observations into learned_segment_profiles
+  const segUpserts: D1PreparedStatement[] = [];
+  if (pendingSegs.length > 0) {
+    const segKeys = [...new Set(pendingSegs.map((s) => s.segKey))];
+    const existingSegs = new Map<string, ExistingSegRow>();
+    try {
+      const placeholders = segKeys.map(() => '?').join(',');
+      const res = await db
+        .prepare(
+          `SELECT segment_key, ewma_delta_min, sample_count
+           FROM learned_segment_profiles
+           WHERE segment_key IN (${placeholders})`,
+        )
+        .bind(...segKeys)
+        .all();
+      for (const r of res.results ?? []) {
+        const row = r as unknown as ExistingSegRow;
+        existingSegs.set(row.segment_key, row);
+      }
+    } catch {
+      // Proceed cleanly
+    }
+
+    for (const obs of pendingSegs) {
+      const prev = existingSegs.get(obs.segKey);
+      const upd = updateWinsorizedEwma(
+        prev?.ewma_delta_min ?? 0,
+        prev?.sample_count ?? 0,
+        obs.rawDelta,
+        {
+          hardMin: -15,
+          hardMax: 45,
+          clampMin: -6,
+          clampMax: 18,
+          alpha: SEGMENT_EWMA_ALPHA,
+        },
+      );
+      if (!upd.accepted) continue;
+      existingSegs.set(obs.segKey, {
+        segment_key: obs.segKey,
+        ewma_delta_min: upd.nextValue,
+        sample_count: upd.nextCount,
+      });
+      segUpserts.push(
+        db
+          .prepare(
+            `INSERT INTO learned_segment_profiles (
+              segment_key, from_stop_id, to_stop_id, category, day_type,
+              ewma_delta_min, sample_count, last_delta_min, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(segment_key) DO UPDATE SET
+              ewma_delta_min = excluded.ewma_delta_min,
+              sample_count = excluded.sample_count,
+              last_delta_min = excluded.last_delta_min,
+              updated_at = excluded.updated_at`,
+          )
+          .bind(
+            obs.segKey,
+            obs.fromStopId,
+            obs.toStopId,
+            obs.category,
+            dayType,
+            upd.nextValue,
+            upd.nextCount,
+            upd.clampedSample,
+            nowIso,
+          ),
+      );
+    }
+  }
+
+  // 4. Fold pending daily train delay profiles into learned_train_profiles
+  const trainUpserts: D1PreparedStatement[] = [];
+  if (pendingTrains.length > 0) {
+    const profKeys = [...new Set(pendingTrains.map((t) => t.profileKey))];
+    const existingTrains = new Map<string, ExistingTrainProfileRow>();
+    try {
+      const placeholders = profKeys.map(() => '?').join(',');
+      const res = await db
+        .prepare(
+          `SELECT profile_key, ewma_delay_min, sample_count,
+                  on_time_count, late_count, early_count, max_delay_min
+           FROM learned_train_profiles
+           WHERE profile_key IN (${placeholders})`,
+        )
+        .bind(...profKeys)
+        .all();
+      for (const r of res.results ?? []) {
+        const row = r as unknown as ExistingTrainProfileRow;
+        existingTrains.set(row.profile_key, row);
+      }
+    } catch {
+      // Proceed cleanly
+    }
+
+    for (const obs of pendingTrains) {
+      const prev = existingTrains.get(obs.profileKey);
+      const upd = updateWinsorizedEwma(
+        prev?.ewma_delay_min ?? 0,
+        prev?.sample_count ?? 0,
+        obs.delayMin,
+        {
+          hardMin: -15,
+          hardMax: 90,
+          clampMin: -8,
+          clampMax: 30,
+          alpha: TRAIN_EWMA_ALPHA,
+        },
+      );
+      if (!upd.accepted) continue;
+      const onTime = (prev?.on_time_count ?? 0) + (obs.delayMin === 0 ? 1 : 0);
+      const late = (prev?.late_count ?? 0) + (obs.delayMin > 0 ? 1 : 0);
+      const early = (prev?.early_count ?? 0) + (obs.delayMin < 0 ? 1 : 0);
+      const maxDelay = Math.max(prev?.max_delay_min ?? 0, obs.delayMin);
+      trainUpserts.push(
+        db
+          .prepare(
+            `INSERT INTO learned_train_profiles (
+              profile_key, train_number, day_type, ewma_delay_min, sample_count,
+              on_time_count, late_count, early_count, max_delay_min, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(profile_key) DO UPDATE SET
+              ewma_delay_min = excluded.ewma_delay_min,
+              sample_count = excluded.sample_count,
+              on_time_count = excluded.on_time_count,
+              late_count = excluded.late_count,
+              early_count = excluded.early_count,
+              max_delay_min = excluded.max_delay_min,
+              updated_at = excluded.updated_at`,
+          )
+          .bind(
+            obs.profileKey,
+            obs.trainNumber,
+            dayType,
+            upd.nextValue,
+            upd.nextCount,
+            onTime,
+            late,
+            early,
+            maxDelay,
+            nowIso,
+          ),
+      );
+    }
+  }
+
+  const allStatements = [...stateUpserts, ...segUpserts, ...trainUpserts, ...delayInserts];
+  if (allStatements.length > 0) {
+    try {
+      // Execute in chunks of 60 statements (safe for D1 batch limits)
+      for (let i = 0; i < allStatements.length; i += 60) {
+        await db.batch(allStatements.slice(i, i + 60));
+      }
+    } catch {
+      return empty;
+    }
+  }
+
+  return {
+    statesUpdated: stateUpserts.length,
+    segmentsLearned: segUpserts.length,
+    trainsLearned: trainUpserts.length,
+    delaysLogged: delayInserts.length,
+  };
+}
+
+/**
+ * Loads confident learned segment & train profiles for `dayType` from D1.
+ * Also synthesizes category-agnostic `from|to|*` weighted averages so newly seen categories
+ * on a corridor benefit immediately once the corridor itself has >= MIN_LEARNED_SAMPLES.
+ */
+export async function loadLearnedProfilesFromD1(
+  db: D1Database | undefined,
+  dayType: DayTypeBucket,
+): Promise<LearnedProfilesBundle> {
+  const empty: LearnedProfilesBundle = {
+    dayType,
+    updatedAt: null,
+    segments: {},
+    trains: {},
+  };
+  if (!db) return empty;
+
+  const ready = await ensureLearnedSchema(db);
+  if (!ready) return empty;
+
+  const segments: LearnedProfilesBundle['segments'] = {};
+  const trains: LearnedProfilesBundle['trains'] = {};
+  const wildcardAcc = new Map<string, { weightedSum: number; samples: number }>();
+  let latestUpdated: string | null = null;
+
+  try {
+    const segRes = await db
+      .prepare(
+        `SELECT from_stop_id, to_stop_id, category, ewma_delta_min, sample_count, updated_at
+         FROM learned_segment_profiles
+         WHERE day_type = ? AND sample_count >= 2
+         ORDER BY sample_count DESC
+         LIMIT 2500`,
+      )
+      .bind(dayType)
+      .all();
+
+    for (const r of segRes.results ?? []) {
+      const row = r as Record<string, unknown>;
+      const fromId = String(row.from_stop_id);
+      const toId = String(row.to_stop_id);
+      const cat = String(row.category) as TrainCategory;
+      const deltaMin = Math.round(Number(row.ewma_delta_min ?? 0) * 100) / 100;
+      const samples = Number(row.sample_count ?? 0);
+      const upd = String(row.updated_at ?? '');
+      if (upd && (!latestUpdated || upd > latestUpdated)) latestUpdated = upd;
+
+      if (samples >= MIN_LEARNED_SAMPLES) {
+        segments[buildSegmentLookupKey(fromId, toId, cat)] = { deltaMin, samples };
+      }
+
+      const wildKey = buildSegmentLookupKey(fromId, toId, '*');
+      const acc = wildcardAcc.get(wildKey) ?? { weightedSum: 0, samples: 0 };
+      acc.weightedSum += deltaMin * samples;
+      acc.samples += samples;
+      wildcardAcc.set(wildKey, acc);
+    }
+
+    for (const [wildKey, acc] of wildcardAcc) {
+      if (acc.samples >= MIN_LEARNED_SAMPLES) {
+        segments[wildKey] = {
+          deltaMin: Math.round((acc.weightedSum / acc.samples) * 100) / 100,
+          samples: acc.samples,
+        };
+      }
+    }
+
+    const trRes = await db
+      .prepare(
+        `SELECT train_number, ewma_delay_min, sample_count, updated_at
+         FROM learned_train_profiles
+         WHERE day_type = ? AND sample_count >= 5
+         ORDER BY sample_count DESC
+         LIMIT 1000`,
+      )
+      .bind(dayType)
+      .all();
+
+    for (const r of trRes.results ?? []) {
+      const row = r as Record<string, unknown>;
+      const trainNumber = String(row.train_number);
+      const delayMin = Math.round(Number(row.ewma_delay_min ?? 0) * 100) / 100;
+      const samples = Number(row.sample_count ?? 0);
+      const upd = String(row.updated_at ?? '');
+      if (upd && (!latestUpdated || upd > latestUpdated)) latestUpdated = upd;
+      trains[trainNumber] = { delayMin, samples };
+    }
+  } catch {
+    return empty;
+  }
+
+  return {
+    dayType,
+    updatedAt: latestUpdated,
+    segments,
+    trains,
+  };
+}

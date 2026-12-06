@@ -4,6 +4,10 @@ import {
   type BusRouteCacheEntry,
 } from '../lib/alerts/enrichAlerts';
 import { parseHzppInfoHtml } from '../lib/alerts/hzppParser';
+import {
+  buildActiveHzppTrainQuery,
+  fetchHzppLiveDelays,
+} from '../lib/realtime/hzppLive';
 import { createRealtimeProvider } from '../lib/realtime/provider';
 import { getZagrebNow } from '../lib/transit/calendar';
 import {
@@ -11,6 +15,7 @@ import {
   serializeBusRouteForStorage,
 } from '../lib/transit/polyline';
 import type { LiveTrainTelemetry, ScheduleBundle, ServiceAlert } from '../lib/transit/types';
+import { recordLiveTransitionsToD1 } from './learningStore';
 
 export interface WorkerEnv {
   ASSETS: Fetcher;
@@ -30,7 +35,9 @@ export interface SyncResult {
 export async function runAlertsAndRealtimeSync(env: WorkerEnv): Promise<SyncResult> {
   const alertsUrl = env.HZPP_ALERTS_URL || 'https://www.hzpp.hr/hr/informacije?type=info';
   const nowIso = new Date().toISOString();
-  const serviceDate = getZagrebNow().dateStr;
+  const zagrebNow = getZagrebNow();
+  const serviceDate = zagrebNow.dateStr;
+  let loadedScheduleBundle: ScheduleBundle | null = null;
 
   let alerts: ServiceAlert[] = [];
   try {
@@ -53,6 +60,7 @@ export async function runAlertsAndRealtimeSync(env: WorkerEnv): Promise<SyncResu
         const schedRes = await env.ASSETS.fetch(new Request('https://assets.local/data/schedule.json'));
         if (schedRes.ok) {
           const bundle = (await schedRes.json()) as ScheduleBundle;
+          loadedScheduleBundle = bundle;
           const existingCache = new Map<string, BusRouteCacheEntry | null>();
           // Seed cache from static build-time alerts-snapshot.json (0 external OSRM calls!)
           try {
@@ -308,29 +316,39 @@ export async function runAlertsAndRealtimeSync(env: WorkerEnv): Promise<SyncResu
     }
   }
 
-  // Optional NPT real-time provider (Opcija C)
+  // Live HŽPP telemetry sampling + day-by-day segment learning (runs even during quiet hours via 30-min cron)
   const provider = createRealtimeProvider(env);
   let liveMap: Record<string, LiveTrainTelemetry> = {};
   if (provider.enabled) {
     liveMap = await provider.fetchAll();
-    if (env.DB && Object.keys(liveMap).length > 0) {
-      const rtBatch: D1PreparedStatement[] = [];
-      for (const item of Object.values(liveMap)) {
-        if (item.delayMinutes !== null && item.delayMinutes > 0) {
-          rtBatch.push(
-            env.DB.prepare(
-              `INSERT INTO delay_observations (
-                observed_at, service_date, train_number, corridor,
-                delay_minutes, is_replacement_bus, source, note
-              ) VALUES (?, ?, ?, NULL, ?, 0, 'npt_rt', 'NPT live telemetry')`,
-            ).bind(nowIso, serviceDate, item.trainNumber, item.delayMinutes),
-          );
+  }
+  if (Object.keys(liveMap).length === 0 && env.ASSETS) {
+    try {
+      if (!loadedScheduleBundle) {
+        const schedRes = await env.ASSETS.fetch(
+          new Request('https://assets.local/data/schedule.json'),
+        );
+        if (schedRes.ok) {
+          loadedScheduleBundle = (await schedRes.json()) as ScheduleBundle;
         }
       }
-      if (rtBatch.length > 0) {
-        await env.DB.batch(rtBatch.slice(0, 80));
+      if (loadedScheduleBundle) {
+        const queryTrains = buildActiveHzppTrainQuery(
+          loadedScheduleBundle,
+          serviceDate,
+          zagrebNow.minutesOfDay,
+        );
+        if (queryTrains.length > 0) {
+          liveMap = await fetchHzppLiveDelays(queryTrains);
+        }
       }
+    } catch {
+      // Non-fatal: keep alerts sync green even if HŽPP live endpoint is briefly unreachable
     }
+  }
+
+  if (env.DB && Object.keys(liveMap).length > 0 && loadedScheduleBundle) {
+    await recordLiveTransitionsToD1(env.DB, loadedScheduleBundle, liveMap, serviceDate, nowIso);
   }
 
   return {

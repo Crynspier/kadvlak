@@ -6,6 +6,13 @@ import {
   matchHzppStationToStop,
   parseHzppLivePayload,
 } from '../realtime/hzppLive';
+import {
+  buildSegmentLookupKey,
+  computeBaselineDelayAtTarget,
+  getDayTypeForDateStr,
+  SEGMENT_EWMA_ALPHA,
+  updateWinsorizedEwma,
+} from '../realtime/learning';
 import { parseGtfsRtJsonPayload } from '../realtime/provider';
 import {
   classifyTrainCategory,
@@ -647,5 +654,104 @@ describe('RAPTOR multi-hop routing & transfer risk', () => {
 
     // Station matcher handles border "DG" suffix and diacritic-free fallback
     expect(matchHzppStationToStop('Varazdin DG', bundle, [0, 1, 2, 3])?.stopName).toBe('Varaždin');
+  });
+
+  it('learns outlier-safe EWMA segment drift and refines downstream predicted positions', () => {
+    // 1. Weekday vs weekend bucketing (2026-12-06 is Sunday, 2026-12-07 is Monday)
+    expect(getDayTypeForDateStr('2026-12-06')).toBe('weekend');
+    expect(getDayTypeForDateStr('2026-12-07')).toBe('weekday');
+
+    // 2. Outlier-safe Winsorized EWMA rejects extreme breakdown (+95m) and smooths consistent +4m drift
+    const rejected = updateWinsorizedEwma(2, 6, 95, {
+      hardMin: -15,
+      hardMax: 45,
+      clampMin: -6,
+      clampMax: 18,
+      alpha: SEGMENT_EWMA_ALPHA,
+    });
+    expect(rejected.accepted).toBe(false);
+    expect(rejected.nextValue).toBe(2);
+    expect(rejected.nextCount).toBe(6);
+
+    const accepted = updateWinsorizedEwma(2, 6, 6, {
+      hardMin: -15,
+      hardMax: 45,
+      clampMin: -6,
+      clampMax: 18,
+      alpha: SEGMENT_EWMA_ALPHA,
+    });
+    expect(accepted.accepted).toBe(true);
+    expect(accepted.nextCount).toBe(7);
+    expect(accepted.nextValue).toBeCloseTo(2.72, 2);
+
+    // 3. Deterministic baseline isolates true segment drift after scheduled layover recovery
+    const bundle = createSyntheticBundle();
+    bundle.trips.push({
+      n: '2019',
+      r: 0,
+      b: 1,
+      w: 1,
+      s: [0, 1, 2, 3],
+      a: [720, 780, 820, 900],
+      d: [720, 790, 820, 900], // 10-min layover at Koprivnica
+      c: [[20260101, 20261231, 127]],
+      km: 200,
+    });
+    const tripIdx = bundle.trips.length - 1;
+    // Arriving +12m at Koprivnica (pos 1) -> 10m layover trims to 2m dwell -> baseline at Kloštar (pos 2) is +4m
+    expect(computeBaselineDelayAtTarget(bundle.trips[tripIdx], 1, 12, 2)).toBe(4);
+
+    // 4. Multi-stop learned kolodvor span (Koprivnica -> Osijek = +4 min over 10 samples)
+    // distributes proportionally across Koprivnica->Kloštar (30m) and Kloštar->Osijek (80m)!
+    const learned = {
+      dayType: 'weekend' as const,
+      updatedAt: '2026-12-06T12:00:00Z',
+      segments: {
+        [buildSegmentLookupKey('s-kc', 's-os', 'P')]: { deltaMin: 4, samples: 10 },
+      },
+      trains: {
+        '2019': { delayMin: 5, samples: 10 },
+      },
+    };
+
+    // With live confirmation at Koprivnica (Delay: 0): live fact wins at Koprivnica (no train prior applied!),
+    // while learned +4m drift smoothly calibrates downstream Kloštar (+1.1m) & Osijek (+4m)!
+    const liveAtKc = parseHzppLivePayload(
+      { '2019': { TrainNumber: 2019, Station: 'Koprivnica', Delay: 0, FinishedAt: null, Status: null } },
+      '2026-12-06T13:15:00Z',
+    )['2019'];
+    const snapLiveLearned = computeTrainSnapshot(
+      bundle,
+      tripIdx,
+      '2026-12-06',
+      805,
+      true,
+      [],
+      liveAtKc,
+      null,
+      { learned },
+    );
+    expect(snapLiveLearned.timeline[1].estimatedArrMin).toBe(780); // Live 0m at Koprivnica preserved!
+    expect(snapLiveLearned.timeline[2].estimatedArrMin).toBeGreaterThan(820.9); // ~821.09
+    expect(snapLiveLearned.timeline[3].estimatedArrMin).toBe(904); // +4m at Osijek
+    expect(snapLiveLearned.learnedAdjustmentMin).toBe(4);
+    expect(snapLiveLearned.learnedSamples).toBe(10);
+
+    // Without live feed: historical train prior (+5m) shifts estimated arrival while staying honest (isLiveConfirmed=false)
+    const snapPrior = computeTrainSnapshot(
+      bundle,
+      tripIdx,
+      '2026-12-06',
+      750,
+      true,
+      [],
+      null,
+      null,
+      { learned },
+    );
+    expect(snapPrior.isLiveConfirmed).toBe(false);
+    expect(snapPrior.provenance).toBe('schedule_estimate');
+    expect(snapPrior.timeline[1].estimatedArrMin).toBe(785); // 780 + 5m learned prior
+    expect(snapPrior.learnedSamples).toBe(10);
   });
 });

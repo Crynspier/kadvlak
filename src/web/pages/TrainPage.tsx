@@ -48,6 +48,7 @@ export function TrainPage() {
     scheduleLoading,
     alerts,
     liveByTrain,
+    learnedProfiles,
     clock,
   } = useApp();
 
@@ -142,9 +143,19 @@ export function TrainPage() {
       alerts,
       liveTelemetry,
       railSegments,
-      { includeTrackCoords: false },
+      { includeTrackCoords: false, learned: isToday ? learnedProfiles : null },
     );
-  }, [schedule, match, dateStr, effectiveNowMin, alerts, liveTelemetry, railSegments]);
+  }, [
+    schedule,
+    match,
+    dateStr,
+    effectiveNowMin,
+    alerts,
+    liveTelemetry,
+    railSegments,
+    isToday,
+    learnedProfiles,
+  ]);
 
   // Resolve optional scoped segment (?from=...&to=...) independently of 1-second live ticks
   const scopeRange = useMemo(() => {
@@ -484,6 +495,14 @@ export function TrainPage() {
 
         <p className="text-xs text-[var(--fg-subtle)]">
           {provenanceLabel}
+          {snapshot.learnedSamples > 0 && Math.abs(snapshot.learnedAdjustmentMin) >= 0.4 && (
+            <>
+              {' · '}
+              {lang === 'hr'
+                ? `Kalibrirano po ${snapshot.learnedSamples}+ vožnji (${snapshot.learnedAdjustmentMin > 0 ? '+' : ''}${snapshot.learnedAdjustmentMin} min)`
+                : `Calibrated from ${snapshot.learnedSamples}+ runs (${snapshot.learnedAdjustmentMin > 0 ? '+' : ''}${snapshot.learnedAdjustmentMin} min)`}
+            </>
+          )}
           {scopeRange && (
             <>
               {' · '}

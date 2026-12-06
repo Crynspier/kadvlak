@@ -4,6 +4,7 @@ import { getZagrebNow, type ZagrebClock } from '../../lib/transit/calendar';
 import { findNearestStops, type NearestStopResult } from '../../lib/transit/position';
 import type { RailSegmentsMap } from '../../lib/transit/geometry';
 import type {
+  LearnedProfilesBundle,
   LiveTrainTelemetry,
   RailNetworkGeoJSON,
   ScheduleBundle,
@@ -87,6 +88,7 @@ interface AppContextValue {
   alertsUpdatedAt: string | null;
   liveByTrain: Record<string, LiveTrainTelemetry>;
   liveUpdatedAt: string | null;
+  learnedProfiles: LearnedProfilesBundle | null;
   realtimeEnabled: boolean;
   isOffline: boolean;
   clock: ZagrebClock;
@@ -156,6 +158,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [alertsUpdatedAt, setAlertsUpdatedAt] = useState<string | null>(null);
   const [liveByTrain, setLiveByTrain] = useState<Record<string, LiveTrainTelemetry>>({});
   const [liveUpdatedAt, setLiveUpdatedAt] = useState<string | null>(null);
+  const [learnedProfiles, setLearnedProfiles] = useState<LearnedProfilesBundle | null>(null);
   const [realtimeEnabled, setRealtimeEnabled] = useState(false);
 
   const [isOffline, setIsOffline] = useState(() =>
@@ -272,13 +275,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         if (active) setScheduleLoading(false);
       }
 
-      // Fetch alerts, live telemetry & status from Cloudflare Worker API (with static snapshot fallback)
+      // Fetch alerts, live telemetry, learned segment profiles & status in parallel (0 extra waterfall!)
       try {
-        const [apiRes, snapRes, statusRes, liveRes] = await Promise.all([
+        const [apiRes, snapRes, statusRes, liveRes, learnedRes] = await Promise.all([
           fetch('/api/alerts').catch(() => null),
           fetch('/data/alerts-snapshot.json').catch(() => null),
           fetch('/api/status').catch(() => null),
           fetch('/api/live').catch(() => null),
+          fetch('/api/learned').catch(() => null),
         ]);
 
         let snapAlerts: ServiceAlert[] = [];
@@ -384,6 +388,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             if (ld.live) setLiveByTrain(ld.live);
             if (ld.updatedAt) setLiveUpdatedAt(ld.updatedAt);
             if (ld.realtimeEnabled) setRealtimeEnabled(true);
+          }
+        }
+
+        if (active && learnedRes && learnedRes.ok) {
+          const ct = learnedRes.headers.get('content-type') || '';
+          if (ct.includes('json')) {
+            const lp = (await learnedRes.json()) as LearnedProfilesBundle;
+            if (lp && lp.segments && lp.trains) {
+              setLearnedProfiles(lp);
+            }
           }
         }
       } catch {
@@ -535,6 +549,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     alertsUpdatedAt,
     liveByTrain,
     liveUpdatedAt,
+    learnedProfiles,
     realtimeEnabled,
     isOffline,
     clock,

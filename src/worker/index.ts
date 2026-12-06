@@ -4,16 +4,23 @@ import {
   buildActiveHzppTrainQuery,
   fetchHzppLiveDelays,
 } from '../lib/realtime/hzppLive';
+import { getDayTypeForDateStr } from '../lib/realtime/learning';
 import { createRealtimeProvider } from '../lib/realtime/provider';
 import { getZagrebNow } from '../lib/transit/calendar';
 import { deserializeBusRouteFromStorage } from '../lib/transit/polyline';
 import type {
   CorridorStat,
+  DayTypeBucket,
+  LearnedProfilesBundle,
   LiveTrainTelemetry,
   ScheduleBundle,
   ServiceAlert,
   TrainDelayHistory,
 } from '../lib/transit/types';
+import {
+  loadLearnedProfilesFromD1,
+  recordLiveTransitionsToD1,
+} from './learningStore';
 import { runAlertsAndRealtimeSync, type WorkerEnv } from './sync';
 
 const app = new Hono<{ Bindings: WorkerEnv }>();
@@ -24,6 +31,7 @@ const STALE_REVALIDATE_MS = 15 * 60 * 1000;
 const BG_LOCK_MS = 90_000;
 const LIVE_CACHE_TTL_MS = 45_000;
 const LIVE_MIN_FORCE_MS = 20_000;
+const LEARNED_CACHE_TTL_MS = 10 * 60 * 1000;
 
 interface LiveSnapshotCache {
   live: Record<string, LiveTrainTelemetry>;
@@ -32,9 +40,15 @@ interface LiveSnapshotCache {
   fetchedAtMs: number;
 }
 
+interface LearnedCacheEntry {
+  bundle: LearnedProfilesBundle;
+  fetchedAtMs: number;
+}
+
 let cachedScheduleBundle: ScheduleBundle | null = null;
 let cachedLiveSnapshot: LiveSnapshotCache | null = null;
 let inFlightLiveFetch: Promise<LiveSnapshotCache> | null = null;
+const cachedLearnedByDayType = new Map<DayTypeBucket, LearnedCacheEntry>();
 
 async function getWorkerScheduleBundle(
   env: WorkerEnv,
@@ -59,6 +73,7 @@ async function getCachedLiveTelemetry(
   env: WorkerEnv,
   forceRefresh = false,
   originUrl?: string,
+  executionCtx?: { waitUntil: (promise: Promise<unknown>) => void },
 ): Promise<LiveSnapshotCache> {
   const nowMs = Date.now();
   const minTtl = forceRefresh ? LIVE_MIN_FORCE_MS : LIVE_CACHE_TTL_MS;
@@ -73,6 +88,8 @@ async function getCachedLiveTelemetry(
     const npt = createRealtimeProvider(env);
     let live: Record<string, LiveTrainTelemetry> = {};
     let providerName = 'hzpp';
+    let bundleForLearning: ScheduleBundle | null = null;
+    const clock = getZagrebNow();
 
     if (npt.enabled) {
       live = await npt.fetchAll();
@@ -80,10 +97,13 @@ async function getCachedLiveTelemetry(
     }
 
     if (Object.keys(live).length === 0) {
-      const bundle = await getWorkerScheduleBundle(env, originUrl);
-      if (bundle) {
-        const clock = getZagrebNow();
-        const queryTrains = buildActiveHzppTrainQuery(bundle, clock.dateStr, clock.minutesOfDay);
+      bundleForLearning = await getWorkerScheduleBundle(env, originUrl);
+      if (bundleForLearning) {
+        const queryTrains = buildActiveHzppTrainQuery(
+          bundleForLearning,
+          clock.dateStr,
+          clock.minutesOfDay,
+        );
         if (queryTrains.length > 0) {
           const hzppLive = await fetchHzppLiveDelays(queryTrains);
           if (Object.keys(hzppLive).length > 0) {
@@ -103,13 +123,30 @@ async function getCachedLiveTelemetry(
       return cachedLiveSnapshot;
     }
 
+    const updatedAt = new Date().toISOString();
     const snap: LiveSnapshotCache = {
       live,
-      updatedAt: new Date().toISOString(),
+      updatedAt,
       provider: providerName,
       fetchedAtMs: Date.now(),
     };
     cachedLiveSnapshot = snap;
+
+    // Record station transitions & daily delay profiles asynchronously without adding latency to /api/live
+    if (env.DB && Object.keys(live).length > 0) {
+      const recordTask = (async () => {
+        const b = bundleForLearning ?? (await getWorkerScheduleBundle(env, originUrl));
+        await recordLiveTransitionsToD1(env.DB, b, live, clock.dateStr, updatedAt);
+      })();
+      if (executionCtx) {
+        try {
+          executionCtx.waitUntil(recordTask);
+        } catch {
+          // Non-Worker environment fallback
+        }
+      }
+    }
+
     return snap;
   })().finally(() => {
     inFlightLiveFetch = null;
@@ -247,7 +284,13 @@ app.get('/api/status', async (c) => {
 
 app.get('/api/live', async (c) => {
   const force = c.req.query('force') === '1';
-  const snap = await getCachedLiveTelemetry(c.env, force, c.req.url);
+  let ctx: { waitUntil: (promise: Promise<unknown>) => void } | undefined;
+  try {
+    ctx = c.executionCtx;
+  } catch {
+    ctx = undefined;
+  }
+  const snap = await getCachedLiveTelemetry(c.env, force, c.req.url, ctx);
   return c.json(
     {
       provider: snap.provider,
@@ -261,6 +304,24 @@ app.get('/api/live', async (c) => {
       'Cache-Control': force ? 'no-cache' : 'public, max-age=45, s-maxage=45',
     },
   );
+});
+
+app.get('/api/learned', async (c) => {
+  const dateParam = c.req.query('date');
+  const dayType: DayTypeBucket =
+    dateParam && /^\d{4}-\d{2}-\d{2}$/.test(dateParam)
+      ? getDayTypeForDateStr(dateParam)
+      : getDayTypeForDateStr(getZagrebNow().dateStr);
+
+  const nowMs = Date.now();
+  const hit = cachedLearnedByDayType.get(dayType);
+  if (hit && nowMs - hit.fetchedAtMs < LEARNED_CACHE_TTL_MS) {
+    return c.json(hit.bundle, 200, { 'Cache-Control': 'public, max-age=1800, s-maxage=1800' });
+  }
+
+  const bundle = await loadLearnedProfilesFromD1(c.env.DB, dayType);
+  cachedLearnedByDayType.set(dayType, { bundle, fetchedAtMs: nowMs });
+  return c.json(bundle, 200, { 'Cache-Control': 'public, max-age=1800, s-maxage=1800' });
 });
 
 app.get('/api/alerts', async (c) => {

@@ -3,12 +3,15 @@ import { parseHzppInfoHtml } from '../lib/alerts/hzppParser';
 import {
   buildActiveHzppTrainQuery,
   fetchHzppLiveDelays,
+  matchHzppStationToStop,
 } from '../lib/realtime/hzppLive';
 import { getDayTypeForDateStr } from '../lib/realtime/learning';
 import { createRealtimeProvider } from '../lib/realtime/provider';
 import { getZagrebNow } from '../lib/transit/calendar';
 import { deserializeBusRouteFromStorage } from '../lib/transit/polyline';
+import { findTripForTrainOnDate } from '../lib/transit/position';
 import type {
+  ConfirmedStopRecord,
   CorridorStat,
   DayTypeBucket,
   LearnedProfilesBundle,
@@ -19,6 +22,7 @@ import type {
 } from '../lib/transit/types';
 import {
   loadLearnedProfilesFromD1,
+  loadTodayConfirmedTrailsFromD1,
   recordLiveTransitionsToD1,
 } from './learningStore';
 import { runAlertsAndRealtimeSync, type WorkerEnv } from './sync';
@@ -48,6 +52,8 @@ interface LearnedCacheEntry {
 let cachedScheduleBundle: ScheduleBundle | null = null;
 let cachedLiveSnapshot: LiveSnapshotCache | null = null;
 let inFlightLiveFetch: Promise<LiveSnapshotCache> | null = null;
+let cachedTrailsDate: string | null = null;
+let cachedTrailsByTrain: Record<string, Record<string, ConfirmedStopRecord>> = {};
 const cachedLearnedByDayType = new Map<DayTypeBucket, LearnedCacheEntry>();
 
 async function getWorkerScheduleBundle(
@@ -124,6 +130,38 @@ async function getCachedLiveTelemetry(
     }
 
     const updatedAt = new Date().toISOString();
+
+    // Hydrate today's confirmed-station trails from D1 once per isolate/day, then merge current live stops
+    if (Object.keys(live).length > 0) {
+      if (cachedTrailsDate !== clock.dateStr) {
+        cachedTrailsByTrain = env.DB
+          ? await loadTodayConfirmedTrailsFromD1(env.DB, clock.dateStr)
+          : {};
+        cachedTrailsDate = clock.dateStr;
+      }
+      const b = bundleForLearning ?? (await getWorkerScheduleBundle(env, originUrl));
+      for (const [tn, item] of Object.entries(live)) {
+        const existingTrail = cachedTrailsByTrain[tn] ? { ...cachedTrailsByTrain[tn] } : {};
+        if (b && item.confirmedStopName && item.delayMinutes !== null) {
+          const m = findTripForTrainOnDate(b, tn, clock.dateStr);
+          if (m && m.activeToday) {
+            const matched = matchHzppStationToStop(item.confirmedStopName, b, m.trip.s);
+            if (matched && matched.tripPos >= 0) {
+              const prevRec = existingTrail[matched.stopId];
+              existingTrail[matched.stopId] = {
+                delayMin: item.delayMinutes,
+                observedMin: prevRec?.observedMin ?? clock.minutesOfDay,
+              };
+            }
+          }
+        }
+        if (Object.keys(existingTrail).length > 0) {
+          cachedTrailsByTrain[tn] = existingTrail;
+          item.confirmedStops = existingTrail;
+        }
+      }
+    }
+
     const snap: LiveSnapshotCache = {
       live,
       updatedAt,

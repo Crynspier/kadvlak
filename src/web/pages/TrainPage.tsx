@@ -27,6 +27,10 @@ import {
   findTripForTrainOnDate,
   type ActiveMapTrain,
 } from '../../lib/transit/position';
+import {
+  classifyPunctuality,
+  getPunctualityHex,
+} from '../../lib/transit/punctuality';
 import type {
   BusBoardingPoint,
   LiveTrainTelemetry,
@@ -247,9 +251,9 @@ export function TrainPage() {
     return { highlightLines, contextLines, busLines, busStopIds, busBoardingPoints };
   }, [schedule, match, railSegments, scopeRange, snapshotAlerts]);
 
-  // Only rebuild stop GeoJSON when stop passed/current/upcoming states actually change (not every second!)
+  // Only rebuild stop GeoJSON when stop passed/current/upcoming/confirmed states actually change (not every second!)
   const stopStatusSignature = snapshot
-    ? `${snapshot.runState}|${snapshot.delayMinutes ?? 0}|${snapshot.timeline.map((s) => s.status[0]).join('')}`
+    ? `${snapshot.runState}|${snapshot.delayMinutes ?? 0}|${snapshot.timeline.map((s) => `${s.status[0]}${s.confirmed ? 'c' : ''}${s.delayMin}`).join(',')}`
     : '';
   const mapStops = useMemo<MapRouteStop[]>(() => {
     if (!snapshot) return [];
@@ -265,8 +269,12 @@ export function TrainPage() {
         name: s.stopName,
         lat: s.lat,
         lon: s.lon,
-        timeLabel: formatMinutesHHMM(s.estimatedDepMin),
+        timeLabel: formatMinutesHHMM(
+          idx === snapshot.timeline.length - 1 ? s.estimatedArrMin : s.estimatedDepMin,
+        ),
         status: s.status,
+        confirmed: s.confirmed,
+        delayMin: s.delayMin,
         isEndpoint,
         outOfScope,
       };
@@ -293,12 +301,14 @@ export function TrainPage() {
             lat: snapshot.confirmedLastStopLat,
             lon: snapshot.confirmedLastStopLon,
             name: snapshot.confirmedLastStopName ?? '',
+            delayMin: snapshot.confirmedLastStopDelayMin,
           }
         : null,
     [
       snapshot?.confirmedLastStopLat,
       snapshot?.confirmedLastStopLon,
       snapshot?.confirmedLastStopName,
+      snapshot?.confirmedLastStopDelayMin,
     ],
   );
 
@@ -401,6 +411,7 @@ export function TrainPage() {
             confirmedLastStopLat: snapshot.confirmedLastStopLat,
             confirmedLastStopLon: snapshot.confirmedLastStopLon,
             confirmedLastStopTimeMin: snapshot.confirmedLastStopTimeMin,
+            confirmedLastStopDelayMin: snapshot.confirmedLastStopDelayMin,
             nextStopName: snapshot.nextStopName,
             nextStopTimeMin: snapshot.nextStopTimeMin,
             delayMinutes: snapshot.delayMinutes,
@@ -623,18 +634,32 @@ export function TrainPage() {
         <div>
           <div className="text-xs text-[var(--fg-subtle)] mb-1">{t.delayLabel}</div>
           {snapshot.delayMinutes !== null && snapshot.delayMinutes > 0 ? (
-            <div className="mono text-lg font-bold text-[var(--status-danger)]">
+            <div
+              className="mono text-lg font-bold"
+              style={{
+                color: getPunctualityHex(
+                  classifyPunctuality(snapshot.delayMinutes, snapshot.isLiveConfirmed, false),
+                  theme === 'dark',
+                ),
+              }}
+            >
               +{snapshot.delayMinutes} min
             </div>
           ) : snapshot.delayMinutes !== null && snapshot.delayMinutes < 0 ? (
-            <div className="mono text-lg font-bold text-[var(--status-ok)]">
+            <div
+              className="mono text-lg font-bold"
+              style={{ color: getPunctualityHex('early', theme === 'dark') }}
+            >
               {snapshot.delayMinutes} min{' '}
               <span className="text-xs font-medium">
                 ({lang === 'hr' ? 'ranije' : 'early'})
               </span>
             </div>
           ) : snapshot.isLiveConfirmed && snapshot.delayMinutes === 0 ? (
-            <div className="text-sm font-semibold text-[var(--status-ok)] pt-0.5">
+            <div
+              className="text-sm font-semibold pt-0.5"
+              style={{ color: getPunctualityHex('on_time', theme === 'dark') }}
+            >
               {lang === 'hr' ? 'Na vrijeme (potvrđeno)' : 'On time (confirmed)'}
             </div>
           ) : (
@@ -872,6 +897,18 @@ export function TrainPage() {
                 const isBoard = scopeRange && idx === scopeRange.startPos;
                 const isAlight = scopeRange && idx === scopeRange.endPos;
                 const isBusStop = busStopIds.has(stop.stopId);
+                const isConfirmedReached = Boolean(stop.confirmed && (isPassed || isCurrent));
+                const stopToneColor = isConfirmedReached
+                  ? getPunctualityHex(
+                      classifyPunctuality(stop.delayMin, true, false),
+                      theme === 'dark',
+                    )
+                  : stop.delayMin !== 0
+                    ? getPunctualityHex(
+                        classifyPunctuality(stop.delayMin, false, false),
+                        theme === 'dark',
+                      )
+                    : null;
 
                 return (
                   <div
@@ -906,11 +943,12 @@ export function TrainPage() {
                             )}
                           </span>
                           <span
-                            className={
-                              stop.delayMin > 0
-                                ? 'text-[var(--status-danger)] font-semibold'
-                                : 'text-[var(--status-ok)] font-semibold'
-                            }
+                            className="font-semibold"
+                            style={{
+                              color:
+                                stopToneColor ??
+                                (stop.delayMin > 0 ? 'var(--status-danger)' : 'var(--status-ok)'),
+                            }}
                           >
                             {stop.delayMin > 0 ? `+${stop.delayMin}m` : `${stop.delayMin}m`}
                           </span>
@@ -939,17 +977,21 @@ export function TrainPage() {
                         style={{
                           borderColor: outOfScope
                             ? 'var(--border-strong)'
-                            : isBusStop
-                              ? 'var(--status-warn)'
-                              : isCurrent || isPassed || isBoard || isAlight
-                                ? 'var(--accent)'
-                                : 'var(--border-strong)',
-                          backgroundColor:
-                            isCurrent || isBoard || isAlight
-                              ? isBusStop
+                            : isConfirmedReached && stopToneColor
+                              ? stopToneColor
+                              : isBusStop
                                 ? 'var(--status-warn)'
-                                : 'var(--accent)'
-                              : 'var(--bg)',
+                                : isCurrent || isPassed || isBoard || isAlight
+                                  ? 'var(--accent)'
+                                  : 'var(--border-strong)',
+                          backgroundColor:
+                            isConfirmedReached && stopToneColor
+                              ? stopToneColor
+                              : isCurrent || isBoard || isAlight
+                                ? isBusStop
+                                  ? 'var(--status-warn)'
+                                  : 'var(--accent)'
+                                : 'var(--bg)',
                         }}
                       />
                       <div
@@ -982,6 +1024,25 @@ export function TrainPage() {
                       >
                         {stop.stopName}
                       </Link>
+                      {isConfirmedReached && stopToneColor && (
+                        <span
+                          className="mono text-[10px] font-semibold px-1.5 py-0.5 rounded shrink-0"
+                          style={{
+                            color: stopToneColor,
+                            backgroundColor: `${stopToneColor}1F`,
+                          }}
+                          title={lang === 'hr' ? 'Službeno potvrđeno (HŽPP)' : 'Officially confirmed (HŽPP)'}
+                        >
+                          ✓{' '}
+                          {stop.delayMin === 0
+                            ? lang === 'hr'
+                              ? '0m'
+                              : '0m'
+                            : stop.delayMin > 0
+                              ? `+${stop.delayMin}m`
+                              : `${stop.delayMin}m`}
+                        </span>
+                      )}
                       {isBusStop && (
                         <span className="mono text-[11px] font-semibold px-1.5 py-0.5 rounded bg-[var(--status-warn-soft)] text-[var(--status-warn)] shrink-0">
                           BUS

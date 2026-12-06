@@ -166,6 +166,13 @@ export interface LiveStopTimeUpdate {
   actualDepartureMin?: number | null;
 }
 
+export interface ConfirmedStopRecord {
+  /** Signed delay in minutes observed when the train was confirmed at this stop */
+  delayMin: number;
+  /** Local Europe/Zagreb minutes from midnight when first confirmed at this stop (optional) */
+  observedMin?: number | null;
+}
+
 export interface LiveTrainTelemetry {
   trainNumber: string;
   /** Signed delay in minutes: positive = late, 0 = on time, negative = early */
@@ -182,6 +189,8 @@ export interface LiveTrainTelemetry {
   liveStatus?: string | null;
   /** Official finished timestamp if HŽPP already marked the train arrived at destination */
   finishedAt?: string | null;
+  /** Accumulated confirmed stops for today's run, keyed by GTFS stopId */
+  confirmedStops?: Record<string, ConfirmedStopRecord>;
   /** Ordered per-stop live arrival/departure updates (GTFS-RT TripUpdate style) */
   stopTimeUpdates?: LiveStopTimeUpdate[];
   provenance: DataProvenance;

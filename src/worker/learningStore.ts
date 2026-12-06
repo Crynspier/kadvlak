@@ -10,9 +10,10 @@ import {
   TRAIN_EWMA_ALPHA,
   updateWinsorizedEwma,
 } from '../lib/realtime/learning';
-import { classifyTrainCategory } from '../lib/transit/calendar';
+import { classifyTrainCategory, getZagrebNow } from '../lib/transit/calendar';
 import { findTripForTrainOnDate } from '../lib/transit/position';
 import type {
+  ConfirmedStopRecord,
   DayTypeBucket,
   LearnedProfilesBundle,
   LiveTrainTelemetry,
@@ -36,7 +37,8 @@ export async function ensureLearnedSchema(db: D1Database): Promise<boolean> {
           last_delay_min INTEGER,
           last_observed_at TEXT NOT NULL,
           max_delay_logged INTEGER NOT NULL DEFAULT -999,
-          profile_logged INTEGER NOT NULL DEFAULT 0
+          profile_logged INTEGER NOT NULL DEFAULT 0,
+          confirmed_stops_json TEXT NOT NULL DEFAULT '{}'
         )
       `),
       db.prepare(`
@@ -75,6 +77,16 @@ export async function ensureLearnedSchema(db: D1Database): Promise<boolean> {
           ON learned_train_profiles(day_type, sample_count)
       `),
     ]);
+    // Idempotent column upgrade for existing live_train_state tables created before confirmed_stops_json
+    try {
+      await db
+        .prepare(
+          `ALTER TABLE live_train_state ADD COLUMN confirmed_stops_json TEXT NOT NULL DEFAULT '{}'`,
+        )
+        .run();
+    } catch {
+      // Column already exists
+    }
     learnedSchemaEnsured = true;
     return true;
   } catch {
@@ -92,6 +104,82 @@ interface PrevTrainStateRow {
   last_observed_at: string;
   max_delay_logged: number;
   profile_logged: number;
+  confirmed_stops_json?: string | null;
+}
+
+function parseConfirmedStopsJson(raw: string | null | undefined): Record<string, ConfirmedStopRecord> {
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object') return {};
+    const out: Record<string, ConfirmedStopRecord> = {};
+    for (const [stopId, val] of Object.entries(parsed)) {
+      if (typeof val === 'number' && Number.isFinite(val)) {
+        out[stopId] = { delayMin: Math.round(val) };
+      } else if (val && typeof val === 'object') {
+        const obj = val as { d?: unknown; delayMin?: unknown; m?: unknown; observedMin?: unknown };
+        const d = typeof obj.delayMin === 'number' ? obj.delayMin : obj.d;
+        const m = typeof obj.observedMin === 'number' ? obj.observedMin : obj.m;
+        if (typeof d === 'number' && Number.isFinite(d)) {
+          out[stopId] = {
+            delayMin: Math.round(d),
+            ...(typeof m === 'number' && Number.isFinite(m) ? { observedMin: Math.round(m) } : {}),
+          };
+        }
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function serializeConfirmedStopsJson(map: Record<string, ConfirmedStopRecord>): string {
+  const compact: Record<string, { d: number; m?: number }> = {};
+  for (const [stopId, rec] of Object.entries(map)) {
+    compact[stopId] =
+      typeof rec.observedMin === 'number'
+        ? { d: rec.delayMin, m: rec.observedMin }
+        : { d: rec.delayMin };
+  }
+  return JSON.stringify(compact);
+}
+
+/**
+ * Loads today's accumulated confirmed-station trails from D1 so even on a cold Worker isolate,
+ * every active train immediately displays its full color-coded trail of confirmed passed stops.
+ */
+export async function loadTodayConfirmedTrailsFromD1(
+  db: D1Database | undefined,
+  serviceDate: string,
+): Promise<Record<string, Record<string, ConfirmedStopRecord>>> {
+  const out: Record<string, Record<string, ConfirmedStopRecord>> = {};
+  if (!db) return out;
+  const ready = await ensureLearnedSchema(db);
+  if (!ready) return out;
+
+  try {
+    const res = await db
+      .prepare(
+        `SELECT train_number, confirmed_stops_json
+         FROM live_train_state
+         WHERE service_date = ?`,
+      )
+      .bind(serviceDate)
+      .all();
+    for (const r of res.results ?? []) {
+      const row = r as { train_number?: unknown; confirmed_stops_json?: string | null };
+      const tn = String(row.train_number ?? '');
+      if (!tn) continue;
+      const trail = parseConfirmedStopsJson(row.confirmed_stops_json);
+      if (Object.keys(trail).length > 0) {
+        out[tn] = trail;
+      }
+    }
+  } catch {
+    // Non-fatal
+  }
+  return out;
 }
 
 interface ExistingSegRow {
@@ -152,7 +240,8 @@ export async function recordLiveTransitionsToD1(
     const res = await db
       .prepare(
         `SELECT train_number, service_date, last_stop_id, last_stop_name,
-                last_trip_pos, last_delay_min, last_observed_at, max_delay_logged, profile_logged
+                last_trip_pos, last_delay_min, last_observed_at, max_delay_logged,
+                profile_logged, confirmed_stops_json
          FROM live_train_state`,
       )
       .all();
@@ -198,6 +287,8 @@ export async function recordLiveTransitionsToD1(
 
     const prev = prevByTrain.get(item.trainNumber);
     const sameDay = prev?.service_date === serviceDate;
+    const trail = sameDay ? parseConfirmedStopsJson(prev?.confirmed_stops_json) : {};
+    const hadStopInTrail = Boolean(currStopId && trail[currStopId] !== undefined);
 
     // Skip unchanged state completely -> zero wasted D1 writes!
     if (
@@ -205,10 +296,19 @@ export async function recordLiveTransitionsToD1(
       prev &&
       prev.last_stop_id === currStopId &&
       prev.last_stop_name === currStopName &&
-      prev.last_delay_min === currDelay
+      prev.last_delay_min === currDelay &&
+      (!currStopId || hadStopInTrail)
     ) {
       continue;
     }
+
+    if (currStopId && currDelay !== null) {
+      const existingRec = trail[currStopId];
+      const obsMin =
+        existingRec?.observedMin ?? getZagrebNow(new Date(nowIso)).minutesOfDay;
+      trail[currStopId] = { delayMin: currDelay, observedMin: obsMin };
+    }
+    const nextConfirmedStopsJson = serializeConfirmedStopsJson(trail);
 
     // Detect a valid forward station-to-station transition on the same service day
     if (
@@ -291,8 +391,9 @@ export async function recordLiveTransitionsToD1(
         .prepare(
           `INSERT INTO live_train_state (
             train_number, service_date, last_stop_id, last_stop_name,
-            last_trip_pos, last_delay_min, last_observed_at, max_delay_logged, profile_logged
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            last_trip_pos, last_delay_min, last_observed_at, max_delay_logged,
+            profile_logged, confirmed_stops_json
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(train_number) DO UPDATE SET
             service_date = excluded.service_date,
             last_stop_id = excluded.last_stop_id,
@@ -301,7 +402,8 @@ export async function recordLiveTransitionsToD1(
             last_delay_min = excluded.last_delay_min,
             last_observed_at = excluded.last_observed_at,
             max_delay_logged = excluded.max_delay_logged,
-            profile_logged = excluded.profile_logged`,
+            profile_logged = excluded.profile_logged,
+            confirmed_stops_json = excluded.confirmed_stops_json`,
         )
         .bind(
           item.trainNumber,
@@ -313,6 +415,7 @@ export async function recordLiveTransitionsToD1(
           nowIso,
           nextMaxDelayLogged,
           nextProfileLogged,
+          nextConfirmedStopsJson,
         ),
     );
   }

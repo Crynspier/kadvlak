@@ -10,7 +10,8 @@ CREATE TABLE IF NOT EXISTS live_train_state (
   last_delay_min INTEGER,
   last_observed_at TEXT NOT NULL,
   max_delay_logged INTEGER NOT NULL DEFAULT -999,
-  profile_logged INTEGER NOT NULL DEFAULT 0
+  profile_logged INTEGER NOT NULL DEFAULT 0,
+  confirmed_stops_json TEXT NOT NULL DEFAULT '{}'
 );
 
 CREATE TABLE IF NOT EXISTS learned_segment_profiles (

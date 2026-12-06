@@ -74,6 +74,7 @@ export interface TrainSnapshot {
   confirmedLastStopLat: number | null;
   confirmedLastStopLon: number | null;
   confirmedLastStopTimeMin: number | null;
+  confirmedLastStopDelayMin: number | null;
   nextStopName: string | null;
   nextStopTimeMin: number | null;
   segmentSpeedKmh: number | null;
@@ -349,6 +350,7 @@ export function computeTrainSnapshot(
   for (let i = 0; i < trip.s.length; i++) {
     const stop = bundle.stops[trip.s[i]];
     const upd = updateByStopId.get(stop.id) ?? updateBySeq.get(i) ?? updateBySeq.get(i + 1);
+    const trailRec = isOfficialLiveSource ? live?.confirmedStops?.[stop.id] : undefined;
     const isHzppAnchor = i === hzppAnchorPos;
     const schedArr = trip.a[i];
     const schedDep = trip.d[i];
@@ -373,6 +375,10 @@ export function computeTrainSnapshot(
         estArr = Math.floor(nowMin);
         runningDelay = estArr - schedArr;
       }
+    } else if (trailRec && (hzppAnchorPos < 0 || i <= hzppAnchorPos)) {
+      // Historical confirmed stop from earlier on today's run: preserve its exact observed punctuality!
+      runningDelay = trailRec.delayMin;
+      estArr = schedArr + runningDelay;
     } else {
       runningDelay += learnedEdgeDelta;
       estArr = schedArr + runningDelay;
@@ -417,11 +423,16 @@ export function computeTrainSnapshot(
     computedArr[i] = Math.round(estArr * 100) / 100;
     computedDep[i] = Math.round(estDep * 100) / 100;
     stopDelayMin[i] =
-      i === trip.s.length - 1 || arrDelayHere !== 0 ? arrDelayHere : Math.round(runningDelay);
+      trailRec && !isHzppAnchor && (hzppAnchorPos < 0 || i <= hzppAnchorPos)
+        ? trailRec.delayMin
+        : i === trip.s.length - 1 || arrDelayHere !== 0
+          ? arrDelayHere
+          : Math.round(runningDelay);
     stopConfirmed[i] = Boolean(
       isLiveConfirmed &&
         (upd ||
           isHzppAnchor ||
+          (trailRec && (hzppAnchorPos < 0 || i <= hzppAnchorPos)) ||
           (live?.confirmedStopId && live.confirmedStopId === stop.id) ||
           (live?.finishedAt && i === trip.s.length - 1)),
     );
@@ -623,6 +634,7 @@ export function computeTrainSnapshot(
   let confirmedLastStopLat: number | null = null;
   let confirmedLastStopLon: number | null = null;
   let confirmedLastStopTimeMin: number | null = null;
+  let confirmedLastStopDelayMin: number | null = null;
   if (isLiveConfirmed && (runState === 'running' || runState === 'finished')) {
     for (let i = timeline.length - 1; i >= 0; i--) {
       const entry = timeline[i];
@@ -640,6 +652,7 @@ export function computeTrainSnapshot(
         confirmedLastStopLon = entry.lon;
         confirmedLastStopTimeMin =
           entry.status === 'passed' ? entry.estimatedDepMin : entry.estimatedArrMin;
+        confirmedLastStopDelayMin = entry.delayMin;
         break;
       }
     }
@@ -648,9 +661,11 @@ export function computeTrainSnapshot(
       confirmedLastStopName = matchedHzppStop.stopName;
       confirmedLastStopLat = matchedHzppStop.lat;
       confirmedLastStopLon = matchedHzppStop.lon;
+      confirmedLastStopDelayMin = live?.delayMinutes ?? null;
     } else if (!confirmedLastStopName && live?.confirmedStopName) {
       // Passing-only dispatcher station not in GTFS (e.g. Medak on the Lika line)
       confirmedLastStopName = live.confirmedStopName;
+      confirmedLastStopDelayMin = live?.delayMinutes ?? null;
     }
   }
 
@@ -681,6 +696,7 @@ export function computeTrainSnapshot(
     confirmedLastStopLat,
     confirmedLastStopLon,
     confirmedLastStopTimeMin,
+    confirmedLastStopDelayMin,
     nextStopName,
     nextStopTimeMin,
     segmentSpeedKmh,
@@ -722,6 +738,7 @@ export interface ActiveMapTrain {
   confirmedLastStopLat: number | null;
   confirmedLastStopLon: number | null;
   confirmedLastStopTimeMin: number | null;
+  confirmedLastStopDelayMin?: number | null;
   nextStopName: string | null;
   nextStopTimeMin: number | null;
   delayMinutes: number | null;
@@ -801,6 +818,7 @@ export function getAllActiveTrains(
         confirmedLastStopLat: snap.confirmedLastStopLat,
         confirmedLastStopLon: snap.confirmedLastStopLon,
         confirmedLastStopTimeMin: snap.confirmedLastStopTimeMin,
+        confirmedLastStopDelayMin: snap.confirmedLastStopDelayMin,
         nextStopName: snap.nextStopName,
         nextStopTimeMin: snap.nextStopTimeMin,
         delayMinutes: snap.delayMinutes,

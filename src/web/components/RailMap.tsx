@@ -3,6 +3,11 @@ import { X } from 'lucide-react';
 import maplibregl from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import type { ActiveMapTrain } from '../../lib/transit/position';
+import {
+  classifyPunctuality,
+  formatPunctualityText,
+  getPunctualityPalette,
+} from '../../lib/transit/punctuality';
 import type {
   BusBoardingPoint,
   RailNetworkGeoJSON,
@@ -32,6 +37,10 @@ export interface MapRouteStop {
   lon: number;
   timeLabel?: string;
   status?: 'passed' | 'current' | 'upcoming';
+  /** True when this stop was officially confirmed on today's run */
+  confirmed?: boolean;
+  /** Signed delay in minutes observed/estimated at this stop */
+  delayMin?: number | null;
   isEndpoint?: boolean;
   outOfScope?: boolean;
 }
@@ -74,9 +83,9 @@ export interface RailMapProps {
   fitKey?: string;
   transferStops?: MapTransferStop[];
   /** Last passed/current stop estimated from schedule + cumulative delay (grey ring) */
-  lastStopCoord?: { lon: number; lat: number; name: string; confirmed?: boolean } | null;
-  /** Last stop officially confirmed by a live feed (green ring; may match or precede lastStopCoord) */
-  confirmedStopCoord?: { lon: number; lat: number; name: string } | null;
+  lastStopCoord?: { lon: number; lat: number; name: string; confirmed?: boolean; delayMin?: number | null } | null;
+  /** Last stop officially confirmed by a live feed (colored ring matching its punctuality; may match or precede lastStopCoord) */
+  confirmedStopCoord?: { lon: number; lat: number; name: string; delayMin?: number | null } | null;
   userLocation?: { lat: number; lon: number } | null;
   center?: [number, number];
   zoom?: number;
@@ -158,6 +167,16 @@ function buildStopsAndBoardingData(
     type: 'FeatureCollection',
     features: curStops.map((s) => {
       const bp = boardingByStopId.get(s.id);
+      const status = s.outOfScope ? 'out' : s.status ?? 'upcoming';
+      const isConfirmedReached = Boolean(
+        s.confirmed && (status === 'passed' || status === 'current'),
+      );
+      const visualTone =
+        status === 'out'
+          ? 'out'
+          : isConfirmedReached
+            ? classifyPunctuality(s.delayMin, true, false)
+            : status;
       return {
         type: 'Feature',
         properties: {
@@ -166,7 +185,10 @@ function buildStopsAndBoardingData(
           timeLabel: s.timeLabel ?? '',
           busNote: bp?.note ?? '',
           busMode: bp?.mode ?? '',
-          status: s.outOfScope ? 'out' : s.status ?? 'upcoming',
+          status,
+          visualTone,
+          confirmed: isConfirmedReached ? 1 : 0,
+          delayMin: typeof s.delayMin === 'number' ? s.delayMin : '',
           isEndpoint: s.isEndpoint ? 1 : 0,
         },
         geometry: { type: 'Point', coordinates: [s.lon, s.lat] },
@@ -236,8 +258,8 @@ function buildTransferData(curTransfers: MapTransferStop[]): GeoJsonCollection {
 }
 
 function buildLastStopData(
-  curLastStop?: { lon: number; lat: number; name: string; confirmed?: boolean } | null,
-  curConfirmedStop?: { lon: number; lat: number; name: string } | null,
+  curLastStop?: { lon: number; lat: number; name: string; confirmed?: boolean; delayMin?: number | null } | null,
+  curConfirmedStop?: { lon: number; lat: number; name: string; delayMin?: number | null } | null,
 ): GeoJsonCollection {
   const features: GeoJsonCollection['features'] = [];
   const sameAsConfirmed = Boolean(
@@ -253,11 +275,15 @@ function buildLastStopData(
   );
 
   if (curLastStop && !sameAsConfirmed) {
+    const tone = curLastStop.confirmed
+      ? classifyPunctuality(curLastStop.delayMin, true, false)
+      : 'estimated';
     features.push({
       type: 'Feature',
       properties: {
         name: curLastStop.name,
         confirmed: curLastStop.confirmed ? 1 : 0,
+        tone,
       },
       geometry: { type: 'Point', coordinates: [curLastStop.lon, curLastStop.lat] },
     });
@@ -269,6 +295,7 @@ function buildLastStopData(
       properties: {
         name: curConfirmedStop.name,
         confirmed: 1,
+        tone: classifyPunctuality(curConfirmedStop.delayMin, true, false),
       },
       geometry: { type: 'Point', coordinates: [curConfirmedStop.lon, curConfirmedStop.lat] },
     });
@@ -304,13 +331,11 @@ function buildTrainsData(
         trainNumber: tr.trainNumber,
         label: tr.trainNumber,
         isSelected: tr.trainNumber === curSelected ? 1 : 0,
-        status: (tr.isCurrentlyBus ?? tr.hasReplacementBus)
-          ? 'bus'
-          : tr.delayMinutes && tr.delayMinutes > 0
-            ? 'delayed'
-            : tr.isLiveConfirmed
-              ? 'live'
-              : 'estimated',
+        status: classifyPunctuality(
+          tr.delayMinutes,
+          tr.isLiveConfirmed,
+          Boolean(tr.isCurrentlyBus ?? tr.hasReplacementBus),
+        ),
       },
       geometry: { type: 'Point', coordinates: [tr.lon, tr.lat] },
     })),
@@ -575,21 +600,38 @@ export function RailMap({
           ['==', ['get', 'status'], 'out'],
           2.8,
           ['==', ['get', 'isEndpoint'], 1],
-          5.8,
-          4.1,
+          6.0,
+          ['==', ['get', 'confirmed'], 1],
+          5.2,
+          ['==', ['get', 'status'], 'passed'],
+          3.4,
+          4.2,
         ],
-        'circle-color': [
-          'match',
-          ['get', 'status'],
-          'out',
-          isDark ? '#64748B' : '#94A3B8',
-          'passed',
-          isDark ? '#7B8799' : '#64748B',
-          'current',
-          isDark ? '#60A5FA' : '#1D4ED8',
-          isDark ? '#F3F2EE' : '#141518',
-        ],
-        'circle-stroke-width': 1.8,
+        'circle-color': (() => {
+          const pal = getPunctualityPalette(isDark);
+          return [
+            'match',
+            ['get', 'visualTone'],
+            'out',
+            isDark ? '#64748B' : '#94A3B8',
+            'early',
+            pal.early,
+            'on_time',
+            pal.on_time,
+            'minor_delay',
+            pal.minor_delay,
+            'moderate_delay',
+            pal.moderate_delay,
+            'severe_delay',
+            pal.severe_delay,
+            'passed',
+            pal.unconfirmedPassed,
+            'current',
+            isDark ? '#60A5FA' : '#1D4ED8',
+            isDark ? '#F3F2EE' : '#141518',
+          ];
+        })(),
+        'circle-stroke-width': ['case', ['==', ['get', 'confirmed'], 1], 2.0, 1.7],
         'circle-stroke-color': isDark ? '#111214' : '#F6F5F0',
       },
     });
@@ -661,23 +703,33 @@ export function RailMap({
       },
     });
 
-    // 6. Last passed station rings: solid green for officially live-confirmed stop, muted slate for schedule-estimated stop (can be same or different stations)
+    // 6. Last passed station rings: punctuality-colored ring for officially confirmed stop, muted slate for schedule-estimated stop
     map.addSource('last-stop-marker', {
       type: 'geojson',
       data: buildLastStopData(cur.lastStopCoord, cur.confirmedStopCoord),
     });
+    const pal = getPunctualityPalette(isDark);
     map.addLayer({
       id: 'last-stop-ring',
       type: 'circle',
       source: 'last-stop-marker',
       paint: {
-        'circle-radius': 9,
+        'circle-radius': 9.5,
         'circle-color': 'transparent',
         'circle-stroke-width': ['case', ['==', ['get', 'confirmed'], 1], 2.6, 2.0],
         'circle-stroke-color': [
-          'case',
-          ['==', ['get', 'confirmed'], 1],
-          isDark ? '#2FB36D' : '#177B47',
+          'match',
+          ['get', 'tone'],
+          'early',
+          pal.early,
+          'on_time',
+          pal.on_time,
+          'minor_delay',
+          pal.minor_delay,
+          'moderate_delay',
+          pal.moderate_delay,
+          'severe_delay',
+          pal.severe_delay,
           isDark ? '#94A3B8' : '#64748B',
         ],
         'circle-stroke-opacity': ['case', ['==', ['get', 'confirmed'], 1], 0.98, 0.72],
@@ -715,9 +767,25 @@ export function RailMap({
       source: 'active-trains',
       filter: ['==', ['get', 'isSelected'], 1],
       paint: {
-        'circle-radius': 14,
-        'circle-color': isDark ? '#60A5FA' : '#2563EB',
-        'circle-opacity': 0.26,
+        'circle-radius': 14.5,
+        'circle-color': [
+          'match',
+          ['get', 'status'],
+          'bus',
+          pal.bus,
+          'early',
+          pal.early,
+          'on_time',
+          pal.on_time,
+          'minor_delay',
+          pal.minor_delay,
+          'moderate_delay',
+          pal.moderate_delay,
+          'severe_delay',
+          pal.severe_delay,
+          pal.estimated,
+        ],
+        'circle-opacity': 0.28,
       },
     });
     map.addLayer({
@@ -730,12 +798,18 @@ export function RailMap({
           'match',
           ['get', 'status'],
           'bus',
-          '#E5A00D',
-          'delayed',
-          '#F05A48',
-          'live',
-          '#2FB36D',
-          isDark ? '#3B82F6' : '#1D4ED8',
+          pal.bus,
+          'early',
+          pal.early,
+          'on_time',
+          pal.on_time,
+          'minor_delay',
+          pal.minor_delay,
+          'moderate_delay',
+          pal.moderate_delay,
+          'severe_delay',
+          pal.severe_delay,
+          pal.estimated,
         ],
         'circle-stroke-width': 2,
         'circle-stroke-color': isDark ? '#111214' : '#F6F5F0',
@@ -840,7 +914,21 @@ export function RailMap({
       const name = escapeHtml(String(feat.properties?.name ?? ''));
       const timeLabel = escapeHtml(String(feat.properties?.timeLabel ?? ''));
       const busNote = escapeHtml(String(feat.properties?.busNote ?? ''));
+      const isConfirmed = Number(feat.properties?.confirmed) === 1;
+      const rawDelay = feat.properties?.delayMin;
+      const delayVal =
+        rawDelay !== '' && rawDelay !== null && rawDelay !== undefined && Number.isFinite(Number(rawDelay))
+          ? Number(rawDelay)
+          : null;
       const curLang = latestProps.current.lang;
+      const lightPal = getPunctualityPalette(false);
+      const tone = isConfirmed ? classifyPunctuality(delayVal, true, false) : 'estimated';
+      const statusHtml = isConfirmed
+        ? `<div style="margin-top:3px;font-size:11px;font-weight:600;color:${lightPal[tone]};">` +
+          `${curLang === 'hr' ? 'Potvrđeno' : 'Confirmed'} · ${escapeHtml(
+            formatPunctualityText(delayVal, true, curLang),
+          )}</div>`
+        : '';
       if (popupRef.current) popupRef.current.remove();
       popupRef.current = new maplibregl.Popup({ closeButton: false, offset: 10, maxWidth: '280px' })
         .setLngLat(coords)
@@ -849,6 +937,7 @@ export function RailMap({
             `<div><strong>${name}</strong>${
               timeLabel ? ` <span style="font-family:var(--font-mono);margin-left:6px;">${timeLabel}</span>` : ''
             }</div>` +
+            statusHtml +
             (busNote
               ? `<div style="margin-top:4px;font-size:11px;color:#92400E;"><strong>${
                   curLang === 'hr' ? 'Autobus:' : 'Bus:'
@@ -1087,18 +1176,34 @@ export function RailMap({
         )}
       </div>
       {showLegend && (
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-[var(--fg-subtle)]">
+        <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-[11px] text-[var(--fg-subtle)]">
+          <span className="inline-flex items-center gap-1.5">
+            <span className="w-2.5 h-2.5 rounded-full bg-[#38BDF8] inline-block" />
+            {lang === 'hr' ? 'Ispred vremena (<0)' : 'Early (<0)'}
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="w-2.5 h-2.5 rounded-full bg-[#2FB36D] inline-block" />
+            {lang === 'hr' ? 'Na vrijeme (0)' : 'On time (0)'}
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="inline-flex items-center gap-0.5">
+              <span className="w-2 h-2 rounded-full bg-[#F97316] inline-block" />
+              <span className="w-2 h-2 rounded-full bg-[#EF4444] inline-block" />
+              <span className="w-2 h-2 rounded-full bg-[#E11D48] inline-block" />
+            </span>
+            {lang === 'hr' ? 'Kašnjenje (+1–5 / +6–15 / +15+)' : 'Delay (+1–5 / +6–15 / +15+)'}
+          </span>
           <span className="inline-flex items-center gap-1.5">
             <span className="w-2.5 h-2.5 rounded-full bg-[#3B82F6] inline-block" />
-            {lang === 'hr' ? 'Predviđena lokacija (u pokretu)' : 'Live predicted position'}
+            {lang === 'hr' ? 'Procjena (bez live)' : 'Estimate (no live)'}
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="w-2.5 h-2.5 rounded-full border-2 border-[#2FB36D] inline-block" />
+            {lang === 'hr' ? 'Zadnja potvrđena' : 'Last confirmed'}
           </span>
           <span className="inline-flex items-center gap-1.5">
             <span className="w-2.5 h-2.5 rounded-full border-2 border-[#94A3B8] inline-block" />
-            {lang === 'hr' ? 'Zadnja stanica (procjena)' : 'Last stop (estimated)'}
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="w-2.5 h-2.5 rounded-full border-2 border-[var(--status-ok)] inline-block" />
-            {lang === 'hr' ? 'Zadnja stanica (potvrđena)' : 'Last stop (confirmed)'}
+            {lang === 'hr' ? 'Zadnja procjena' : 'Last estimated'}
           </span>
           {hasBusRouteLegend && (
             <span className="inline-flex items-center gap-1.5">
@@ -1121,10 +1226,6 @@ export function RailMap({
           <span className="inline-flex items-center gap-1.5">
             <span className="w-2.5 h-2.5 rounded-full bg-[var(--status-warn)] inline-block" />
             {lang === 'hr' ? 'Zamjenski bus / radovi' : 'Replacement bus / works'}
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="w-2.5 h-2.5 rounded-full bg-[var(--status-danger)] inline-block" />
-            {lang === 'hr' ? 'Zabilježeno kašnjenje' : 'Reported delay'}
           </span>
         </div>
       )}

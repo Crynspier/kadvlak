@@ -16,7 +16,8 @@ import {
   getZagrebExactMinutes,
 } from '../../lib/transit/calendar';
 import { splitRailAndBusForSlice } from '../../lib/transit/geometry';
-import { getAllActiveTrains } from '../../lib/transit/position';
+import { computeTrainSnapshot, getAllActiveTrains } from '../../lib/transit/position';
+import { classifyPunctuality, getPunctualityHex } from '../../lib/transit/punctuality';
 import { haversineKm, matchAlertsForTrip } from '../../lib/transit/raptor';
 import type { BusBoardingPoint } from '../../lib/transit/types';
 import { RailMap, type MapRouteStop } from '../components/LazyRailMap';
@@ -136,18 +137,30 @@ export function HomePage() {
       trip.a[trip.a.length - 1],
     );
     const split = splitRailAndBusForSlice(schedule, railSegments, trip.s, matchedAlerts, false);
-    const routeStops: MapRouteStop[] = trip.s.map((sIdx, i) => {
-      const s = schedule.stops[sIdx];
-      return {
-        id: s.id,
-        name: s.name,
-        lat: s.lat,
-        lon: s.lon,
-        timeLabel: formatMinutesHHMM(trip.d[i]),
-        status: clock.minutesOfDay >= trip.d[i] ? 'passed' : 'upcoming',
-        isEndpoint: i === 0 || i === trip.s.length - 1,
-      };
-    });
+    const snap = computeTrainSnapshot(
+      schedule,
+      selectedMapTrainTripIndex,
+      clock.dateStr,
+      clock.minutesOfDay,
+      true,
+      alerts,
+      liveByTrain[trip.n] ?? null,
+      railSegments,
+      { includeTrackCoords: false, learned: learnedProfiles },
+    );
+    const routeStops: MapRouteStop[] = snap.timeline.map((s, i) => ({
+      id: s.stopId,
+      name: s.stopName,
+      lat: s.lat,
+      lon: s.lon,
+      timeLabel: formatMinutesHHMM(
+        i === snap.timeline.length - 1 ? s.estimatedArrMin : s.estimatedDepMin,
+      ),
+      status: s.status,
+      confirmed: s.confirmed,
+      delayMin: s.delayMin,
+      isEndpoint: i === 0 || i === snap.timeline.length - 1,
+    }));
     return {
       highlightLines: split.highlightLines,
       busLines: split.busLines,
@@ -155,7 +168,16 @@ export function HomePage() {
       contextLines: split.contextLines,
       stops: routeStops,
     };
-  }, [schedule, railSegments, selectedMapTrainTripIndex, alerts, clock.dateStr, clock.minutesOfDay]);
+  }, [
+    schedule,
+    railSegments,
+    selectedMapTrainTripIndex,
+    alerts,
+    liveByTrain,
+    learnedProfiles,
+    clock.dateStr,
+    clock.minutesOfDay,
+  ]);
 
   const selectedLastStopCoord = useMemo(
     () =>
@@ -180,12 +202,15 @@ export function HomePage() {
             lat: selectedMapTrain.confirmedLastStopLat,
             lon: selectedMapTrain.confirmedLastStopLon,
             name: selectedMapTrain.confirmedLastStopName ?? '',
+            delayMin: selectedMapTrain.confirmedLastStopDelayMin ?? selectedMapTrain.delayMinutes,
           }
         : null,
     [
       selectedMapTrain?.confirmedLastStopLat,
       selectedMapTrain?.confirmedLastStopLon,
       selectedMapTrain?.confirmedLastStopName,
+      selectedMapTrain?.confirmedLastStopDelayMin,
+      selectedMapTrain?.delayMinutes,
     ],
   );
 
@@ -724,13 +749,16 @@ export function HomePage() {
                     <TrainFront
                       size={14}
                       strokeWidth={1.75}
-                      className={
-                        train.isCurrentlyBus
-                          ? 'text-[var(--status-warn)]'
-                          : train.delayMinutes && train.delayMinutes > 0
-                            ? 'text-[var(--status-danger)]'
-                            : 'text-[var(--accent-text)]'
-                      }
+                      style={{
+                        color: getPunctualityHex(
+                          classifyPunctuality(
+                            train.delayMinutes,
+                            train.isLiveConfirmed,
+                            Boolean(train.isCurrentlyBus),
+                          ),
+                          theme === 'dark',
+                        ),
+                      }}
                       aria-hidden="true"
                     />
                     <span className="mono text-sm font-bold text-[var(--fg)]">
@@ -752,13 +780,24 @@ export function HomePage() {
                       <span className="mono text-xs font-semibold text-[var(--status-warn)]">
                         BUS
                       </span>
-                    ) : train.delayMinutes && train.delayMinutes > 0 ? (
-                      <span className="mono text-xs font-semibold text-[var(--status-danger)]">
-                        +{train.delayMinutes}m
+                    ) : train.delayMinutes !== null && train.delayMinutes !== 0 ? (
+                      <span
+                        className="mono text-xs font-semibold"
+                        style={{
+                          color: getPunctualityHex(
+                            classifyPunctuality(train.delayMinutes, train.isLiveConfirmed, false),
+                            theme === 'dark',
+                          ),
+                        }}
+                      >
+                        {train.delayMinutes > 0 ? `+${train.delayMinutes}m` : `${train.delayMinutes}m`}
                       </span>
-                    ) : train.delayMinutes && train.delayMinutes < 0 ? (
-                      <span className="mono text-xs font-semibold text-[var(--status-ok)]">
-                        {train.delayMinutes}m
+                    ) : train.isLiveConfirmed ? (
+                      <span
+                        className="mono text-xs font-semibold"
+                        style={{ color: getPunctualityHex('on_time', theme === 'dark') }}
+                      >
+                        0m
                       </span>
                     ) : (
                       <span className="mono text-xs text-[var(--fg-muted)]">

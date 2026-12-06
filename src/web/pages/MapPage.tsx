@@ -4,7 +4,7 @@ import { ArrowRight, Bus, Compass, Gauge, MapPin, TrainFront } from 'lucide-reac
 import { formatHumanDate } from '../../lib/i18n';
 import { formatMinutesHHMM, getZagrebExactMinutes } from '../../lib/transit/calendar';
 import { splitRailAndBusForSlice } from '../../lib/transit/geometry';
-import { getAllActiveTrains } from '../../lib/transit/position';
+import { computeTrainSnapshot, getAllActiveTrains } from '../../lib/transit/position';
 import { matchAlertsForTrip } from '../../lib/transit/raptor';
 import type { BusBoardingPoint } from '../../lib/transit/types';
 import { RailMap, type MapRouteStop } from '../components/LazyRailMap';
@@ -114,18 +114,30 @@ export function MapPage() {
       trip.a[trip.a.length - 1],
     );
     const split = splitRailAndBusForSlice(schedule, railSegments, trip.s, matchedAlerts, false);
-    const routeStops: MapRouteStop[] = trip.s.map((sIdx, i) => {
-      const s = schedule.stops[sIdx];
-      return {
-        id: s.id,
-        name: s.name,
-        lat: s.lat,
-        lon: s.lon,
-        timeLabel: formatMinutesHHMM(trip.d[i]),
-        status: clock.minutesOfDay >= trip.d[i] ? 'passed' : 'upcoming',
-        isEndpoint: i === 0 || i === trip.s.length - 1,
-      };
-    });
+    const snap = computeTrainSnapshot(
+      schedule,
+      selectedTripIndex,
+      clock.dateStr,
+      clock.minutesOfDay,
+      true,
+      alerts,
+      liveByTrain[trip.n] ?? null,
+      railSegments,
+      { includeTrackCoords: false, learned: learnedProfiles },
+    );
+    const routeStops: MapRouteStop[] = snap.timeline.map((s, i) => ({
+      id: s.stopId,
+      name: s.stopName,
+      lat: s.lat,
+      lon: s.lon,
+      timeLabel: formatMinutesHHMM(
+        i === snap.timeline.length - 1 ? s.estimatedArrMin : s.estimatedDepMin,
+      ),
+      status: s.status,
+      confirmed: s.confirmed,
+      delayMin: s.delayMin,
+      isEndpoint: i === 0 || i === snap.timeline.length - 1,
+    }));
     return {
       highlightLines: split.highlightLines,
       busLines: split.busLines,
@@ -133,7 +145,16 @@ export function MapPage() {
       contextLines: split.contextLines,
       stops: routeStops,
     };
-  }, [schedule, railSegments, selectedTripIndex, alerts, clock.dateStr, clock.minutesOfDay]);
+  }, [
+    schedule,
+    railSegments,
+    selectedTripIndex,
+    alerts,
+    liveByTrain,
+    learnedProfiles,
+    clock.dateStr,
+    clock.minutesOfDay,
+  ]);
 
   const selectedLastStopCoord = useMemo(
     () =>
@@ -154,12 +175,15 @@ export function MapPage() {
             lat: selected.confirmedLastStopLat,
             lon: selected.confirmedLastStopLon,
             name: selected.confirmedLastStopName ?? '',
+            delayMin: selected.confirmedLastStopDelayMin ?? selected.delayMinutes,
           }
         : null,
     [
       selected?.confirmedLastStopLat,
       selected?.confirmedLastStopLon,
       selected?.confirmedLastStopName,
+      selected?.confirmedLastStopDelayMin,
+      selected?.delayMinutes,
     ],
   );
 
@@ -172,7 +196,9 @@ export function MapPage() {
           </h1>
           <p className="text-xs text-[var(--fg-muted)] mt-0.5">
             <span className="mono font-semibold text-[var(--fg)]">{filtered.length}</span>{' '}
-            {t.activeTrainsNow} · {t.provenanceEstimate} ({formatHumanDate(clock.dateStr, lang)},{' '}
+            {t.activeTrainsNow} ·{' '}
+            {Object.keys(liveByTrain).length > 0 ? t.provenanceLiveHzpp : t.provenanceEstimate} (
+            {formatHumanDate(clock.dateStr, lang)},{' '}
             <span className="mono">{formatMinutesHHMM(Math.floor(effectiveMin))}</span>)
           </p>
         </div>

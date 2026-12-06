@@ -30,6 +30,7 @@ import {
   getAllActiveTrains,
   getStationBoard,
 } from '../transit/position';
+import { classifyPunctuality } from '../transit/punctuality';
 import { evaluateTransferRisk, findJourneys } from '../transit/raptor';
 import type { ScheduleBundle, ServiceAlert } from '../transit/types';
 
@@ -753,5 +754,49 @@ describe('RAPTOR multi-hop routing & transfer risk', () => {
     expect(snapPrior.provenance).toBe('schedule_estimate');
     expect(snapPrior.timeline[1].estimatedArrMin).toBe(785); // 780 + 5m learned prior
     expect(snapPrior.learnedSamples).toBe(10);
+  });
+
+  it('classifies unified punctuality shades and preserves per-stop confirmed trail history', () => {
+    expect(classifyPunctuality(-2, true, false)).toBe('early');
+    expect(classifyPunctuality(0, true, false)).toBe('on_time');
+    expect(classifyPunctuality(3, true, false)).toBe('minor_delay');
+    expect(classifyPunctuality(12, true, false)).toBe('moderate_delay');
+    expect(classifyPunctuality(22, true, false)).toBe('severe_delay');
+    expect(classifyPunctuality(0, false, false)).toBe('estimated');
+    expect(classifyPunctuality(10, true, true)).toBe('bus');
+
+    // Train confirmed +7m at Koprivnica earlier today, then caught up to 0m at Kloštar:
+    // both confirmed stops retain their own exact punctuality in snapshot.timeline!
+    const bundle = createSyntheticBundle();
+    bundle.trips.push({
+      n: '2025',
+      r: 0,
+      b: 1,
+      w: 1,
+      s: [0, 1, 2, 3],
+      a: [720, 780, 820, 900],
+      d: [720, 790, 820, 900],
+      c: [[20260101, 20261231, 127]],
+      km: 200,
+    });
+    const tripIdx = bundle.trips.length - 1;
+    const liveWithTrail = {
+      ...parseHzppLivePayload(
+        { '2025': { TrainNumber: 2025, Station: 'Kloštar', Delay: 0, FinishedAt: null, Status: null } },
+        '2026-12-06T13:50:00Z',
+      )['2025'],
+      confirmedStops: {
+        's-kc': { delayMin: 7, observedMin: 787 },
+        's-kl': { delayMin: 0, observedMin: 820 },
+      },
+    };
+    const snap = computeTrainSnapshot(bundle, tripIdx, '2026-12-06', 840, true, [], liveWithTrail);
+    expect(snap.timeline[0].confirmed).toBe(false); // Varaždin not confirmed -> muted grey
+    expect(snap.timeline[1].confirmed).toBe(true); // Koprivnica confirmed +7m -> red!
+    expect(snap.timeline[1].delayMin).toBe(7);
+    expect(snap.timeline[2].confirmed).toBe(true); // Kloštar confirmed 0m -> green!
+    expect(snap.timeline[2].delayMin).toBe(0);
+    expect(snap.confirmedLastStopName).toBe('Kloštar');
+    expect(snap.confirmedLastStopDelayMin).toBe(0);
   });
 });

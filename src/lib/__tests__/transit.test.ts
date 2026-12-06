@@ -1,6 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import {
+  buildActiveHzppTrainQuery,
+  matchHzppStationToStop,
+  parseHzppLivePayload,
+} from '../realtime/hzppLive';
 import { parseGtfsRtJsonPayload } from '../realtime/provider';
 import {
   classifyTrainCategory,
@@ -561,5 +566,86 @@ describe('RAPTOR multi-hop routing & transfer risk', () => {
     expect(snapEarly.currentPositionLabel).toBe('Koprivnica');
     expect(snapEarly.delayMinutes).toBe(-4);
     expect(snapEarly.timeline[2].estimatedArrMin).toBe(820); // Back on schedule after holding at Koprivnica
+  });
+
+  it('parses official HŽPP live status, matches stations, and anchors dual confirmed+estimated stops', () => {
+    const bundle = createSyntheticBundle();
+    // 4-stop trip: Varaždin (720) -> Koprivnica (780-790, 10m layover) -> Kloštar (820) -> Osijek (900)
+    bundle.trips.push({
+      n: '2017',
+      r: 0,
+      b: 1,
+      w: 1,
+      s: [0, 1, 2, 3],
+      a: [720, 780, 820, 900],
+      d: [720, 790, 820, 900],
+      c: [[20260101, 20261231, 127]],
+      km: 200,
+    });
+    const tripIdx = bundle.trips.length - 1;
+
+    // 1. Active train query builder includes the running train with clean ISO local timestamps
+    const query = buildActiveHzppTrainQuery(bundle, '2026-12-06', 835);
+    expect(query.some((q) => q.trainNumber === '2017' && q.departureDateTime === '2026-12-06T12:00:00')).toBe(
+      true,
+    );
+
+    // 2. Parse official HŽPP live payload (Koprivnica confirmed +12m, while time 835 is past Kloštar 824!)
+    const parsed = parseHzppLivePayload(
+      {
+        '2017': {
+          TrainNumber: 2017,
+          Station: 'Koprivnica',
+          StationCode: 73201,
+          Delay: 12,
+          FinishedAt: null,
+          Status: null,
+        },
+        '522': {
+          TrainNumber: 522,
+          Station: 'Medak',
+          StationCode: 76110,
+          Delay: 20,
+          FinishedAt: null,
+          Status: null,
+        },
+      },
+      '2026-12-06T12:55:00Z',
+    );
+    expect(parsed['2017'].provenance).toBe('live_hzpp');
+    expect(parsed['2017'].confirmedStopName).toBe('Koprivnica');
+    expect(parsed['2017'].delayMinutes).toBe(12);
+
+    // Dual markers: confirmed stop is Koprivnica (earlier), estimated last stop is Kloštar (further ahead)
+    const snap = computeTrainSnapshot(bundle, tripIdx, '2026-12-06', 835, true, [], parsed['2017']);
+    expect(snap.provenance).toBe('live_hzpp');
+    expect(snap.isLiveConfirmed).toBe(true);
+    expect(snap.confirmedLastStopName).toBe('Koprivnica');
+    expect(snap.confirmedLastStopLat).toBe(bundle.stops[1].lat);
+    expect(snap.lastStopName).toBe('Kloštar');
+    // 10-min layover at Koprivnica trims 12m -> 4m downstream!
+    expect(snap.timeline[1].estimatedArrMin).toBe(792);
+    expect(snap.timeline[1].estimatedDepMin).toBe(794);
+    expect(snap.timeline[2].estimatedArrMin).toBe(824);
+    expect(snap.delayMinutes).toBe(4);
+
+    // Early arrival: HŽPP already reports train at Koprivnica 3 min before scheduled 780
+    const earlyLive = parseHzppLivePayload(
+      { '2017': { TrainNumber: 2017, Station: 'Koprivnica', Delay: 0, FinishedAt: null, Status: null } },
+      '2026-12-06T11:57:00Z',
+    )['2017'];
+    const snapEarly = computeTrainSnapshot(bundle, tripIdx, '2026-12-06', 777, true, [], earlyLive);
+    expect(snapEarly.confirmedLastStopName).toBe('Koprivnica');
+    expect(snapEarly.currentPositionLabel).toBe('Koprivnica');
+    expect(snapEarly.delayMinutes).toBe(-3);
+
+    // Dispatcher-only passing point (not in GTFS stops) still shows confirmed text & shifts delay!
+    const snapMedak = computeTrainSnapshot(bundle, tripIdx, '2026-12-06', 835, true, [], parsed['522']);
+    expect(snapMedak.confirmedLastStopName).toBe('Medak');
+    expect(snapMedak.confirmedLastStopLat).toBeNull();
+    expect(snapMedak.delayMinutes).toBe(12); // 20m trimmed by 8m layover recovery at Koprivnica
+
+    // Station matcher handles border "DG" suffix and diacritic-free fallback
+    expect(matchHzppStationToStop('Varazdin DG', bundle, [0, 1, 2, 3])?.stopName).toBe('Varaždin');
   });
 });

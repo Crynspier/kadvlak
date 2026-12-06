@@ -4,6 +4,7 @@ import { getZagrebNow, type ZagrebClock } from '../../lib/transit/calendar';
 import { findNearestStops, type NearestStopResult } from '../../lib/transit/position';
 import type { RailSegmentsMap } from '../../lib/transit/geometry';
 import type {
+  LiveTrainTelemetry,
   RailNetworkGeoJSON,
   ScheduleBundle,
   ServiceAlert,
@@ -84,6 +85,8 @@ interface AppContextValue {
   scheduleError: string | null;
   alerts: ServiceAlert[];
   alertsUpdatedAt: string | null;
+  liveByTrain: Record<string, LiveTrainTelemetry>;
+  liveUpdatedAt: string | null;
   realtimeEnabled: boolean;
   isOffline: boolean;
   clock: ZagrebClock;
@@ -151,6 +154,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const [alerts, setAlerts] = useState<ServiceAlert[]>([]);
   const [alertsUpdatedAt, setAlertsUpdatedAt] = useState<string | null>(null);
+  const [liveByTrain, setLiveByTrain] = useState<Record<string, LiveTrainTelemetry>>({});
+  const [liveUpdatedAt, setLiveUpdatedAt] = useState<string | null>(null);
   const [realtimeEnabled, setRealtimeEnabled] = useState(false);
 
   const [isOffline, setIsOffline] = useState(() =>
@@ -267,12 +272,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         if (active) setScheduleLoading(false);
       }
 
-      // Fetch alerts from Cloudflare Worker API, with automatic static snapshot fallback (preview & offline)
+      // Fetch alerts, live telemetry & status from Cloudflare Worker API (with static snapshot fallback)
       try {
-        const [apiRes, snapRes, statusRes] = await Promise.all([
+        const [apiRes, snapRes, statusRes, liveRes] = await Promise.all([
           fetch('/api/alerts').catch(() => null),
           fetch('/data/alerts-snapshot.json').catch(() => null),
           fetch('/api/status').catch(() => null),
+          fetch('/api/live').catch(() => null),
         ]);
 
         let snapAlerts: ServiceAlert[] = [];
@@ -366,6 +372,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             setRealtimeEnabled(Boolean(st.realtimeEnabled));
           }
         }
+
+        if (active && liveRes && liveRes.ok) {
+          const ct = liveRes.headers.get('content-type') || '';
+          if (ct.includes('json')) {
+            const ld = (await liveRes.json()) as {
+              live?: Record<string, LiveTrainTelemetry>;
+              updatedAt?: string | null;
+              realtimeEnabled?: boolean;
+            };
+            if (ld.live) setLiveByTrain(ld.live);
+            if (ld.updatedAt) setLiveUpdatedAt(ld.updatedAt);
+            if (ld.realtimeEnabled) setRealtimeEnabled(true);
+          }
+        }
       } catch {
         // Offline or network error
       }
@@ -376,13 +396,67 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
+  // Poll edge-cached /api/live every 60s ONLY while tab is visible and online
+  useEffect(() => {
+    let active = true;
+    let lastFetchMs = Date.now();
+    const fetchLive = async () => {
+      if (document.hidden || (typeof navigator !== 'undefined' && !navigator.onLine)) return;
+      try {
+        const res = await fetch('/api/live');
+        if (!active || !res.ok) return;
+        const ct = res.headers.get('content-type') || '';
+        if (!ct.includes('json')) return;
+        const ld = (await res.json()) as {
+          live?: Record<string, LiveTrainTelemetry>;
+          updatedAt?: string | null;
+          realtimeEnabled?: boolean;
+        };
+        if (!active) return;
+        lastFetchMs = Date.now();
+        if (ld.live) setLiveByTrain(ld.live);
+        if (ld.updatedAt) setLiveUpdatedAt(ld.updatedAt);
+        if (ld.realtimeEnabled) setRealtimeEnabled(true);
+      } catch {
+        // Keep previous telemetry cleanly on transient network error
+      }
+    };
+
+    const id = window.setInterval(fetchLive, 60_000);
+    const onVis = () => {
+      if (!document.hidden && Date.now() - lastFetchMs > 45_000) {
+        fetchLive();
+      }
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      active = false;
+      window.clearInterval(id);
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, []);
+
   const manualRefresh = useCallback(async () => {
     if (refreshing || refreshCooldownSec > 0) return;
     setRefreshing(true);
     setRefreshError(null);
     setClock(getZagrebNow());
     try {
-      const res = await fetch('/api/refresh', { method: 'POST' });
+      const [res, liveRes] = await Promise.all([
+        fetch('/api/refresh', { method: 'POST' }),
+        fetch('/api/live?force=1').catch(() => null),
+      ]);
+      if (liveRes && liveRes.ok) {
+        const ct = liveRes.headers.get('content-type') || '';
+        if (ct.includes('json')) {
+          const ld = (await liveRes.json()) as {
+            live?: Record<string, LiveTrainTelemetry>;
+            updatedAt?: string | null;
+          };
+          if (ld.live) setLiveByTrain(ld.live);
+          if (ld.updatedAt) setLiveUpdatedAt(ld.updatedAt);
+        }
+      }
       if (res.status === 429) {
         const body = (await res.json().catch(() => ({}))) as { retryAfterSec?: number };
         setRefreshCooldownSec(body.retryAfterSec ?? REFRESH_COOLDOWN_SEC);
@@ -459,6 +533,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     scheduleError,
     alerts,
     alertsUpdatedAt,
+    liveByTrain,
+    liveUpdatedAt,
     realtimeEnabled,
     isOffline,
     clock,

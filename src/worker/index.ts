@@ -1,8 +1,19 @@
 import { Hono } from 'hono';
 import { parseHzppInfoHtml } from '../lib/alerts/hzppParser';
+import {
+  buildActiveHzppTrainQuery,
+  fetchHzppLiveDelays,
+} from '../lib/realtime/hzppLive';
 import { createRealtimeProvider } from '../lib/realtime/provider';
+import { getZagrebNow } from '../lib/transit/calendar';
 import { deserializeBusRouteFromStorage } from '../lib/transit/polyline';
-import type { CorridorStat, ServiceAlert, TrainDelayHistory } from '../lib/transit/types';
+import type {
+  CorridorStat,
+  LiveTrainTelemetry,
+  ScheduleBundle,
+  ServiceAlert,
+  TrainDelayHistory,
+} from '../lib/transit/types';
 import { runAlertsAndRealtimeSync, type WorkerEnv } from './sync';
 
 const app = new Hono<{ Bindings: WorkerEnv }>();
@@ -11,6 +22,101 @@ const RATE_WINDOW_SEC = 60;
 const MAX_REFRESH_PER_WINDOW = 6;
 const STALE_REVALIDATE_MS = 15 * 60 * 1000;
 const BG_LOCK_MS = 90_000;
+const LIVE_CACHE_TTL_MS = 45_000;
+const LIVE_MIN_FORCE_MS = 20_000;
+
+interface LiveSnapshotCache {
+  live: Record<string, LiveTrainTelemetry>;
+  updatedAt: string;
+  provider: string;
+  fetchedAtMs: number;
+}
+
+let cachedScheduleBundle: ScheduleBundle | null = null;
+let cachedLiveSnapshot: LiveSnapshotCache | null = null;
+let inFlightLiveFetch: Promise<LiveSnapshotCache> | null = null;
+
+async function getWorkerScheduleBundle(
+  env: WorkerEnv,
+  originUrl?: string,
+): Promise<ScheduleBundle | null> {
+  if (cachedScheduleBundle) return cachedScheduleBundle;
+  if (!env.ASSETS) return null;
+  try {
+    const assetUrl = originUrl
+      ? new URL('/data/schedule.json', originUrl).toString()
+      : 'https://assets.local/data/schedule.json';
+    const res = await env.ASSETS.fetch(new Request(assetUrl));
+    if (!res.ok) return null;
+    cachedScheduleBundle = (await res.json()) as ScheduleBundle;
+    return cachedScheduleBundle;
+  } catch {
+    return null;
+  }
+}
+
+async function getCachedLiveTelemetry(
+  env: WorkerEnv,
+  forceRefresh = false,
+  originUrl?: string,
+): Promise<LiveSnapshotCache> {
+  const nowMs = Date.now();
+  const minTtl = forceRefresh ? LIVE_MIN_FORCE_MS : LIVE_CACHE_TTL_MS;
+  if (cachedLiveSnapshot && nowMs - cachedLiveSnapshot.fetchedAtMs < minTtl) {
+    return cachedLiveSnapshot;
+  }
+  if (inFlightLiveFetch) {
+    return inFlightLiveFetch;
+  }
+
+  inFlightLiveFetch = (async () => {
+    const npt = createRealtimeProvider(env);
+    let live: Record<string, LiveTrainTelemetry> = {};
+    let providerName = 'hzpp';
+
+    if (npt.enabled) {
+      live = await npt.fetchAll();
+      providerName = npt.name;
+    }
+
+    if (Object.keys(live).length === 0) {
+      const bundle = await getWorkerScheduleBundle(env, originUrl);
+      if (bundle) {
+        const clock = getZagrebNow();
+        const queryTrains = buildActiveHzppTrainQuery(bundle, clock.dateStr, clock.minutesOfDay);
+        if (queryTrains.length > 0) {
+          const hzppLive = await fetchHzppLiveDelays(queryTrains);
+          if (Object.keys(hzppLive).length > 0) {
+            live = hzppLive;
+            providerName = 'hzpp';
+          }
+        }
+      }
+    }
+
+    // If upstream temporarily returned empty but we have a recent (<5 min) snapshot, keep serving it
+    if (
+      Object.keys(live).length === 0 &&
+      cachedLiveSnapshot &&
+      nowMs - cachedLiveSnapshot.fetchedAtMs < 5 * 60_000
+    ) {
+      return cachedLiveSnapshot;
+    }
+
+    const snap: LiveSnapshotCache = {
+      live,
+      updatedAt: new Date().toISOString(),
+      provider: providerName,
+      fetchedAtMs: Date.now(),
+    };
+    cachedLiveSnapshot = snap;
+    return snap;
+  })().finally(() => {
+    inFlightLiveFetch = null;
+  });
+
+  return inFlightLiveFetch;
+}
 
 async function checkRateLimit(
   db: D1Database | undefined,
@@ -131,11 +237,29 @@ app.get('/api/status', async (c) => {
       service: 'kadvlak',
       alertsLastSync: lastSync,
       activeAlerts,
-      realtimeProvider: provider.name,
-      realtimeEnabled: provider.enabled,
+      realtimeProvider: provider.enabled ? provider.name : 'hzpp',
+      realtimeEnabled: true,
     },
     200,
     { 'Cache-Control': 'public, max-age=30' },
+  );
+});
+
+app.get('/api/live', async (c) => {
+  const force = c.req.query('force') === '1';
+  const snap = await getCachedLiveTelemetry(c.env, force, c.req.url);
+  return c.json(
+    {
+      provider: snap.provider,
+      realtimeEnabled: true,
+      updatedAt: snap.updatedAt,
+      count: Object.keys(snap.live).length,
+      live: snap.live,
+    },
+    200,
+    {
+      'Cache-Control': force ? 'no-cache' : 'public, max-age=45, s-maxage=45',
+    },
   );
 });
 
@@ -265,14 +389,15 @@ app.post('/api/refresh', async (c) => {
 
 app.get('/api/train/:trainNumber/live', async (c) => {
   const trainNumber = c.req.param('trainNumber').trim();
-  const provider = createRealtimeProvider(c.env);
-  const telemetry = await provider.fetchTrain(trainNumber);
+  const snap = await getCachedLiveTelemetry(c.env, false, c.req.url);
+  const telemetry = snap.live[trainNumber] ?? null;
   return c.json(
     {
       trainNumber,
       telemetry,
-      provider: provider.name,
-      realtimeEnabled: provider.enabled,
+      provider: snap.provider,
+      realtimeEnabled: true,
+      updatedAt: snap.updatedAt,
     },
     200,
     { 'Cache-Control': 'public, max-age=30' },

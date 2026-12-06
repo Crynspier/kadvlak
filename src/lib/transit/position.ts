@@ -1,3 +1,4 @@
+import { matchHzppStationToStop } from '../realtime/hzppLive';
 import {
   classifyTrainCategory,
   describeTrainAmenities,
@@ -246,17 +247,31 @@ export function computeTrainSnapshot(
 
   let provenance: DataProvenance = 'schedule_estimate';
   let isLiveConfirmed = false;
-  const hasPerStopLive = Boolean(
-    live && live.provenance === 'live_npt' && live.stopTimeUpdates && live.stopTimeUpdates.length > 0,
+  const isOfficialLiveSource = Boolean(
+    live && (live.provenance === 'live_npt' || live.provenance === 'live_hzpp'),
   );
+  const hasPerStopLive = Boolean(
+    isOfficialLiveSource && live?.stopTimeUpdates && live.stopTimeUpdates.length > 0,
+  );
+  const matchedHzppStop =
+    isOfficialLiveSource && live?.confirmedStopName
+      ? matchHzppStationToStop(live.confirmedStopName, bundle, trip.s)
+      : null;
+  const hzppAnchorPos = matchedHzppStop && matchedHzppStop.tripPos >= 0 ? matchedHzppStop.tripPos : -1;
+
   const hasTripLive = Boolean(
-    live &&
-      live.provenance === 'live_npt' &&
-      (live.delayMinutes !== null || hasPerStopLive || live.lat !== null || live.confirmedStopId),
+    isOfficialLiveSource &&
+      live &&
+      (live.delayMinutes !== null ||
+        hasPerStopLive ||
+        live.lat !== null ||
+        live.confirmedStopId ||
+        live.confirmedStopName ||
+        live.finishedAt),
   );
 
-  if (hasTripLive) {
-    provenance = 'live_npt';
+  if (hasTripLive && live) {
+    provenance = live.provenance === 'live_hzpp' ? 'live_hzpp' : 'live_npt';
     isLiveConfirmed = true;
   } else if (noticeDelay > 0 || matchedAlerts.length > 0) {
     provenance = 'hzpp_notice';
@@ -290,6 +305,7 @@ export function computeTrainSnapshot(
   for (let i = 0; i < trip.s.length; i++) {
     const stop = bundle.stops[trip.s[i]];
     const upd = updateByStopId.get(stop.id) ?? updateBySeq.get(i) ?? updateBySeq.get(i + 1);
+    const isHzppAnchor = i === hzppAnchorPos;
     const schedArr = trip.a[i];
     const schedDep = trip.d[i];
     const schedDwell = Math.max(0, schedDep - schedArr);
@@ -302,6 +318,16 @@ export function computeTrainSnapshot(
     } else if (upd && typeof upd.arrivalDelayMin === 'number') {
       runningDelay = upd.arrivalDelayMin;
       estArr = schedArr + runningDelay;
+    } else if (isHzppAnchor && live && live.delayMinutes !== null) {
+      // Re-anchor to the official HŽPP delay right at the confirmed station so any upstream
+      // layover dwell recovery cannot distort the officially reported delay at this anchor!
+      runningDelay = live.delayMinutes;
+      estArr = schedArr + runningDelay;
+      // If HŽPP already reports the train at this station earlier than scheduled, reflect early arrival immediately
+      if (activeToday && nowMin < estArr && nowMin >= schedArr - 30) {
+        estArr = Math.floor(nowMin);
+        runningDelay = Math.round(estArr - schedArr);
+      }
     } else {
       estArr = schedArr + runningDelay;
     }
@@ -329,8 +355,9 @@ export function computeTrainSnapshot(
       // Early arrival at an intermediate stop: train holds until scheduled departure time
       estDep = Math.max(estArr, schedDep);
       runningDelay = Math.round(estDep - schedDep);
-    } else if (runningDelay > 0 && schedDwell > 2) {
+    } else if (runningDelay > 0 && schedDwell > 2 && (hzppAnchorPos < 0 || i >= hzppAnchorPos)) {
       // Dwell recovery: late trains can trim long scheduled layovers down to a 2-min minimum dwell
+      // (only applied at/after the confirmed HŽPP anchor stop so upstream reports stay intact)
       estDep = Math.max(schedDep, estArr + 2);
       runningDelay = Math.round(estDep - schedDep);
     } else {
@@ -342,7 +369,11 @@ export function computeTrainSnapshot(
     computedDep[i] = estDep;
     stopDelayMin[i] = i === trip.s.length - 1 || arrDelayHere !== 0 ? arrDelayHere : runningDelay;
     stopConfirmed[i] = Boolean(
-      isLiveConfirmed && (upd || (live?.confirmedStopId && live.confirmedStopId === stop.id)),
+      isLiveConfirmed &&
+        (upd ||
+          isHzppAnchor ||
+          (live?.confirmedStopId && live.confirmedStopId === stop.id) ||
+          (live?.finishedAt && i === trip.s.length - 1)),
     );
   }
 
@@ -352,7 +383,9 @@ export function computeTrainSnapshot(
   let runState: TrainRunState;
   if (!activeToday) {
     runState = 'not_running_today';
-  } else if (nowMin < startMin) {
+  } else if (isLiveConfirmed && live?.finishedAt) {
+    runState = 'finished';
+  } else if (nowMin < startMin && hzppAnchorPos <= 0) {
     runState = 'upcoming';
   } else if (nowMin > endMin) {
     runState = 'finished';
@@ -528,7 +561,7 @@ export function computeTrainSnapshot(
     currentPositionLabel = originStop.name;
   }
 
-  if (live && live.provenance === 'live_npt' && live.lat !== null && live.lon !== null) {
+  if (isOfficialLiveSource && live && live.lat !== null && live.lon !== null) {
     lat = live.lat;
     lon = live.lon;
   }
@@ -544,7 +577,9 @@ export function computeTrainSnapshot(
     for (let i = timeline.length - 1; i >= 0; i--) {
       const entry = timeline[i];
       const isDirectlyReported = Boolean(
-        live?.confirmedStopId && live.confirmedStopId === entry.stopId,
+        i === hzppAnchorPos ||
+          (live?.confirmedStopId && live.confirmedStopId === entry.stopId) ||
+          (live?.finishedAt && i === timeline.length - 1),
       );
       if (
         entry.confirmed &&
@@ -557,6 +592,15 @@ export function computeTrainSnapshot(
           entry.status === 'passed' ? entry.estimatedDepMin : entry.estimatedArrMin;
         break;
       }
+    }
+    // Fallback when an IC/B train reports passing a station not in its passenger stop list
+    if (!confirmedLastStopName && matchedHzppStop) {
+      confirmedLastStopName = matchedHzppStop.stopName;
+      confirmedLastStopLat = matchedHzppStop.lat;
+      confirmedLastStopLon = matchedHzppStop.lon;
+    } else if (!confirmedLastStopName && live?.confirmedStopName) {
+      // Passing-only dispatcher station not in GTFS (e.g. Medak on the Lika line)
+      confirmedLastStopName = live.confirmedStopName;
     }
   }
 

@@ -34,6 +34,7 @@ export function HomePage() {
     scheduleLoading,
     scheduleError,
     alerts,
+    liveByTrain,
     clock,
     userLocation,
     nearestStops,
@@ -79,10 +80,10 @@ export function HomePage() {
       clock.dateStr,
       effectiveNowMin,
       alerts,
-      undefined,
+      liveByTrain,
       railSegments,
     );
-  }, [schedule, clock.dateStr, effectiveNowMin, alerts, railSegments]);
+  }, [schedule, clock.dateStr, effectiveNowMin, alerts, liveByTrain, railSegments]);
 
   const selectedMapTrain = useMemo(
     () => activeTrains.find((x) => x.trainNumber === selectedMapTrainNum) ?? null,
@@ -680,7 +681,8 @@ export function HomePage() {
           )}
 
           <p className="text-xs text-[var(--fg-subtle)]">
-            {t.provenanceEstimate} · {formatHumanDate(clock.dateStr, lang)} ·{' '}
+            {Object.keys(liveByTrain).length > 0 ? t.provenanceLiveHzpp : t.provenanceEstimate} ·{' '}
+            {formatHumanDate(clock.dateStr, lang)} ·{' '}
             <span className="mono">{formatMinutesHHMM(Math.floor(effectiveNowMin))}</span>
           </p>
         </div>
@@ -721,9 +723,9 @@ export function HomePage() {
                       size={14}
                       strokeWidth={1.75}
                       className={
-                        train.hasReplacementBus
+                        train.isCurrentlyBus
                           ? 'text-[var(--status-warn)]'
-                          : train.delayMinutes
+                          : train.delayMinutes && train.delayMinutes > 0
                             ? 'text-[var(--status-danger)]'
                             : 'text-[var(--accent-text)]'
                       }
@@ -744,13 +746,17 @@ export function HomePage() {
                   </div>
 
                   <div className="text-right shrink-0">
-                    {train.hasReplacementBus ? (
+                    {train.isCurrentlyBus ? (
                       <span className="mono text-xs font-semibold text-[var(--status-warn)]">
                         BUS
                       </span>
-                    ) : train.delayMinutes ? (
+                    ) : train.delayMinutes && train.delayMinutes > 0 ? (
                       <span className="mono text-xs font-semibold text-[var(--status-danger)]">
                         +{train.delayMinutes}m
+                      </span>
+                    ) : train.delayMinutes && train.delayMinutes < 0 ? (
+                      <span className="mono text-xs font-semibold text-[var(--status-ok)]">
+                        {train.delayMinutes}m
                       </span>
                     ) : (
                       <span className="mono text-xs text-[var(--fg-muted)]">

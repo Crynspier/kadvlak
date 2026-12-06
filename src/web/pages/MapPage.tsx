@@ -19,6 +19,7 @@ export function MapPage() {
     railNetwork,
     railSegments,
     alerts,
+    liveByTrain,
     clock,
     userLocation,
     locating,
@@ -53,10 +54,10 @@ export function MapPage() {
       clock.dateStr,
       effectiveMin,
       alerts,
-      undefined,
+      liveByTrain,
       railSegments,
     );
-  }, [schedule, clock.dateStr, effectiveMin, alerts, railSegments]);
+  }, [schedule, clock.dateStr, effectiveMin, alerts, liveByTrain, railSegments]);
 
   const selected = useMemo(
     () => allActive.find((x) => x.trainNumber === selectedTrainNum) ?? null,

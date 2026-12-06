@@ -47,6 +47,7 @@ export function TrainPage() {
     railSegments,
     scheduleLoading,
     alerts,
+    liveByTrain,
     clock,
   } = useApp();
 
@@ -57,10 +58,14 @@ export function TrainPage() {
 
   const [tab, setTab] = useState<'stops' | 'history'>('stops');
   const [alertsExpanded, setAlertsExpanded] = useState(false);
-  const [liveTelemetry, setLiveTelemetry] = useState<LiveTrainTelemetry | null>(null);
+  const [trainLiveFallback, setTrainLiveFallback] = useState<LiveTrainTelemetry | null>(null);
   const [history, setHistory] = useState<TrainDelayHistory | null>(null);
   const [copied, setCopied] = useState(false);
   const [showFullStops, setShowFullStops] = useState(false);
+
+  const liveTelemetry: LiveTrainTelemetry | null = isToday
+    ? (trainId ? liveByTrain[trainId] : undefined) ?? trainLiveFallback
+    : null;
 
   const match = useMemo(() => {
     if (!schedule || !trainId) return null;
@@ -93,15 +98,16 @@ export function TrainPage() {
   useEffect(() => {
     if (!trainId) return;
     let active = true;
-    if (isToday) {
+    // Only fetch single-train live fallback when shared /api/live cache doesn't already have it
+    if (isToday && !liveByTrain[trainId]) {
       fetch(`/api/train/${encodeURIComponent(trainId)}/live`)
         .then((r) => (r.ok && (r.headers.get('content-type') || '').includes('json') ? r.json() : null))
         .then((data: { telemetry?: LiveTrainTelemetry | null } | null) => {
-          if (active) setLiveTelemetry(data?.telemetry ?? null);
+          if (active) setTrainLiveFallback(data?.telemetry ?? null);
         })
         .catch(() => {});
-    } else {
-      setLiveTelemetry(null);
+    } else if (!isToday) {
+      setTrainLiveFallback(null);
     }
 
     fetch(`/api/stats/train/${encodeURIComponent(trainId)}`)
@@ -114,7 +120,7 @@ export function TrainPage() {
     return () => {
       active = false;
     };
-  }, [trainId, isToday, clock.minutesOfDay]);
+  }, [trainId, isToday]);
 
   const effectiveNowMin =
     dateStr > clock.dateStr
@@ -349,11 +355,13 @@ export function TrainPage() {
         : 'var(--fg-muted)';
 
   const provenanceLabel =
-    snapshot.provenance === 'live_npt'
-      ? t.provenanceLive
-      : snapshot.provenance === 'hzpp_notice'
-        ? t.provenanceNotice
-        : t.provenanceEstimate;
+    snapshot.provenance === 'live_hzpp'
+      ? t.provenanceLiveHzpp
+      : snapshot.provenance === 'live_npt'
+        ? t.provenanceLive
+        : snapshot.provenance === 'hzpp_notice'
+          ? t.provenanceNotice
+          : t.provenanceEstimate;
 
   const { highlightLines, contextLines, busLines, busStopIds, busBoardingPoints } = routeOverlay;
 
@@ -519,25 +527,30 @@ export function TrainPage() {
           <>
             <div>
               <div className="text-xs text-[var(--fg-subtle)] mb-1">
-                {snapshot.isLiveConfirmed
-                  ? lang === 'hr'
-                    ? 'Potvrđena lokacija'
-                    : 'Confirmed position'
-                  : lang === 'hr'
-                    ? 'Predviđena lokacija'
-                    : 'Predicted position'}
+                {lang === 'hr' ? 'Predviđena lokacija' : 'Predicted position'}
               </div>
               <div className="text-base sm:text-lg font-bold text-[var(--fg)] leading-snug">
                 {snapshot.currentPositionLabel}
               </div>
-              {snapshot.lastStopName && (
-                <div className="text-xs text-[var(--fg-muted)] mt-0.5">
-                  {t.lastStop}: {snapshot.lastStopName}
-                  {snapshot.lastStopTimeMin !== null ? (
-                    <span className="mono ml-1">({formatMinutesHHMM(snapshot.lastStopTimeMin)})</span>
+              {snapshot.confirmedLastStopName && (
+                <div className="text-xs text-[var(--status-ok)] font-medium mt-0.5">
+                  {lang === 'hr' ? 'Potvrđeno:' : 'Confirmed:'} {snapshot.confirmedLastStopName}
+                  {snapshot.confirmedLastStopTimeMin !== null ? (
+                    <span className="mono ml-1 text-[var(--fg-muted)]">
+                      ({formatMinutesHHMM(snapshot.confirmedLastStopTimeMin)})
+                    </span>
                   ) : null}
                 </div>
               )}
+              {snapshot.lastStopName &&
+                snapshot.lastStopName !== snapshot.confirmedLastStopName && (
+                  <div className="text-xs text-[var(--fg-muted)] mt-0.5">
+                    {lang === 'hr' ? 'Procjena:' : 'Estimated:'} {snapshot.lastStopName}
+                    {snapshot.lastStopTimeMin !== null ? (
+                      <span className="mono ml-1">({formatMinutesHHMM(snapshot.lastStopTimeMin)})</span>
+                    ) : null}
+                  </div>
+                )}
             </div>
 
             <div>

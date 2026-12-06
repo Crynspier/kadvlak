@@ -67,7 +67,12 @@ export interface RailNetworkGeoJSON {
 
 export type TrainCategory = 'ICN' | 'IC' | 'B' | 'U' | 'P' | 'IR';
 
-export type DataProvenance = 'live_npt' | 'hzpp_notice' | 'schedule_estimate' | 'no_live_data';
+export type DataProvenance =
+  | 'live_hzpp'
+  | 'live_npt'
+  | 'hzpp_notice'
+  | 'schedule_estimate'
+  | 'no_live_data';
 
 export type TrainRunState = 'running' | 'upcoming' | 'finished' | 'not_running_today';
 
@@ -169,6 +174,14 @@ export interface LiveTrainTelemetry {
   lon: number | null;
   /** Last confirmed passed/arrived GTFS stop_id when published by official live feed */
   confirmedStopId?: string | null;
+  /** Last confirmed station name from HŽPP public status (e.g. "Nova Gradiška") */
+  confirmedStopName?: string | null;
+  /** Official HŽPP 5-digit station code when published */
+  confirmedStationCode?: number | null;
+  /** Official HŽPP status flag (e.g. "DEPARTURE_NOT_CONFIRMED") */
+  liveStatus?: string | null;
+  /** Official finished timestamp if HŽPP already marked the train arrived at destination */
+  finishedAt?: string | null;
   /** Ordered per-stop live arrival/departure updates (GTFS-RT TripUpdate style) */
   stopTimeUpdates?: LiveStopTimeUpdate[];
   provenance: DataProvenance;

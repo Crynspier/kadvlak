@@ -41,6 +41,7 @@ export function RoutePage() {
     railSegments,
     scheduleLoading,
     alerts,
+    liveByTrain,
     clock,
     addRecentSearch,
   } = useApp();
@@ -233,7 +234,7 @@ export function RoutePage() {
           liveExactMin,
           true,
           alerts,
-          null,
+          liveByTrain[leg.trainNumber] ?? null,
           railSegments,
           { includeTrackCoords: false },
         );

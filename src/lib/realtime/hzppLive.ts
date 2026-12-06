@@ -1,0 +1,274 @@
+import { isTripActiveOnDate, parseDateStr } from '../transit/calendar';
+import type { LiveTrainTelemetry, ScheduleBundle } from '../transit/types';
+
+export const HZPP_LIVE_DELAYS_URL =
+  'https://prodaja.hzpp.hr/hzpp-sales-middleware-web/train/delay/refresh';
+
+export interface HzppTrainQueryItem {
+  trainNumber: string;
+  departureDateTime: string;
+  arrivalDateTime: string;
+}
+
+export interface HzppLiveTrainRaw {
+  TrainNumber?: number | string;
+  Station?: string | null;
+  StationCode?: number | null;
+  Delay?: number | null;
+  FinishedAt?: string | null;
+  Status?: string | null;
+}
+
+export interface MatchedHzppStation {
+  stopIdx: number;
+  stopId: string;
+  stopName: string;
+  lat: number;
+  lon: number;
+  /** Index inside trip.s, or -1 if the train passed a station it does not stop at */
+  tripPos: number;
+}
+
+function addDaysToDateStr(dateStr: string, days: number): string {
+  if (days === 0) return dateStr;
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + days));
+  const yy = dt.getUTCFullYear();
+  const mm = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(dt.getUTCDate()).padStart(2, '0');
+  return `${yy}-${mm}-${dd}`;
+}
+
+function formatLocalDateTime(dateStr: string, minutesFromMidnight: number): string {
+  const dayOffset = Math.floor(minutesFromMidnight / 1440);
+  const rem = ((minutesFromMidnight % 1440) + 1440) % 1440;
+  const hh = String(Math.floor(rem / 60)).padStart(2, '0');
+  const mm = String(rem % 60).padStart(2, '0');
+  return `${addDaysToDateStr(dateStr, dayOffset)}T${hh}:${mm}:00`;
+}
+
+/**
+ * Selects unique active/nearby trips on `dateStr` (preferring full trips over partial GTFS duplicates)
+ * to query HŽPP's public batch delay endpoint (capped at 200 trains, matching prodaja.hzpp.hr).
+ */
+export function buildActiveHzppTrainQuery(
+  bundle: ScheduleBundle,
+  dateStr: string,
+  nowMin: number,
+  maxTrains = 200,
+): HzppTrainQueryItem[] {
+  const { dateNum, weekdayBit } = parseDateStr(dateStr);
+  const bestByTrain = new Map<
+    string,
+    { scoreStops: number; scoreKm: number; item: HzppTrainQueryItem }
+  >();
+
+  for (let i = 0; i < bundle.trips.length; i++) {
+    const trip = bundle.trips[i];
+    if (!isTripActiveOnDate(trip, dateNum, weekdayBit)) continue;
+    const start = trip.d[0];
+    const end = trip.a[trip.a.length - 1];
+    // Include trains departing within 20 min, currently running, or delayed up to +180 min
+    if (nowMin < start - 20 || nowMin > end + 180) continue;
+
+    const prev = bestByTrain.get(trip.n);
+    if (
+      prev &&
+      (prev.scoreStops > trip.s.length ||
+        (prev.scoreStops === trip.s.length && prev.scoreKm >= trip.km))
+    ) {
+      continue;
+    }
+
+    bestByTrain.set(trip.n, {
+      scoreStops: trip.s.length,
+      scoreKm: trip.km,
+      item: {
+        trainNumber: trip.n,
+        departureDateTime: formatLocalDateTime(dateStr, start),
+        arrivalDateTime: formatLocalDateTime(dateStr, end),
+      },
+    });
+  }
+
+  return Array.from(bestByTrain.values())
+    .slice(0, maxTrains)
+    .map((x) => x.item);
+}
+
+/**
+ * Pure parser for HŽPP's public `/train/delay/refresh` JSON map.
+ */
+export function parseHzppLivePayload(
+  raw: Record<string, HzppLiveTrainRaw> | null | undefined,
+  nowIso = new Date().toISOString(),
+): Record<string, LiveTrainTelemetry> {
+  const out: Record<string, LiveTrainTelemetry> = {};
+  if (!raw || typeof raw !== 'object') return out;
+
+  for (const [key, entry] of Object.entries(raw)) {
+    if (!entry || typeof entry !== 'object') continue;
+    const trainNumber = String(entry.TrainNumber ?? key).trim();
+    if (!trainNumber) continue;
+
+    const stationRaw = typeof entry.Station === 'string' ? entry.Station.trim() : '';
+    const delayRaw =
+      typeof entry.Delay === 'number' && Number.isFinite(entry.Delay)
+        ? Math.round(entry.Delay)
+        : null;
+    const statusRaw = typeof entry.Status === 'string' ? entry.Status.trim() : null;
+    const finishedAt = typeof entry.FinishedAt === 'string' ? entry.FinishedAt.trim() : null;
+    const stationCode =
+      typeof entry.StationCode === 'number' && Number.isFinite(entry.StationCode)
+        ? entry.StationCode
+        : null;
+
+    if (!stationRaw && delayRaw === null && !statusRaw && !finishedAt) continue;
+
+    out[trainNumber] = {
+      trainNumber,
+      delayMinutes: delayRaw,
+      lat: null,
+      lon: null,
+      ...(stationRaw ? { confirmedStopName: stationRaw } : {}),
+      ...(stationCode !== null ? { confirmedStationCode: stationCode } : {}),
+      ...(statusRaw ? { liveStatus: statusRaw } : {}),
+      ...(finishedAt ? { finishedAt } : {}),
+      provenance: 'live_hzpp',
+      updatedAt: nowIso,
+    };
+  }
+
+  return out;
+}
+
+/**
+ * Polite single-batch fetch against HŽPP's public unauthenticated timetable delay endpoint.
+ * Always fails gracefully to `{}` if upstream is slow or unavailable.
+ */
+export async function fetchHzppLiveDelays(
+  trains: HzppTrainQueryItem[],
+  endpointUrl = HZPP_LIVE_DELAYS_URL,
+  timeoutMs = 6000,
+): Promise<Record<string, LiveTrainTelemetry>> {
+  if (!trains.length) return {};
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(endpointUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          Language: 'hr',
+          'X-device-type': 'UE9SVEFM',
+          deviceType: 'WEB',
+          'User-Agent': 'Kadvlak/1.0 (+https://kadvlak.pages.dev)',
+        },
+        body: JSON.stringify({ trains: trains.slice(0, 200) }),
+        signal: controller.signal,
+      });
+      if (!res.ok) return {};
+      const payload = (await res.json()) as Record<string, HzppLiveTrainRaw>;
+      return parseHzppLivePayload(payload, new Date().toISOString());
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch {
+    return {};
+  }
+}
+
+function normalizeStationKey(name: string, stripDiacritics = false): string {
+  let s = name
+    .toLowerCase()
+    .trim()
+    .replace(/\s+dg$/i, '') // Border points like "Buzet DG" -> "Buzet"
+    .replace(/\bgl\.?\s*kol\.?\b/g, 'glavni kolodvor')
+    .replace(/\bkol\.?\b/g, 'kolodvor')
+    .replace(/\bstaj\.?\b/g, 'stajaliste')
+    .replace(/\bst\.?\b/g, 'stajaliste')
+    .replace(/\s*[-–—]\s*/g, '-')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (stripDiacritics) {
+    s = s
+      .replace(/č/g, 'c')
+      .replace(/ć/g, 'c')
+      .replace(/đ/g, 'd')
+      .replace(/š/g, 's')
+      .replace(/ž/g, 'z');
+  }
+  return s;
+}
+
+/**
+ * Matches an official HŽPP reported station name (e.g. "Nova Gradiška", "Zagreb Glavni kol.",
+ * "Buzet DG") against this train's stops first, then falls back to any GTFS stop in Croatia
+ * (e.g. when an IC/B train passes a smaller kolodvor without stopping).
+ */
+export function matchHzppStationToStop(
+  stationName: string | null | undefined,
+  bundle: ScheduleBundle,
+  tripStopIndices: number[],
+): MatchedHzppStation | null {
+  if (!stationName || !stationName.trim()) return null;
+
+  const targetExact = normalizeStationKey(stationName, false);
+  const targetAscii = normalizeStationKey(stationName, true);
+  if (!targetAscii) return null;
+
+  // Pass 1: exact normalized match inside this trip's stop list
+  for (let pos = 0; pos < tripStopIndices.length; pos++) {
+    const idx = tripStopIndices[pos];
+    const stop = bundle.stops[idx];
+    if (normalizeStationKey(stop.name, false) === targetExact) {
+      return {
+        stopIdx: idx,
+        stopId: stop.id,
+        stopName: stop.name,
+        lat: stop.lat,
+        lon: stop.lon,
+        tripPos: pos,
+      };
+    }
+  }
+
+  // Pass 2: diacritic-insensitive match inside this trip's stop list
+  for (let pos = 0; pos < tripStopIndices.length; pos++) {
+    const idx = tripStopIndices[pos];
+    const stop = bundle.stops[idx];
+    if (normalizeStationKey(stop.name, true) === targetAscii) {
+      return {
+        stopIdx: idx,
+        stopId: stop.id,
+        stopName: stop.name,
+        lat: stop.lat,
+        lon: stop.lon,
+        tripPos: pos,
+      };
+    }
+  }
+
+  // Pass 3: match against any GTFS stop (express train passing a station it doesn't stop at)
+  for (let idx = 0; idx < bundle.stops.length; idx++) {
+    const stop = bundle.stops[idx];
+    if (
+      normalizeStationKey(stop.name, false) === targetExact ||
+      normalizeStationKey(stop.name, true) === targetAscii
+    ) {
+      return {
+        stopIdx: idx,
+        stopId: stop.id,
+        stopName: stop.name,
+        lat: stop.lat,
+        lon: stop.lon,
+        tripPos: -1,
+      };
+    }
+  }
+
+  return null;
+}

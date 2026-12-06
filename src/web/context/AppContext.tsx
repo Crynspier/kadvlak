@@ -129,10 +129,25 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   });
 
   const [schedule, setSchedule] = useState<ScheduleBundle | null>(null);
-  const [railNetwork, setRailNetwork] = useState<RailNetworkGeoJSON | null>(null);
   const [railSegments, setRailSegments] = useState<RailSegmentsMap | null>(null);
   const [scheduleLoading, setScheduleLoading] = useState(true);
   const [scheduleError, setScheduleError] = useState<string | null>(null);
+
+  // Derive the background RailNetworkGeoJSON directly from rail-segments.json (~0.5ms)
+  // instead of downloading and parsing a duplicate 493 KB rail-network.json file on boot!
+  const railNetwork = useMemo<RailNetworkGeoJSON | null>(() => {
+    if (!railSegments) return null;
+    return {
+      type: 'FeatureCollection',
+      generatedAt: schedule?.generatedAt ?? '',
+      source: 'osm',
+      features: Object.entries(railSegments).map(([ref, coordinates]) => ({
+        type: 'Feature',
+        properties: { ref, usage: 'main' },
+        geometry: { type: 'LineString', coordinates },
+      })),
+    };
+  }, [railSegments, schedule?.generatedAt]);
 
   const [alerts, setAlerts] = useState<ServiceAlert[]>([]);
   const [alertsUpdatedAt, setAlertsUpdatedAt] = useState<string | null>(null);
@@ -230,9 +245,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     async function boot() {
       setScheduleLoading(true);
       try {
-        const [schedRes, railRes, segRes] = await Promise.all([
+        const [schedRes, segRes] = await Promise.all([
           fetch('/data/schedule.json'),
-          fetch('/data/rail-network.json').catch(() => null),
           fetch('/data/rail-segments.json').catch(() => null),
         ]);
         if (!schedRes.ok) throw new Error(`HTTP ${schedRes.status}`);
@@ -241,10 +255,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setSchedule(schedJson);
         setScheduleError(null);
 
-        if (railRes && railRes.ok) {
-          const railJson = (await railRes.json()) as RailNetworkGeoJSON;
-          if (active) setRailNetwork(railJson);
-        }
         if (segRes && segRes.ok) {
           const segJson = (await segRes.json()) as RailSegmentsMap;
           if (active) setRailSegments(segJson);

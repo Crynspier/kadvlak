@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { X } from 'lucide-react';
 import maplibregl from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
@@ -55,7 +55,7 @@ type GeoJsonCollection = {
   }>;
 };
 
-interface RailMapProps {
+export interface RailMapProps {
   theme: Theme;
   railNetwork: RailNetworkGeoJSON | null;
   trains: ActiveMapTrain[];
@@ -92,6 +92,11 @@ const STYLE_URLS: Record<Theme, string> = {
   light: 'https://tiles.openfreemap.org/styles/positron',
 };
 
+const EMPTY_LINES: [number, number][][] = [];
+const EMPTY_STOPS: MapRouteStop[] = [];
+const EMPTY_BOARDING: BusBoardingPoint[] = [];
+const EMPTY_TRANSFERS: MapTransferStop[] = [];
+
 // Forward directional dash animation frames (moves along coordinate order origin -> destination)
 const DASH_FRAMES: number[][] = [
   [0, 3, 2.5],
@@ -107,18 +112,200 @@ const DASH_FRAMES: number[][] = [
   [0, 2.5, 2.5, 0.5],
 ];
 
+function buildRailNetworkData(net: RailNetworkGeoJSON | null): GeoJsonCollection {
+  return net
+    ? {
+        type: 'FeatureCollection',
+        features: net.features.map((f) => ({
+          type: 'Feature',
+          properties: f.properties,
+          geometry: f.geometry,
+        })),
+      }
+    : { type: 'FeatureCollection', features: [] };
+}
+
+function buildLinesData(lines: [number, number][][]): GeoJsonCollection {
+  return {
+    type: 'FeatureCollection',
+    features: lines
+      .filter((line) => line.length >= 2)
+      .map((coordinates) => ({
+        type: 'Feature',
+        properties: {},
+        geometry: { type: 'LineString', coordinates },
+      })),
+  };
+}
+
+function buildStopsAndBoardingData(
+  curStops: MapRouteStop[],
+  curBoardingPoints: BusBoardingPoint[],
+): {
+  stopsData: GeoJsonCollection;
+  busConnectorData: GeoJsonCollection;
+  busBoardingData: GeoJsonCollection;
+} {
+  const boardingByStopId = new Map<string, BusBoardingPoint>();
+  for (const bp of curBoardingPoints) {
+    boardingByStopId.set(bp.stopId, bp);
+  }
+
+  const stopsData: GeoJsonCollection = {
+    type: 'FeatureCollection',
+    features: curStops.map((s) => {
+      const bp = boardingByStopId.get(s.id);
+      return {
+        type: 'Feature',
+        properties: {
+          id: s.id,
+          name: s.name,
+          timeLabel: s.timeLabel ?? '',
+          busNote: bp?.note ?? '',
+          busMode: bp?.mode ?? '',
+          status: s.outOfScope ? 'out' : s.status ?? 'upcoming',
+          isEndpoint: s.isEndpoint ? 1 : 0,
+        },
+        geometry: { type: 'Point', coordinates: [s.lon, s.lat] },
+      };
+    }),
+  };
+
+  const railStopById = new Map(curStops.map((s) => [s.id, s]));
+  const displacedBoarding = curBoardingPoints.filter((bp) => {
+    const rs = railStopById.get(bp.stopId);
+    if (!rs) return bp.mode === 'main_road';
+    return approxDistMeters(rs.lat, rs.lon, bp.lat, bp.lon) > 65;
+  });
+
+  const busConnectorData: GeoJsonCollection = {
+    type: 'FeatureCollection',
+    features: displacedBoarding
+      .map((bp) => {
+        const rs = railStopById.get(bp.stopId);
+        if (!rs) return null;
+        return {
+          type: 'Feature' as const,
+          properties: { name: bp.stopName },
+          geometry: {
+            type: 'LineString' as const,
+            coordinates: [
+              [rs.lon, rs.lat],
+              [bp.lon, bp.lat],
+            ] as [number, number][],
+          },
+        };
+      })
+      .filter((f): f is NonNullable<typeof f> => f !== null),
+  };
+
+  const busBoardingData: GeoJsonCollection = {
+    type: 'FeatureCollection',
+    features: displacedBoarding.map((bp) => ({
+      type: 'Feature',
+      properties: {
+        stopId: bp.stopId,
+        name: bp.stopName,
+        label: `Bus · ${bp.stopName}`,
+        note: bp.note ?? '',
+        mode: bp.mode,
+      },
+      geometry: { type: 'Point', coordinates: [bp.lon, bp.lat] },
+    })),
+  };
+
+  return { stopsData, busConnectorData, busBoardingData };
+}
+
+function buildTransferData(curTransfers: MapTransferStop[]): GeoJsonCollection {
+  return {
+    type: 'FeatureCollection',
+    features: curTransfers.map((tr) => ({
+      type: 'Feature',
+      properties: {
+        name: tr.name,
+        label: tr.label,
+        risk: tr.risk,
+      },
+      geometry: { type: 'Point', coordinates: [tr.lon, tr.lat] },
+    })),
+  };
+}
+
+function buildLastStopData(
+  curLastStop?: { lon: number; lat: number; name: string; confirmed?: boolean } | null,
+): GeoJsonCollection {
+  return curLastStop
+    ? {
+        type: 'FeatureCollection',
+        features: [
+          {
+            type: 'Feature',
+            properties: { name: curLastStop.name },
+            geometry: { type: 'Point', coordinates: [curLastStop.lon, curLastStop.lat] },
+          },
+        ],
+      }
+    : { type: 'FeatureCollection', features: [] };
+}
+
+function buildUserData(curUser?: { lat: number; lon: number } | null): GeoJsonCollection {
+  return curUser
+    ? {
+        type: 'FeatureCollection',
+        features: [
+          {
+            type: 'Feature',
+            properties: {},
+            geometry: { type: 'Point', coordinates: [curUser.lon, curUser.lat] },
+          },
+        ],
+      }
+    : { type: 'FeatureCollection', features: [] };
+}
+
+function buildTrainsData(
+  curTrains: ActiveMapTrain[],
+  curSelected?: string | null,
+): GeoJsonCollection {
+  return {
+    type: 'FeatureCollection',
+    features: curTrains.map((tr) => ({
+      type: 'Feature',
+      properties: {
+        trainNumber: tr.trainNumber,
+        label: tr.trainNumber,
+        isSelected: tr.trainNumber === curSelected ? 1 : 0,
+        status: (tr.isCurrentlyBus ?? tr.hasReplacementBus)
+          ? 'bus'
+          : tr.delayMinutes && tr.delayMinutes > 0
+            ? 'delayed'
+            : tr.isLiveConfirmed
+              ? 'live'
+              : 'estimated',
+      },
+      geometry: { type: 'Point', coordinates: [tr.lon, tr.lat] },
+    })),
+  };
+}
+
+function updateGeoJsonSource(map: maplibregl.Map, id: string, data: GeoJsonCollection) {
+  const src = map.getSource(id) as maplibregl.GeoJSONSource | undefined;
+  if (src) src.setData(data);
+}
+
 export function RailMap({
   theme,
   railNetwork,
   trains,
-  stops = [],
+  stops = EMPTY_STOPS,
   highlightLines,
   contextLines,
   busLines,
-  busBoardingPoints = [],
+  busBoardingPoints = EMPTY_BOARDING,
   highlightCoords,
   fitKey,
-  transferStops = [],
+  transferStops = EMPTY_TRANSFERS,
   lastStopCoord,
   userLocation,
   center = [16.3, 45.65],
@@ -136,13 +323,19 @@ export function RailMap({
   const mapRef = useRef<maplibregl.Map | null>(null);
   const popupRef = useRef<maplibregl.Popup | null>(null);
   const loadedRef = useRef(false);
+  const inViewportRef = useRef(true);
   const lastFitKeyRef = useRef<string | undefined>(undefined);
   const onSelectRef = useRef(onSelectTrain);
   onSelectRef.current = onSelectTrain;
 
-  const resolvedHighlightLines = highlightLines ?? (highlightCoords && highlightCoords.length >= 2 ? [highlightCoords] : []);
-  const resolvedContextLines = contextLines ?? [];
-  const resolvedBusLines = busLines ?? [];
+  const resolvedHighlightLines = useMemo(
+    () =>
+      highlightLines ??
+      (highlightCoords && highlightCoords.length >= 2 ? [highlightCoords] : EMPTY_LINES),
+    [highlightLines, highlightCoords],
+  );
+  const resolvedContextLines = contextLines ?? EMPTY_LINES;
+  const resolvedBusLines = busLines ?? EMPTY_LINES;
 
   const latestProps = useRef({
     theme,
@@ -197,581 +390,349 @@ export function RailMap({
     map.fitBounds(bounds, { padding: 48, maxZoom: 11.5, duration: 450 });
   };
 
-  const syncDataLayers = (map: maplibregl.Map) => {
-    const {
-      theme: curTheme,
-      lang: curLang,
-      railNetwork: curNet,
-      trains: curTrains,
-      stops: curStops,
-      highlightLines: curHighlights,
-      contextLines: curContexts,
-      busLines: curBuses,
-      busBoardingPoints: curBoardingPoints,
-      transferStops: curTransfers,
-      lastStopCoord: curLastStop,
-      userLocation: curUser,
-      selectedTrainNumber: curSelected,
-    } = latestProps.current;
-    const isDark = curTheme === 'dark';
+  // Creates all sources & layers once on map load in exact bottom-to-top z-order.
+  // Subsequent prop updates ONLY call setData() on the specific source that changed!
+  const initDataLayers = (map: maplibregl.Map) => {
+    const cur = latestProps.current;
+    const isDark = cur.theme === 'dark';
 
-    // 1. Curved Croatian passenger rail network (smooth round caps/joins)
-    const railData: GeoJsonCollection = curNet
-      ? {
-          type: 'FeatureCollection',
-          features: curNet.features.map((f) => ({
-            type: 'Feature',
-            properties: f.properties,
-            geometry: f.geometry,
-          })),
-        }
-      : { type: 'FeatureCollection', features: [] };
-
-    if (!map.getSource('rail-network')) {
-      map.addSource('rail-network', { type: 'geojson', data: railData });
-      map.addLayer({
-        id: 'rail-network-line',
-        type: 'line',
-        source: 'rail-network',
-        layout: {
-          'line-cap': 'round',
-          'line-join': 'round',
-        },
-        paint: {
-          'line-color': isDark ? '#4F596B' : '#8A877B',
-          'line-width': 1.6,
-          'line-opacity': 0.72,
-        },
-      });
-    } else {
-      (map.getSource('rail-network') as maplibregl.GeoJSONSource).setData(railData);
-    }
-
-    // 2. Context out-of-scope or suspended rail segments (muted dashed slate)
-    const contextData: GeoJsonCollection = {
-      type: 'FeatureCollection',
-      features: curContexts
-        .filter((line) => line.length >= 2)
-        .map((coordinates) => ({
-          type: 'Feature',
-          properties: {},
-          geometry: { type: 'LineString', coordinates },
-        })),
-    };
-
-    if (!map.getSource('context-route')) {
-      map.addSource('context-route', { type: 'geojson', data: contextData });
-      map.addLayer({
-        id: 'context-route-line',
-        type: 'line',
-        source: 'context-route',
-        layout: {
-          'line-cap': 'round',
-          'line-join': 'round',
-        },
-        paint: {
-          'line-color': isDark ? '#94A3B8' : '#64748B',
-          'line-width': 2.8,
-          'line-opacity': 0.78,
-          'line-dasharray': [2.2, 2.2],
-        },
-      });
-    } else {
-      (map.getSource('context-route') as maplibregl.GeoJSONSource).setData(contextData);
-    }
-
-    // 2b. Temporary replacement bus road route (Amber side-by-side with muted rail!)
-    const busData: GeoJsonCollection = {
-      type: 'FeatureCollection',
-      features: curBuses
-        .filter((line) => line.length >= 2)
-        .map((coordinates) => ({
-          type: 'Feature',
-          properties: {},
-          geometry: { type: 'LineString', coordinates },
-        })),
-    };
-
-    if (!map.getSource('bus-route')) {
-      map.addSource('bus-route', { type: 'geojson', data: busData });
-      map.addLayer({
-        id: 'bus-route-base',
-        type: 'line',
-        source: 'bus-route',
-        layout: {
-          'line-cap': 'round',
-          'line-join': 'round',
-        },
-        paint: {
-          'line-color': isDark ? '#E5A00D' : '#B45309',
-          'line-width': 4.4,
-          'line-opacity': 0.62,
-        },
-      });
-      map.addLayer({
-        id: 'bus-route-flow',
-        type: 'line',
-        source: 'bus-route',
-        layout: {
-          'line-cap': 'round',
-          'line-join': 'round',
-        },
-        paint: {
-          'line-color': isDark ? '#FCD34D' : '#D97706',
-          'line-width': 2.8,
-          'line-opacity': 0.96,
-          'line-dasharray': [0, 3, 2.5],
-        },
-      });
-    } else {
-      (map.getSource('bus-route') as maplibregl.GeoJSONSource).setData(busData);
-    }
-
-    // 3. Primary highlighted route(s) in Railway Cobalt Blue + animated directional flow dots
-    const routeData: GeoJsonCollection = {
-      type: 'FeatureCollection',
-      features: curHighlights
-        .filter((line) => line.length >= 2)
-        .map((coordinates) => ({
-          type: 'Feature',
-          properties: {},
-          geometry: { type: 'LineString', coordinates },
-        })),
-    };
-
-    if (!map.getSource('highlight-route')) {
-      map.addSource('highlight-route', { type: 'geojson', data: routeData });
-      map.addLayer({
-        id: 'highlight-route-base',
-        type: 'line',
-        source: 'highlight-route',
-        layout: {
-          'line-cap': 'round',
-          'line-join': 'round',
-        },
-        paint: {
-          'line-color': isDark ? '#2563EB' : '#1D4ED8',
-          'line-width': 4.2,
-          'line-opacity': 0.44,
-        },
-      });
-      map.addLayer({
-        id: 'highlight-route-flow',
-        type: 'line',
-        source: 'highlight-route',
-        layout: {
-          'line-cap': 'round',
-          'line-join': 'round',
-        },
-        paint: {
-          'line-color': isDark ? '#93C5FD' : '#1D4ED8',
-          'line-width': 2.6,
-          'line-opacity': 0.95,
-          'line-dasharray': [0, 3, 2.5],
-        },
-      });
-    } else {
-      (map.getSource('highlight-route') as maplibregl.GeoJSONSource).setData(routeData);
-    }
-
-    // 4. All stops & small halts along selected route with crisp labels
-    const boardingByStopId = new Map<string, BusBoardingPoint>();
-    for (const bp of curBoardingPoints) {
-      boardingByStopId.set(bp.stopId, bp);
-    }
-
-    const stopsData: GeoJsonCollection = {
-      type: 'FeatureCollection',
-      features: curStops.map((s) => {
-        const bp = boardingByStopId.get(s.id);
-        return {
-          type: 'Feature',
-          properties: {
-            id: s.id,
-            name: s.name,
-            timeLabel: s.timeLabel ?? '',
-            busNote: bp?.note ?? '',
-            busMode: bp?.mode ?? '',
-            status: s.outOfScope ? 'out' : s.status ?? 'upcoming',
-            isEndpoint: s.isEndpoint ? 1 : 0,
-          },
-          geometry: { type: 'Point', coordinates: [s.lon, s.lat] },
-        };
-      }),
-    };
-
-    // 4b. Displaced main-road bus boarding stops + subtle connector lines to their rail halts
-    const railStopById = new Map(curStops.map((s) => [s.id, s]));
-    const displacedBoarding = curBoardingPoints.filter((bp) => {
-      const rs = railStopById.get(bp.stopId);
-      if (!rs) return bp.mode === 'main_road';
-      return approxDistMeters(rs.lat, rs.lon, bp.lat, bp.lon) > 65;
+    // 1. Curved Croatian passenger rail network
+    map.addSource('rail-network', { type: 'geojson', data: buildRailNetworkData(cur.railNetwork) });
+    map.addLayer({
+      id: 'rail-network-line',
+      type: 'line',
+      source: 'rail-network',
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: {
+        'line-color': isDark ? '#4F596B' : '#8A877B',
+        'line-width': 1.6,
+        'line-opacity': 0.72,
+      },
     });
 
-    const busConnectorData: GeoJsonCollection = {
-      type: 'FeatureCollection',
-      features: displacedBoarding
-        .map((bp) => {
-          const rs = railStopById.get(bp.stopId);
-          if (!rs) return null;
-          return {
-            type: 'Feature' as const,
-            properties: { name: bp.stopName },
-            geometry: {
-              type: 'LineString' as const,
-              coordinates: [
-                [rs.lon, rs.lat],
-                [bp.lon, bp.lat],
-              ] as [number, number][],
-            },
-          };
-        })
-        .filter((f): f is NonNullable<typeof f> => f !== null),
-    };
+    // 2. Context out-of-scope or suspended rail segments (muted dashed slate)
+    map.addSource('context-route', { type: 'geojson', data: buildLinesData(cur.contextLines) });
+    map.addLayer({
+      id: 'context-route-line',
+      type: 'line',
+      source: 'context-route',
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: {
+        'line-color': isDark ? '#94A3B8' : '#64748B',
+        'line-width': 2.8,
+        'line-opacity': 0.78,
+        'line-dasharray': [2.2, 2.2],
+      },
+    });
 
-    if (!map.getSource('bus-boarding-connectors')) {
-      map.addSource('bus-boarding-connectors', { type: 'geojson', data: busConnectorData });
-      map.addLayer({
-        id: 'bus-boarding-connector-line',
-        type: 'line',
-        source: 'bus-boarding-connectors',
-        minzoom: 11,
-        layout: {
-          'line-cap': 'round',
-        },
-        paint: {
-          'line-color': isDark ? '#F59E0B' : '#B45309',
-          'line-width': 1.4,
-          'line-opacity': 0.55,
-          'line-dasharray': [1.5, 2],
-        },
-      });
-    } else {
-      (map.getSource('bus-boarding-connectors') as maplibregl.GeoJSONSource).setData(
-        busConnectorData,
-      );
-    }
+    // 2b. Temporary replacement bus road route (Amber side-by-side with muted rail)
+    map.addSource('bus-route', { type: 'geojson', data: buildLinesData(cur.busLines) });
+    map.addLayer({
+      id: 'bus-route-base',
+      type: 'line',
+      source: 'bus-route',
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: {
+        'line-color': isDark ? '#E5A00D' : '#B45309',
+        'line-width': 4.4,
+        'line-opacity': 0.62,
+      },
+    });
+    map.addLayer({
+      id: 'bus-route-flow',
+      type: 'line',
+      source: 'bus-route',
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: {
+        'line-color': isDark ? '#FCD34D' : '#D97706',
+        'line-width': 2.8,
+        'line-opacity': 0.96,
+        'line-dasharray': [0, 3, 2.5],
+      },
+    });
 
-    const busBoardingData: GeoJsonCollection = {
-      type: 'FeatureCollection',
-      features: displacedBoarding.map((bp) => ({
-        type: 'Feature',
-        properties: {
-          stopId: bp.stopId,
-          name: bp.stopName,
-          label: `${curLang === 'hr' ? 'Bus' : 'Bus'} · ${bp.stopName}`,
-          note: bp.note ?? '',
-          mode: bp.mode,
-        },
-        geometry: { type: 'Point', coordinates: [bp.lon, bp.lat] },
-      })),
-    };
+    // 3. Primary highlighted route(s) in Railway Cobalt Blue + directional flow dashes
+    map.addSource('highlight-route', { type: 'geojson', data: buildLinesData(cur.highlightLines) });
+    map.addLayer({
+      id: 'highlight-route-base',
+      type: 'line',
+      source: 'highlight-route',
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: {
+        'line-color': isDark ? '#2563EB' : '#1D4ED8',
+        'line-width': 4.2,
+        'line-opacity': 0.44,
+      },
+    });
+    map.addLayer({
+      id: 'highlight-route-flow',
+      type: 'line',
+      source: 'highlight-route',
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: {
+        'line-color': isDark ? '#93C5FD' : '#1D4ED8',
+        'line-width': 2.6,
+        'line-opacity': 0.95,
+        'line-dasharray': [0, 3, 2.5],
+      },
+    });
 
-    if (!map.getSource('bus-boarding-stops')) {
-      map.addSource('bus-boarding-stops', { type: 'geojson', data: busBoardingData });
-      map.addLayer({
-        id: 'bus-boarding-dots',
-        type: 'circle',
-        source: 'bus-boarding-stops',
-        paint: {
-          'circle-radius': 4.8,
-          'circle-color': isDark ? '#F59E0B' : '#D97706',
-          'circle-stroke-width': 2,
-          'circle-stroke-color': isDark ? '#111214' : '#F6F5F0',
-        },
-      });
-      map.addLayer({
-        id: 'bus-boarding-labels',
-        type: 'symbol',
-        source: 'bus-boarding-stops',
-        minzoom: 13.2,
-        layout: {
-          'text-field': ['get', 'label'],
-          'text-font': ['Noto Sans Regular'],
-          'text-size': 10,
-          'text-offset': [0, -1.15],
-          'text-anchor': 'bottom',
-          'text-allow-overlap': false,
-          'text-optional': true,
-        },
-        paint: {
-          'text-color': isDark ? '#FCD34D' : '#92400E',
-          'text-halo-color': isDark ? '#111214' : '#F6F5F0',
-          'text-halo-width': 1.5,
-        },
-      });
-    } else {
-      (map.getSource('bus-boarding-stops') as maplibregl.GeoJSONSource).setData(busBoardingData);
-    }
+    // 4. Route stops + displaced main-road bus boarding markers & connectors
+    const { stopsData, busConnectorData, busBoardingData } = buildStopsAndBoardingData(
+      cur.stops,
+      cur.busBoardingPoints,
+    );
 
-    if (!map.getSource('route-stops')) {
-      map.addSource('route-stops', { type: 'geojson', data: stopsData });
-      map.addLayer({
-        id: 'route-stops-dots',
-        type: 'circle',
-        source: 'route-stops',
-        paint: {
-          'circle-radius': [
-            'case',
-            ['==', ['get', 'status'], 'out'],
-            2.8,
-            ['==', ['get', 'isEndpoint'], 1],
-            5.8,
-            4.1,
-          ],
-          'circle-color': [
-            'match',
-            ['get', 'status'],
-            'out',
-            isDark ? '#64748B' : '#94A3B8',
-            'passed',
-            isDark ? '#7B8799' : '#64748B',
-            'current',
-            isDark ? '#60A5FA' : '#1D4ED8',
-            isDark ? '#F3F2EE' : '#141518',
-          ],
-          'circle-stroke-width': 1.8,
-          'circle-stroke-color': isDark ? '#111214' : '#F6F5F0',
-        },
-      });
-      map.addLayer({
-        id: 'route-stops-labels',
-        type: 'symbol',
-        source: 'route-stops',
-        layout: {
-          'text-field': ['get', 'name'],
-          'text-font': ['Noto Sans Regular'],
-          'text-size': ['case', ['==', ['get', 'isEndpoint'], 1], 12, 10.5],
-          'text-offset': [0, 1.15],
-          'text-anchor': 'top',
-          'text-allow-overlap': false,
-          'text-optional': true,
-        },
-        paint: {
-          'text-color': [
-            'match',
-            ['get', 'status'],
-            'out',
-            isDark ? '#7C8596' : '#64748B',
-            'passed',
-            isDark ? '#94A3B8' : '#64748B',
-            isDark ? '#F3F2EE' : '#141518',
-          ],
-          'text-halo-color': isDark ? '#111214' : '#F6F5F0',
-          'text-halo-width': 1.6,
-        },
-      });
-    } else {
-      (map.getSource('route-stops') as maplibregl.GeoJSONSource).setData(stopsData);
-    }
+    map.addSource('bus-boarding-connectors', { type: 'geojson', data: busConnectorData });
+    map.addLayer({
+      id: 'bus-boarding-connector-line',
+      type: 'line',
+      source: 'bus-boarding-connectors',
+      minzoom: 11,
+      layout: { 'line-cap': 'round' },
+      paint: {
+        'line-color': isDark ? '#F59E0B' : '#B45309',
+        'line-width': 1.4,
+        'line-opacity': 0.55,
+        'line-dasharray': [1.5, 2],
+      },
+    });
 
-    // 5. Transfer hubs (for full multi-hop journey maps)
-    const transferData: GeoJsonCollection = {
-      type: 'FeatureCollection',
-      features: curTransfers.map((tr) => ({
-        type: 'Feature',
-        properties: {
-          name: tr.name,
-          label: tr.label,
-          risk: tr.risk,
-        },
-        geometry: { type: 'Point', coordinates: [tr.lon, tr.lat] },
-      })),
-    };
+    map.addSource('bus-boarding-stops', { type: 'geojson', data: busBoardingData });
+    map.addLayer({
+      id: 'bus-boarding-dots',
+      type: 'circle',
+      source: 'bus-boarding-stops',
+      paint: {
+        'circle-radius': 4.8,
+        'circle-color': isDark ? '#F59E0B' : '#D97706',
+        'circle-stroke-width': 2,
+        'circle-stroke-color': isDark ? '#111214' : '#F6F5F0',
+      },
+    });
+    map.addLayer({
+      id: 'bus-boarding-labels',
+      type: 'symbol',
+      source: 'bus-boarding-stops',
+      minzoom: 13.2,
+      layout: {
+        'text-field': ['get', 'label'],
+        'text-font': ['Noto Sans Regular'],
+        'text-size': 10,
+        'text-offset': [0, -1.15],
+        'text-anchor': 'bottom',
+        'text-allow-overlap': false,
+        'text-optional': true,
+      },
+      paint: {
+        'text-color': isDark ? '#FCD34D' : '#92400E',
+        'text-halo-color': isDark ? '#111214' : '#F6F5F0',
+        'text-halo-width': 1.5,
+      },
+    });
 
-    if (!map.getSource('transfer-stops')) {
-      map.addSource('transfer-stops', { type: 'geojson', data: transferData });
-      map.addLayer({
-        id: 'transfer-stops-ring',
-        type: 'circle',
-        source: 'transfer-stops',
-        paint: {
-          'circle-radius': 8.5,
-          'circle-color': isDark ? '#111214' : '#F6F5F0',
-          'circle-stroke-width': 2.8,
-          'circle-stroke-color': [
-            'match',
-            ['get', 'risk'],
-            'safe',
-            '#2FB36D',
-            'tight',
-            '#E5A00D',
-            '#F05A48',
-          ],
-        },
-      });
-      map.addLayer({
-        id: 'transfer-stops-labels',
-        type: 'symbol',
-        source: 'transfer-stops',
-        layout: {
-          'text-field': ['get', 'label'],
-          'text-font': ['Noto Sans Regular'],
-          'text-size': 11,
-          'text-offset': [0, -1.4],
-          'text-anchor': 'bottom',
-          'text-allow-overlap': true,
-        },
-        paint: {
-          'text-color': isDark ? '#F3F2EE' : '#141518',
-          'text-halo-color': isDark ? '#111214' : '#F6F5F0',
-          'text-halo-width': 1.8,
-        },
-      });
-    } else {
-      (map.getSource('transfer-stops') as maplibregl.GeoJSONSource).setData(transferData);
-    }
+    map.addSource('route-stops', { type: 'geojson', data: stopsData });
+    map.addLayer({
+      id: 'route-stops-dots',
+      type: 'circle',
+      source: 'route-stops',
+      paint: {
+        'circle-radius': [
+          'case',
+          ['==', ['get', 'status'], 'out'],
+          2.8,
+          ['==', ['get', 'isEndpoint'], 1],
+          5.8,
+          4.1,
+        ],
+        'circle-color': [
+          'match',
+          ['get', 'status'],
+          'out',
+          isDark ? '#64748B' : '#94A3B8',
+          'passed',
+          isDark ? '#7B8799' : '#64748B',
+          'current',
+          isDark ? '#60A5FA' : '#1D4ED8',
+          isDark ? '#F3F2EE' : '#141518',
+        ],
+        'circle-stroke-width': 1.8,
+        'circle-stroke-color': isDark ? '#111214' : '#F6F5F0',
+      },
+    });
+    map.addLayer({
+      id: 'route-stops-labels',
+      type: 'symbol',
+      source: 'route-stops',
+      layout: {
+        'text-field': ['get', 'name'],
+        'text-font': ['Noto Sans Regular'],
+        'text-size': ['case', ['==', ['get', 'isEndpoint'], 1], 12, 10.5],
+        'text-offset': [0, 1.15],
+        'text-anchor': 'top',
+        'text-allow-overlap': false,
+        'text-optional': true,
+      },
+      paint: {
+        'text-color': [
+          'match',
+          ['get', 'status'],
+          'out',
+          isDark ? '#7C8596' : '#64748B',
+          'passed',
+          isDark ? '#94A3B8' : '#64748B',
+          isDark ? '#F3F2EE' : '#141518',
+        ],
+        'text-halo-color': isDark ? '#111214' : '#F6F5F0',
+        'text-halo-width': 1.6,
+      },
+    });
 
-    // 6. Last passed / confirmed station ring for selected train
-    const lastStopData: GeoJsonCollection = curLastStop
-      ? {
-          type: 'FeatureCollection',
-          features: [
-            {
-              type: 'Feature',
-              properties: { name: curLastStop.name },
-              geometry: { type: 'Point', coordinates: [curLastStop.lon, curLastStop.lat] },
-            },
-          ],
-        }
-      : { type: 'FeatureCollection', features: [] };
+    // 5. Transfer hubs
+    map.addSource('transfer-stops', { type: 'geojson', data: buildTransferData(cur.transferStops) });
+    map.addLayer({
+      id: 'transfer-stops-ring',
+      type: 'circle',
+      source: 'transfer-stops',
+      paint: {
+        'circle-radius': 8.5,
+        'circle-color': isDark ? '#111214' : '#F6F5F0',
+        'circle-stroke-width': 2.8,
+        'circle-stroke-color': [
+          'match',
+          ['get', 'risk'],
+          'safe',
+          '#2FB36D',
+          'tight',
+          '#E5A00D',
+          '#F05A48',
+        ],
+      },
+    });
+    map.addLayer({
+      id: 'transfer-stops-labels',
+      type: 'symbol',
+      source: 'transfer-stops',
+      layout: {
+        'text-field': ['get', 'label'],
+        'text-font': ['Noto Sans Regular'],
+        'text-size': 11,
+        'text-offset': [0, -1.4],
+        'text-anchor': 'bottom',
+        'text-allow-overlap': true,
+      },
+      paint: {
+        'text-color': isDark ? '#F3F2EE' : '#141518',
+        'text-halo-color': isDark ? '#111214' : '#F6F5F0',
+        'text-halo-width': 1.8,
+      },
+    });
 
-    if (!map.getSource('last-stop-marker')) {
-      map.addSource('last-stop-marker', { type: 'geojson', data: lastStopData });
-      map.addLayer({
-        id: 'last-stop-ring',
-        type: 'circle',
-        source: 'last-stop-marker',
-        paint: {
-          'circle-radius': 9,
-          'circle-color': 'transparent',
-          'circle-stroke-width': 2.5,
-          'circle-stroke-color': isDark ? '#2FB36D' : '#177B47',
-        },
-      });
-    } else {
-      (map.getSource('last-stop-marker') as maplibregl.GeoJSONSource).setData(lastStopData);
-    }
+    // 6. Last passed / confirmed station ring
+    map.addSource('last-stop-marker', { type: 'geojson', data: buildLastStopData(cur.lastStopCoord) });
+    map.addLayer({
+      id: 'last-stop-ring',
+      type: 'circle',
+      source: 'last-stop-marker',
+      paint: {
+        'circle-radius': 9,
+        'circle-color': 'transparent',
+        'circle-stroke-width': 2.5,
+        'circle-stroke-color': isDark ? '#2FB36D' : '#177B47',
+      },
+    });
 
     // 7. User GPS dot
-    const userData: GeoJsonCollection = curUser
-      ? {
-          type: 'FeatureCollection',
-          features: [
-            {
-              type: 'Feature',
-              properties: {},
-              geometry: { type: 'Point', coordinates: [curUser.lon, curUser.lat] },
-            },
-          ],
-        }
-      : { type: 'FeatureCollection', features: [] };
+    map.addSource('user-location', { type: 'geojson', data: buildUserData(cur.userLocation) });
+    map.addLayer({
+      id: 'user-location-ring',
+      type: 'circle',
+      source: 'user-location',
+      paint: { 'circle-radius': 11, 'circle-color': '#2FB36D', 'circle-opacity': 0.28 },
+    });
+    map.addLayer({
+      id: 'user-location-dot',
+      type: 'circle',
+      source: 'user-location',
+      paint: {
+        'circle-radius': 5.5,
+        'circle-color': '#2FB36D',
+        'circle-stroke-width': 2,
+        'circle-stroke-color': isDark ? '#111214' : '#FFFFFF',
+      },
+    });
 
-    if (!map.getSource('user-location')) {
-      map.addSource('user-location', { type: 'geojson', data: userData });
-      map.addLayer({
-        id: 'user-location-ring',
-        type: 'circle',
-        source: 'user-location',
-        paint: {
-          'circle-radius': 11,
-          'circle-color': '#2FB36D',
-          'circle-opacity': 0.28,
-        },
-      });
-      map.addLayer({
-        id: 'user-location-dot',
-        type: 'circle',
-        source: 'user-location',
-        paint: {
-          'circle-radius': 5.5,
-          'circle-color': '#2FB36D',
-          'circle-stroke-width': 2,
-          'circle-stroke-color': isDark ? '#111214' : '#FFFFFF',
-        },
-      });
-    } else {
-      (map.getSource('user-location') as maplibregl.GeoJSONSource).setData(userData);
-    }
-
-    // 8. Active trains (gliding smoothly in real time along curved tracks)
-    const trainsData: GeoJsonCollection = {
-      type: 'FeatureCollection',
-      features: curTrains.map((tr) => ({
-        type: 'Feature',
-        properties: {
-          trainNumber: tr.trainNumber,
-          label: tr.trainNumber,
-          isSelected: tr.trainNumber === curSelected ? 1 : 0,
-          status: (tr.isCurrentlyBus ?? tr.hasReplacementBus)
-            ? 'bus'
-            : tr.delayMinutes && tr.delayMinutes > 0
-              ? 'delayed'
-              : tr.isLiveConfirmed
-                ? 'live'
-                : 'estimated',
-        },
-        geometry: { type: 'Point', coordinates: [tr.lon, tr.lat] },
-      })),
-    };
-
-    if (!map.getSource('active-trains')) {
-      map.addSource('active-trains', { type: 'geojson', data: trainsData });
-      map.addLayer({
-        id: 'active-trains-halo',
-        type: 'circle',
-        source: 'active-trains',
-        filter: ['==', ['get', 'isSelected'], 1],
-        paint: {
-          'circle-radius': 14,
-          'circle-color': isDark ? '#60A5FA' : '#2563EB',
-          'circle-opacity': 0.26,
-        },
-      });
-      map.addLayer({
-        id: 'active-trains-dots',
-        type: 'circle',
-        source: 'active-trains',
-        paint: {
-          'circle-radius': ['case', ['==', ['get', 'isSelected'], 1], 8.2, 5.6],
-          'circle-color': [
-            'match',
-            ['get', 'status'],
-            'bus',
-            '#E5A00D',
-            'delayed',
-            '#F05A48',
-            'live',
-            '#2FB36D',
-            isDark ? '#3B82F6' : '#1D4ED8',
-          ],
-          'circle-stroke-width': 2,
-          'circle-stroke-color': isDark ? '#111214' : '#F6F5F0',
-        },
-      });
-      map.addLayer({
-        id: 'active-trains-labels',
-        type: 'symbol',
-        source: 'active-trains',
-        minzoom: 8.2,
-        layout: {
-          'text-field': ['get', 'label'],
-          'text-font': ['Noto Sans Regular'],
-          'text-size': 10.5,
-          'text-offset': [0, -1.25],
-          'text-anchor': 'bottom',
-          'text-allow-overlap': false,
-        },
-        paint: {
-          'text-color': isDark ? '#E2E8F0' : '#0F172A',
-          'text-halo-color': isDark ? '#111214' : '#F6F5F0',
-          'text-halo-width': 1.5,
-        },
-      });
-    } else {
-      (map.getSource('active-trains') as maplibregl.GeoJSONSource).setData(trainsData);
-    }
+    // 8. Active trains
+    map.addSource('active-trains', {
+      type: 'geojson',
+      data: buildTrainsData(cur.trains, cur.selectedTrainNumber),
+    });
+    map.addLayer({
+      id: 'active-trains-halo',
+      type: 'circle',
+      source: 'active-trains',
+      filter: ['==', ['get', 'isSelected'], 1],
+      paint: {
+        'circle-radius': 14,
+        'circle-color': isDark ? '#60A5FA' : '#2563EB',
+        'circle-opacity': 0.26,
+      },
+    });
+    map.addLayer({
+      id: 'active-trains-dots',
+      type: 'circle',
+      source: 'active-trains',
+      paint: {
+        'circle-radius': ['case', ['==', ['get', 'isSelected'], 1], 8.2, 5.6],
+        'circle-color': [
+          'match',
+          ['get', 'status'],
+          'bus',
+          '#E5A00D',
+          'delayed',
+          '#F05A48',
+          'live',
+          '#2FB36D',
+          isDark ? '#3B82F6' : '#1D4ED8',
+        ],
+        'circle-stroke-width': 2,
+        'circle-stroke-color': isDark ? '#111214' : '#F6F5F0',
+      },
+    });
+    map.addLayer({
+      id: 'active-trains-labels',
+      type: 'symbol',
+      source: 'active-trains',
+      minzoom: 8.2,
+      layout: {
+        'text-field': ['get', 'label'],
+        'text-font': ['Noto Sans Regular'],
+        'text-size': 10.5,
+        'text-offset': [0, -1.25],
+        'text-anchor': 'bottom',
+        'text-allow-overlap': false,
+      },
+      paint: {
+        'text-color': isDark ? '#E2E8F0' : '#0F172A',
+        'text-halo-color': isDark ? '#111214' : '#F6F5F0',
+        'text-halo-width': 1.5,
+      },
+    });
   };
+
+  // Track whether the map container is visible in the viewport so off-screen maps burn 0% GPU
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || typeof IntersectionObserver === 'undefined') return;
+    const obs = new IntersectionObserver(
+      (entries) => {
+        inViewportRef.current = entries[0]?.isIntersecting ?? true;
+      },
+      { threshold: 0.01 },
+    );
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, []);
 
   useEffect(() => {
     if (!containerRef.current) return;
@@ -796,7 +757,7 @@ export function RailMap({
 
     map.on('load', () => {
       loadedRef.current = true;
-      syncDataLayers(map);
+      initDataLayers(map);
       fitToActiveLines(map);
       lastFitKeyRef.current = fitKey;
 
@@ -804,15 +765,20 @@ export function RailMap({
         typeof window !== 'undefined' &&
         window.matchMedia('(prefers-reduced-motion: reduce)').matches;
       if (!prefersReduced) {
+        // Gentle 180 ms directional dash pulse; pauses completely when tab is hidden or map is off-screen
         dashTimer = window.setInterval(() => {
+          if (document.hidden || !inViewportRef.current) return;
+          const hasHl = latestProps.current.highlightLines.length > 0;
+          const hasBus = latestProps.current.busLines.length > 0;
+          if (!hasHl && !hasBus) return;
           dashStep = (dashStep + 1) % DASH_FRAMES.length;
-          if (map.getLayer('highlight-route-flow') && latestProps.current.highlightLines.length > 0) {
+          if (hasHl && map.getLayer('highlight-route-flow')) {
             map.setPaintProperty('highlight-route-flow', 'line-dasharray', DASH_FRAMES[dashStep]);
           }
-          if (map.getLayer('bus-route-flow') && latestProps.current.busLines.length > 0) {
+          if (hasBus && map.getLayer('bus-route-flow')) {
             map.setPaintProperty('bus-route-flow', 'line-dasharray', DASH_FRAMES[dashStep]);
           }
-        }, 120);
+        }, 180);
       }
     });
 
@@ -904,24 +870,67 @@ export function RailMap({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [theme]);
 
+  // Granular per-source GeoJSON updates: 1-second train motion ONLY touches `active-trains`
+  // instead of re-uploading and re-tiling the 22,000-vertex rail network every second!
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !loadedRef.current) return;
-    syncDataLayers(map);
-  }, [
-    lang,
-    railNetwork,
-    trains,
-    stops,
-    resolvedHighlightLines,
-    resolvedContextLines,
-    resolvedBusLines,
-    busBoardingPoints,
-    transferStops,
-    lastStopCoord,
-    userLocation,
-    selectedTrainNumber,
-  ]);
+    updateGeoJsonSource(map, 'rail-network', buildRailNetworkData(railNetwork));
+  }, [railNetwork]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !loadedRef.current) return;
+    updateGeoJsonSource(map, 'context-route', buildLinesData(resolvedContextLines));
+  }, [resolvedContextLines]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !loadedRef.current) return;
+    updateGeoJsonSource(map, 'bus-route', buildLinesData(resolvedBusLines));
+  }, [resolvedBusLines]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !loadedRef.current) return;
+    updateGeoJsonSource(map, 'highlight-route', buildLinesData(resolvedHighlightLines));
+  }, [resolvedHighlightLines]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !loadedRef.current) return;
+    const { stopsData, busConnectorData, busBoardingData } = buildStopsAndBoardingData(
+      stops,
+      busBoardingPoints,
+    );
+    updateGeoJsonSource(map, 'bus-boarding-connectors', busConnectorData);
+    updateGeoJsonSource(map, 'bus-boarding-stops', busBoardingData);
+    updateGeoJsonSource(map, 'route-stops', stopsData);
+  }, [stops, busBoardingPoints]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !loadedRef.current) return;
+    updateGeoJsonSource(map, 'transfer-stops', buildTransferData(transferStops));
+  }, [transferStops]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !loadedRef.current) return;
+    updateGeoJsonSource(map, 'last-stop-marker', buildLastStopData(lastStopCoord));
+  }, [lastStopCoord]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !loadedRef.current) return;
+    updateGeoJsonSource(map, 'user-location', buildUserData(userLocation));
+  }, [userLocation]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !loadedRef.current) return;
+    updateGeoJsonSource(map, 'active-trains', buildTrainsData(trains, selectedTrainNumber));
+  }, [trains, selectedTrainNumber]);
 
   // Fit bounds ONLY when `fitKey` changes (so 1-second real-time train motion never hijacks zoom/pan!)
   useEffect(() => {
@@ -1003,3 +1012,5 @@ export function RailMap({
     </div>
   );
 }
+
+export default RailMap;

@@ -32,7 +32,7 @@ import type {
   LiveTrainTelemetry,
   TrainDelayHistory,
 } from '../../lib/transit/types';
-import { RailMap, type MapRouteStop } from '../components/RailMap';
+import { RailMap, type MapRouteStop } from '../components/LazyRailMap';
 import { useApp } from '../context/AppContext';
 
 export function TrainPage() {
@@ -62,19 +62,33 @@ export function TrainPage() {
   const [copied, setCopied] = useState(false);
   const [showFullStops, setShowFullStops] = useState(false);
 
-  // Real-time 1-second kinematic motion ticker (zero network calls; resets cleanly if liveTelemetry changes)
-  const [liveExactMin, setLiveExactMin] = useState<number>(() => getZagrebExactMinutes());
-  useEffect(() => {
-    if (!isToday) return;
-    setLiveExactMin(getZagrebExactMinutes());
-    const id = window.setInterval(() => setLiveExactMin(getZagrebExactMinutes()), 1000);
-    return () => window.clearInterval(id);
-  }, [isToday, liveTelemetry?.updatedAt, clock.minutesOfDay]);
-
   const match = useMemo(() => {
     if (!schedule || !trainId) return null;
     return findTripForTrainOnDate(schedule, trainId, dateStr);
   }, [schedule, trainId, dateStr]);
+
+  // Only run the 1-second kinematic motion ticker while this train is actually active today
+  // (pauses automatically in background tabs and stays 0% CPU for upcoming/finished trains!)
+  const needsLiveTicker = Boolean(
+    isToday &&
+      match?.activeToday &&
+      clock.minutesOfDay >= match.trip.d[0] - 2 &&
+      clock.minutesOfDay <= match.trip.a[match.trip.a.length - 1] + 180,
+  );
+  const [liveExactMin, setLiveExactMin] = useState<number>(() => getZagrebExactMinutes());
+  useEffect(() => {
+    if (!needsLiveTicker) return;
+    setLiveExactMin(getZagrebExactMinutes());
+    const tick = () => {
+      if (!document.hidden) setLiveExactMin(getZagrebExactMinutes());
+    };
+    const id = window.setInterval(tick, 1000);
+    document.addEventListener('visibilitychange', tick);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener('visibilitychange', tick);
+    };
+  }, [needsLiveTicker, liveTelemetry?.updatedAt, clock.minutesOfDay]);
 
   useEffect(() => {
     if (!trainId) return;
@@ -103,7 +117,13 @@ export function TrainPage() {
   }, [trainId, isToday, clock.minutesOfDay]);
 
   const effectiveNowMin =
-    dateStr > clock.dateStr ? -1 : dateStr < clock.dateStr ? 9999 : liveExactMin;
+    dateStr > clock.dateStr
+      ? -1
+      : dateStr < clock.dateStr
+        ? 9999
+        : needsLiveTicker
+          ? liveExactMin
+          : clock.minutesOfDay;
 
   const snapshot = useMemo(() => {
     if (!schedule || !match) return null;
@@ -116,23 +136,139 @@ export function TrainPage() {
       alerts,
       liveTelemetry,
       railSegments,
+      { includeTrackCoords: false },
     );
   }, [schedule, match, dateStr, effectiveNowMin, alerts, liveTelemetry, railSegments]);
 
-  // Resolve optional scoped segment (?from=...&to=...) e.g. Kloštar -> Osijek on U 985 (Zagreb -> Osijek)
+  // Resolve optional scoped segment (?from=...&to=...) independently of 1-second live ticks
   const scopeRange = useMemo(() => {
-    if (!snapshot || !scopeFromId || !scopeToId) return null;
-    const startPos = snapshot.timeline.findIndex((s) => s.stopId === scopeFromId);
-    const endPos = snapshot.timeline.findIndex((s) => s.stopId === scopeToId);
+    if (!schedule || !match || !scopeFromId || !scopeToId) return null;
+    const tripStops = schedule.trips[match.tripIndex]?.s;
+    if (!tripStops) return null;
+    const startPos = tripStops.findIndex((sIdx) => schedule.stops[sIdx]?.id === scopeFromId);
+    const endPos = tripStops.findIndex((sIdx) => schedule.stops[sIdx]?.id === scopeToId);
     if (startPos < 0 || endPos <= startPos) return null;
-    if (startPos === 0 && endPos === snapshot.timeline.length - 1) return null;
+    if (startPos === 0 && endPos === tripStops.length - 1) return null;
     return {
       startPos,
       endPos,
-      fromName: snapshot.timeline[startPos].stopName,
-      toName: snapshot.timeline[endPos].stopName,
+      fromName: schedule.stops[tripStops[startPos]]?.name ?? '',
+      toName: schedule.stops[tripStops[endPos]]?.name ?? '',
     };
-  }, [snapshot, scopeFromId, scopeToId]);
+  }, [schedule, match, scopeFromId, scopeToId]);
+
+  const snapshotAlerts = snapshot?.alerts;
+
+  // Memoize rail/bus/context polylines so 1-second motion ticks never re-compute or re-upload lines!
+  const routeOverlay = useMemo(() => {
+    const highlightLines: [number, number][][] = [];
+    const contextLines: [number, number][][] = [];
+    const busLines: [number, number][][] = [];
+    const busStopIds = new Set<string>();
+    const busBoardingPoints: BusBoardingPoint[] = [];
+
+    if (!schedule || !match || !snapshotAlerts) {
+      return { highlightLines, contextLines, busLines, busStopIds, busBoardingPoints };
+    }
+
+    const tripStops = schedule.trips[match.tripIndex]?.s;
+    if (!tripStops) {
+      return { highlightLines, contextLines, busLines, busStopIds, busBoardingPoints };
+    }
+
+    if (scopeRange) {
+      const focusSplit = splitRailAndBusForSlice(
+        schedule,
+        railSegments,
+        tripStops.slice(scopeRange.startPos, scopeRange.endPos + 1),
+        snapshotAlerts,
+        false,
+      );
+      highlightLines.push(...focusSplit.highlightLines);
+      busLines.push(...focusSplit.busLines);
+      contextLines.push(...focusSplit.contextLines);
+      for (const sid of focusSplit.busStopIds) busStopIds.add(sid);
+      busBoardingPoints.push(...focusSplit.busBoardingPoints);
+
+      if (scopeRange.startPos > 0) {
+        const beforeSplit = splitRailAndBusForSlice(
+          schedule,
+          railSegments,
+          tripStops.slice(0, scopeRange.startPos + 1),
+          snapshotAlerts,
+          true,
+        );
+        contextLines.push(...beforeSplit.contextLines);
+        for (const sid of beforeSplit.busStopIds) busStopIds.add(sid);
+      }
+      if (scopeRange.endPos < tripStops.length - 1) {
+        const afterSplit = splitRailAndBusForSlice(
+          schedule,
+          railSegments,
+          tripStops.slice(scopeRange.endPos),
+          snapshotAlerts,
+          true,
+        );
+        contextLines.push(...afterSplit.contextLines);
+        for (const sid of afterSplit.busStopIds) busStopIds.add(sid);
+      }
+    } else {
+      const fullSplit = splitRailAndBusForSlice(
+        schedule,
+        railSegments,
+        tripStops,
+        snapshotAlerts,
+        false,
+      );
+      highlightLines.push(...fullSplit.highlightLines);
+      busLines.push(...fullSplit.busLines);
+      contextLines.push(...fullSplit.contextLines);
+      for (const sid of fullSplit.busStopIds) busStopIds.add(sid);
+      busBoardingPoints.push(...fullSplit.busBoardingPoints);
+    }
+
+    return { highlightLines, contextLines, busLines, busStopIds, busBoardingPoints };
+  }, [schedule, match, railSegments, scopeRange, snapshotAlerts]);
+
+  // Only rebuild stop GeoJSON when stop passed/current/upcoming states actually change (not every second!)
+  const stopStatusSignature = snapshot
+    ? `${snapshot.runState}|${snapshot.delayMinutes ?? 0}|${snapshot.timeline.map((s) => s.status[0]).join('')}`
+    : '';
+  const mapStops = useMemo<MapRouteStop[]>(() => {
+    if (!snapshot) return [];
+    return snapshot.timeline.map((s, idx) => {
+      const outOfScope = Boolean(
+        scopeRange && (idx < scopeRange.startPos || idx > scopeRange.endPos),
+      );
+      const isEndpoint = scopeRange
+        ? idx === scopeRange.startPos || idx === scopeRange.endPos
+        : idx === 0 || idx === snapshot.timeline.length - 1;
+      return {
+        id: s.stopId,
+        name: s.stopName,
+        lat: s.lat,
+        lon: s.lon,
+        timeLabel: formatMinutesHHMM(s.estimatedDepMin),
+        status: s.status,
+        isEndpoint,
+        outOfScope,
+      };
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [schedule, match, scopeRange, stopStatusSignature]);
+
+  const lastStopCoord = useMemo(
+    () =>
+      snapshot?.lastStopLat && snapshot?.lastStopLon
+        ? {
+            lat: snapshot.lastStopLat,
+            lon: snapshot.lastStopLon,
+            name: snapshot.lastStopName ?? '',
+            confirmed: snapshot.isLiveConfirmed,
+          }
+        : null,
+    [snapshot?.lastStopLat, snapshot?.lastStopLon, snapshot?.lastStopName, snapshot?.isLiveConfirmed],
+  );
 
   const handleShare = async () => {
     const shareUrl = window.location.href;
@@ -204,88 +340,11 @@ export function TrainPage() {
         ? t.provenanceNotice
         : t.provenanceEstimate;
 
-  // Build focused rail vs. muted context vs. Amber main-road bus geometry for map
-  // Out-of-scope approach/continuation (both rail and bus) stays muted dashed so user sees where it comes from if late!
-  const tripStops = schedule.trips[match.tripIndex].s;
-  const highlightLines: [number, number][][] = [];
-  const contextLines: [number, number][][] = [];
-  const busLines: [number, number][][] = [];
-  const busStopIds = new Set<string>();
-  const busBoardingPoints: BusBoardingPoint[] = [];
-
-  if (scopeRange) {
-    const focusSplit = splitRailAndBusForSlice(
-      schedule,
-      railSegments,
-      tripStops.slice(scopeRange.startPos, scopeRange.endPos + 1),
-      snapshot.alerts,
-      false,
-    );
-    highlightLines.push(...focusSplit.highlightLines);
-    busLines.push(...focusSplit.busLines);
-    contextLines.push(...focusSplit.contextLines);
-    for (const sid of focusSplit.busStopIds) busStopIds.add(sid);
-    busBoardingPoints.push(...focusSplit.busBoardingPoints);
-
-    if (scopeRange.startPos > 0) {
-      const beforeSplit = splitRailAndBusForSlice(
-        schedule,
-        railSegments,
-        tripStops.slice(0, scopeRange.startPos + 1),
-        snapshot.alerts,
-        true,
-      );
-      contextLines.push(...beforeSplit.contextLines);
-      for (const sid of beforeSplit.busStopIds) busStopIds.add(sid);
-    }
-    if (scopeRange.endPos < tripStops.length - 1) {
-      const afterSplit = splitRailAndBusForSlice(
-        schedule,
-        railSegments,
-        tripStops.slice(scopeRange.endPos),
-        snapshot.alerts,
-        true,
-      );
-      contextLines.push(...afterSplit.contextLines);
-      for (const sid of afterSplit.busStopIds) busStopIds.add(sid);
-    }
-  } else {
-    const fullSplit = splitRailAndBusForSlice(
-      schedule,
-      railSegments,
-      tripStops,
-      snapshot.alerts,
-      false,
-    );
-    highlightLines.push(...fullSplit.highlightLines);
-    busLines.push(...fullSplit.busLines);
-    contextLines.push(...fullSplit.contextLines);
-    for (const sid of fullSplit.busStopIds) busStopIds.add(sid);
-    busBoardingPoints.push(...fullSplit.busBoardingPoints);
-  }
+  const { highlightLines, contextLines, busLines, busStopIds, busBoardingPoints } = routeOverlay;
 
   const primaryAlert =
     snapshot.alerts.find((a) => a.isReplacementBus) ?? snapshot.alerts[0] ?? null;
   const extraAlertsCount = Math.max(0, snapshot.alerts.length - 1);
-
-  const mapStops: MapRouteStop[] = snapshot.timeline.map((s, idx) => {
-    const outOfScope = Boolean(
-      scopeRange && (idx < scopeRange.startPos || idx > scopeRange.endPos),
-    );
-    const isEndpoint = scopeRange
-      ? idx === scopeRange.startPos || idx === scopeRange.endPos
-      : idx === 0 || idx === snapshot.timeline.length - 1;
-    return {
-      id: s.stopId,
-      name: s.stopName,
-      lat: s.lat,
-      lon: s.lon,
-      timeLabel: formatMinutesHHMM(s.estimatedDepMin),
-      status: s.status,
-      isEndpoint,
-      outOfScope,
-    };
-  });
 
   const singleMapTrain: ActiveMapTrain[] =
     snapshot.runState === 'running'
@@ -680,16 +739,7 @@ export function TrainPage() {
             hasContextLegend={contextLines.length > 0}
             hasBusRouteLegend={busLines.length > 0}
             fitKey={`train-${snapshot.trainNumber}-${scopeFromId ?? 'all'}-${scopeToId ?? 'all'}-${busLines.length}`}
-            lastStopCoord={
-              snapshot.lastStopLat && snapshot.lastStopLon
-                ? {
-                    lat: snapshot.lastStopLat,
-                    lon: snapshot.lastStopLon,
-                    name: snapshot.lastStopName ?? '',
-                    confirmed: snapshot.isLiveConfirmed,
-                  }
-                : null
-            }
+            lastStopCoord={lastStopCoord}
             selectedTrainNumber={snapshot.trainNumber}
             heightClass="h-[300px] sm:h-[360px] lg:h-[520px]"
             lang={lang}

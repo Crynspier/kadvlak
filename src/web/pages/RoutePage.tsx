@@ -24,7 +24,7 @@ import { splitRailAndBusForSlice } from '../../lib/transit/geometry';
 import { computeTrainSnapshot, type ActiveMapTrain } from '../../lib/transit/position';
 import { findJourneys } from '../../lib/transit/raptor';
 import type { BusBoardingPoint, JourneyOption } from '../../lib/transit/types';
-import { RailMap, type MapRouteStop, type MapTransferStop } from '../components/RailMap';
+import { RailMap, type MapRouteStop, type MapTransferStop } from '../components/LazyRailMap';
 import { StationAutocomplete } from '../components/StationAutocomplete';
 import { TransferGauge } from '../components/TransferGauge';
 import { useApp } from '../context/AppContext';
@@ -83,12 +83,19 @@ export function RoutePage() {
   const isToday = dateParam === clock.dateStr;
   const tomorrowStr = addDaysToDateStr(clock.dateStr, 1);
 
-  // Smooth 1s client-side motion ticker ONLY when an inline full-journey map is open on today's date
+  // Smooth 1s client-side motion ticker ONLY when an inline full-journey map is open on today's date (pauses in background tabs)
   useEffect(() => {
     if (!mapJourneyId || !isToday) return;
     setLiveExactMin(getZagrebExactMinutes());
-    const id = window.setInterval(() => setLiveExactMin(getZagrebExactMinutes()), 1000);
-    return () => window.clearInterval(id);
+    const tick = () => {
+      if (!document.hidden) setLiveExactMin(getZagrebExactMinutes());
+    };
+    const id = window.setInterval(tick, 1000);
+    document.addEventListener('visibilitychange', tick);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener('visibilitychange', tick);
+    };
   }, [mapJourneyId, isToday]);
 
   // Full-day RAPTOR search (00:00..23:59) with zero artificial min-transfer cutoff
@@ -228,6 +235,7 @@ export function RoutePage() {
           alerts,
           null,
           railSegments,
+          { includeTrackCoords: false },
         );
         if (snap.runState === 'running') {
           liveTrains.push({

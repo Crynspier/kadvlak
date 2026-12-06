@@ -163,6 +163,47 @@ function sliceBusRoadBetweenStops(
   return busCoords.slice(bestB, bestA + 1).reverse();
 }
 
+const EMPTY_ALERTS: ServiceAlert[] = [];
+
+// WeakMap keyed on the immutable `alerts` array reference so repeated 1s live ticks
+// never re-scan 25 alerts x 45 active trains when neither schedule nor alerts changed.
+const alertMatchCacheByAlerts = new WeakMap<ServiceAlert[], Map<string, ServiceAlert[]>>();
+
+function getCachedMatchedAlertsForFullTrip(
+  bundle: ScheduleBundle,
+  tripIndex: number,
+  trip: CompactTrip,
+  alerts: ServiceAlert[],
+  dateStr: string,
+): ServiceAlert[] {
+  if (!alerts.length) return EMPTY_ALERTS;
+  let perAlertMap = alertMatchCacheByAlerts.get(alerts);
+  if (!perAlertMap) {
+    perAlertMap = new Map<string, ServiceAlert[]>();
+    alertMatchCacheByAlerts.set(alerts, perAlertMap);
+  }
+  const cacheKey = `${bundle.generatedAt}|${dateStr}|${tripIndex}`;
+  let hit = perAlertMap.get(cacheKey);
+  if (!hit) {
+    hit = matchAlertsForTrip(
+      bundle,
+      trip,
+      trip.s,
+      alerts,
+      dateStr,
+      trip.d[0],
+      trip.a[trip.a.length - 1],
+    );
+    perAlertMap.set(cacheKey, hit);
+  }
+  return hit;
+}
+
+export interface ComputeSnapshotOptions {
+  /** Skip stitching full polyline trackCoords when caller only needs live marker position (e.g. map dots) */
+  includeTrackCoords?: boolean;
+}
+
 export function computeTrainSnapshot(
   bundle: ScheduleBundle,
   tripIndex: number,
@@ -172,20 +213,19 @@ export function computeTrainSnapshot(
   alerts: ServiceAlert[] = [],
   live?: LiveTrainTelemetry | null,
   railSegments?: RailSegmentsMap | null,
+  options?: ComputeSnapshotOptions,
 ): TrainSnapshot {
   const trip = bundle.trips[tripIndex];
   const category = classifyTrainCategory(trip.n);
   const routeName = bundle.routes[trip.r]?.name ?? '';
   const originStop = bundle.stops[trip.s[0]];
   const destStop = bundle.stops[trip.s[trip.s.length - 1]];
-  const matchedAlerts = matchAlertsForTrip(
+  const matchedAlerts = getCachedMatchedAlertsForFullTrip(
     bundle,
+    tripIndex,
     trip,
-    trip.s,
     alerts,
     dateStr,
-    trip.d[0],
-    trip.a[trip.a.length - 1],
   );
   const hasReplacementBus = matchedAlerts.some((a) => a.isReplacementBus);
 
@@ -412,7 +452,10 @@ export function computeTrainSnapshot(
     hasReplacementBus,
     isCurrentlyBus,
     timeline,
-    trackCoords: buildTrainTrackCoords(bundle, railSegments, trip.s),
+    trackCoords:
+      options?.includeTrackCoords === false
+        ? []
+        : buildTrainTrackCoords(bundle, railSegments, trip.s),
     nextActiveDates: activeToday ? [] : getNextActiveDates(trip, dateStr, 14, 3),
   };
 }
@@ -473,6 +516,7 @@ export function getAllActiveTrains(
       alerts,
       live,
       railSegments,
+      { includeTrackCoords: false },
     );
     if (snap.runState !== 'running') continue;
 
@@ -572,15 +616,13 @@ export function getStationBoard(
     if (pos === -1) continue;
 
     const category = classifyTrainCategory(trip.n);
-    const matchedAlerts = matchAlertsForTrip(
-    bundle,
-    trip,
-    trip.s,
-    alerts,
-    dateStr,
-    trip.d[0],
-    trip.a[trip.a.length - 1],
-  );
+    const matchedAlerts = getCachedMatchedAlertsForFullTrip(
+      bundle,
+      i,
+      trip,
+      alerts,
+      dateStr,
+    );
     const hasReplacementBus = matchedAlerts.some((a) => a.isReplacementBus);
     const noticeDelay = matchedAlerts.reduce(
       (max, a) => Math.max(max, a.delayMinutes ?? 0),

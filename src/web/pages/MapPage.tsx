@@ -7,7 +7,7 @@ import { splitRailAndBusForSlice } from '../../lib/transit/geometry';
 import { getAllActiveTrains } from '../../lib/transit/position';
 import { matchAlertsForTrip } from '../../lib/transit/raptor';
 import type { BusBoardingPoint } from '../../lib/transit/types';
-import { RailMap, type MapRouteStop } from '../components/RailMap';
+import { RailMap, type MapRouteStop } from '../components/LazyRailMap';
 import { useApp } from '../context/AppContext';
 
 export function MapPage() {
@@ -29,12 +29,19 @@ export function MapPage() {
   const [selectedTrainNum, setSelectedTrainNum] = useState<string | null>(null);
   const [liveExactMin, setLiveExactMin] = useState<number>(() => getZagrebExactMinutes());
 
-  // Smooth 1-second real-time motion along curved tracks while inspecting a train (zero network traffic)
+  // Smooth 1-second real-time motion along curved tracks while inspecting a train (pauses in background tabs)
   useEffect(() => {
     if (!selectedTrainNum) return;
     setLiveExactMin(getZagrebExactMinutes());
-    const id = window.setInterval(() => setLiveExactMin(getZagrebExactMinutes()), 1000);
-    return () => window.clearInterval(id);
+    const tick = () => {
+      if (!document.hidden) setLiveExactMin(getZagrebExactMinutes());
+    };
+    const id = window.setInterval(tick, 1000);
+    document.addEventListener('visibilitychange', tick);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener('visibilitychange', tick);
+    };
   }, [selectedTrainNum, clock.minutesOfDay]);
 
   const effectiveMin = selectedTrainNum ? liveExactMin : clock.minutesOfDay;
@@ -72,8 +79,10 @@ export function MapPage() {
     return allActive;
   }, [allActive, filter]);
 
+  const selectedTripIndex = selected?.tripIndex ?? null;
+
   const selectedRouteOverlay = useMemo(() => {
-    if (!schedule || !selected) {
+    if (!schedule || selectedTripIndex === null) {
       return {
         highlightLines: [] as [number, number][][],
         busLines: [] as [number, number][][],
@@ -82,7 +91,7 @@ export function MapPage() {
         stops: [] as MapRouteStop[],
       };
     }
-    const trip = schedule.trips[selected.tripIndex];
+    const trip = schedule.trips[selectedTripIndex];
     if (!trip) {
       return {
         highlightLines: [] as [number, number][][],
@@ -121,7 +130,20 @@ export function MapPage() {
       contextLines: split.contextLines,
       stops: routeStops,
     };
-  }, [schedule, railSegments, selected, alerts, clock.dateStr, clock.minutesOfDay]);
+  }, [schedule, railSegments, selectedTripIndex, alerts, clock.dateStr, clock.minutesOfDay]);
+
+  const selectedLastStopCoord = useMemo(
+    () =>
+      selected?.lastStopLat && selected?.lastStopLon
+        ? {
+            lat: selected.lastStopLat,
+            lon: selected.lastStopLon,
+            name: selected.lastStopName ?? '',
+            confirmed: selected.isLiveConfirmed,
+          }
+        : null,
+    [selected?.lastStopLat, selected?.lastStopLon, selected?.lastStopName, selected?.isLiveConfirmed],
+  );
 
   return (
     <main className="container-shell py-5 sm:py-6 flex flex-col gap-4">
@@ -183,16 +205,7 @@ export function MapPage() {
           contextLines={selectedRouteOverlay.contextLines}
           hasBusRouteLegend={selectedRouteOverlay.busLines.length > 0}
           hasContextLegend={selectedRouteOverlay.contextLines.length > 0}
-          lastStopCoord={
-            selected?.lastStopLat && selected?.lastStopLon
-              ? {
-                  lat: selected.lastStopLat,
-                  lon: selected.lastStopLon,
-                  name: selected.lastStopName ?? '',
-                  confirmed: selected.isLiveConfirmed,
-                }
-              : null
-          }
+          lastStopCoord={selectedLastStopCoord}
           userLocation={userLocation}
           selectedTrainNumber={selected?.trainNumber ?? null}
           fitKey={selected ? `map-train-${selected.trainNumber}` : 'map-all'}

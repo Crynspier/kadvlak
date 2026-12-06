@@ -18,7 +18,8 @@ import {
 import { splitRailAndBusForSlice } from '../../lib/transit/geometry';
 import { getAllActiveTrains } from '../../lib/transit/position';
 import { haversineKm, matchAlertsForTrip } from '../../lib/transit/raptor';
-import { RailMap, type MapRouteStop } from '../components/RailMap';
+import type { BusBoardingPoint } from '../../lib/transit/types';
+import { RailMap, type MapRouteStop } from '../components/LazyRailMap';
 import { StationAutocomplete } from '../components/StationAutocomplete';
 import { useApp } from '../context/AppContext';
 
@@ -57,8 +58,15 @@ export function HomePage() {
   useEffect(() => {
     if (!selectedMapTrainNum) return;
     setLiveExactMin(getZagrebExactMinutes());
-    const id = window.setInterval(() => setLiveExactMin(getZagrebExactMinutes()), 1000);
-    return () => window.clearInterval(id);
+    const tick = () => {
+      if (!document.hidden) setLiveExactMin(getZagrebExactMinutes());
+    };
+    const id = window.setInterval(tick, 1000);
+    document.addEventListener('visibilitychange', tick);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener('visibilitychange', tick);
+    };
   }, [selectedMapTrainNum, clock.minutesOfDay]);
 
   const stops = schedule?.stops ?? [];
@@ -93,20 +101,24 @@ export function HomePage() {
       .slice(0, 6);
   }, [activeTrains, userLocation]);
 
+  const selectedMapTrainTripIndex = selectedMapTrain?.tripIndex ?? null;
+
   const selectedRouteOverlay = useMemo(() => {
-    if (!schedule || !selectedMapTrain) {
+    if (!schedule || selectedMapTrainTripIndex === null) {
       return {
         highlightLines: [] as [number, number][][],
         busLines: [] as [number, number][][],
+        busBoardingPoints: [] as BusBoardingPoint[],
         contextLines: [] as [number, number][][],
         stops: [] as MapRouteStop[],
       };
     }
-    const trip = schedule.trips[selectedMapTrain.tripIndex];
+    const trip = schedule.trips[selectedMapTrainTripIndex];
     if (!trip) {
       return {
         highlightLines: [] as [number, number][][],
         busLines: [] as [number, number][][],
+        busBoardingPoints: [] as BusBoardingPoint[],
         contextLines: [] as [number, number][][],
         stops: [] as MapRouteStop[],
       };
@@ -136,10 +148,29 @@ export function HomePage() {
     return {
       highlightLines: split.highlightLines,
       busLines: split.busLines,
+      busBoardingPoints: split.busBoardingPoints,
       contextLines: split.contextLines,
       stops: routeStops,
     };
-  }, [schedule, railSegments, selectedMapTrain, alerts, clock.dateStr, clock.minutesOfDay]);
+  }, [schedule, railSegments, selectedMapTrainTripIndex, alerts, clock.dateStr, clock.minutesOfDay]);
+
+  const selectedLastStopCoord = useMemo(
+    () =>
+      selectedMapTrain?.lastStopLat && selectedMapTrain?.lastStopLon
+        ? {
+            lat: selectedMapTrain.lastStopLat,
+            lon: selectedMapTrain.lastStopLon,
+            name: selectedMapTrain.lastStopName ?? '',
+            confirmed: selectedMapTrain.isLiveConfirmed,
+          }
+        : null,
+    [
+      selectedMapTrain?.lastStopLat,
+      selectedMapTrain?.lastStopLon,
+      selectedMapTrain?.lastStopName,
+      selectedMapTrain?.isLiveConfirmed,
+    ],
+  );
 
   const trainSuggestions = useMemo(() => {
     if (!schedule || mode !== 'train') return [];
@@ -556,19 +587,11 @@ export function HomePage() {
             stops={selectedRouteOverlay.stops}
             highlightLines={selectedRouteOverlay.highlightLines}
             busLines={selectedRouteOverlay.busLines}
+            busBoardingPoints={selectedRouteOverlay.busBoardingPoints}
             contextLines={selectedRouteOverlay.contextLines}
             hasBusRouteLegend={selectedRouteOverlay.busLines.length > 0}
             hasContextLegend={selectedRouteOverlay.contextLines.length > 0}
-            lastStopCoord={
-              selectedMapTrain?.lastStopLat && selectedMapTrain?.lastStopLon
-                ? {
-                    lat: selectedMapTrain.lastStopLat,
-                    lon: selectedMapTrain.lastStopLon,
-                    name: selectedMapTrain.lastStopName ?? '',
-                    confirmed: selectedMapTrain.isLiveConfirmed,
-                  }
-                : null
-            }
+            lastStopCoord={selectedLastStopCoord}
             userLocation={userLocation}
             heightClass="h-[310px] sm:h-[350px]"
             selectedTrainNumber={selectedMapTrain?.trainNumber ?? null}

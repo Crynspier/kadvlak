@@ -13,7 +13,7 @@ import { formatRelativeMinutes } from '../../lib/i18n';
 import { normalizeCroatianText } from '../../lib/transit/calendar';
 import { buildTrainTrackCoords } from '../../lib/transit/geometry';
 import type { CorridorStat, ScheduleBundle, ServiceAlert } from '../../lib/transit/types';
-import { RailMap, type MapRouteStop } from '../components/RailMap';
+import { RailMap, type MapRouteStop } from '../components/LazyRailMap';
 import { useApp } from '../context/AppContext';
 
 function resolveCorridorRailAndStops(

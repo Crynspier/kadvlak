@@ -161,14 +161,28 @@ export function HomePage() {
             lat: selectedMapTrain.lastStopLat,
             lon: selectedMapTrain.lastStopLon,
             name: selectedMapTrain.lastStopName ?? '',
-            confirmed: selectedMapTrain.isLiveConfirmed,
           }
         : null,
     [
       selectedMapTrain?.lastStopLat,
       selectedMapTrain?.lastStopLon,
       selectedMapTrain?.lastStopName,
-      selectedMapTrain?.isLiveConfirmed,
+    ],
+  );
+
+  const selectedConfirmedStopCoord = useMemo(
+    () =>
+      selectedMapTrain?.confirmedLastStopLat && selectedMapTrain?.confirmedLastStopLon
+        ? {
+            lat: selectedMapTrain.confirmedLastStopLat,
+            lon: selectedMapTrain.confirmedLastStopLon,
+            name: selectedMapTrain.confirmedLastStopName ?? '',
+          }
+        : null,
+    [
+      selectedMapTrain?.confirmedLastStopLat,
+      selectedMapTrain?.confirmedLastStopLon,
+      selectedMapTrain?.confirmedLastStopName,
     ],
   );
 
@@ -592,6 +606,7 @@ export function HomePage() {
             hasBusRouteLegend={selectedRouteOverlay.busLines.length > 0}
             hasContextLegend={selectedRouteOverlay.contextLines.length > 0}
             lastStopCoord={selectedLastStopCoord}
+            confirmedStopCoord={selectedConfirmedStopCoord}
             userLocation={userLocation}
             heightClass="h-[310px] sm:h-[350px]"
             selectedTrainNumber={selectedMapTrain?.trainNumber ?? null}
@@ -622,7 +637,8 @@ export function HomePage() {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-1 text-[var(--fg-muted)]">
                 <div>
                   <span>
-                    {selectedMapTrain.isLiveConfirmed
+                    {selectedMapTrain.confirmedLastStopName &&
+                    selectedMapTrain.confirmedLastStopName === selectedMapTrain.lastStopName
                       ? lang === 'hr'
                         ? 'Zadnja stanica (potvrđena): '
                         : 'Last stop (confirmed): '
@@ -637,6 +653,24 @@ export function HomePage() {
                     <span className="mono ml-1">({formatMinutesHHMM(selectedMapTrain.lastStopTimeMin)})</span>
                   )}
                 </div>
+                {selectedMapTrain.confirmedLastStopName &&
+                  selectedMapTrain.confirmedLastStopName !== selectedMapTrain.lastStopName && (
+                    <div>
+                      <span>
+                        {lang === 'hr'
+                          ? 'Zadnja stanica (potvrđena): '
+                          : 'Last stop (confirmed): '}
+                      </span>
+                      <strong className="text-[var(--status-ok)]">
+                        {selectedMapTrain.confirmedLastStopName}
+                      </strong>
+                      {selectedMapTrain.confirmedLastStopTimeMin !== null && (
+                        <span className="mono ml-1">
+                          ({formatMinutesHHMM(selectedMapTrain.confirmedLastStopTimeMin)})
+                        </span>
+                      )}
+                    </div>
+                  )}
                 <div>
                   <span>{lang === 'hr' ? 'Predviđena lokacija: ' : 'Predicted location: '}</span>
                   <strong className="text-[var(--fg)]">{selectedMapTrain.currentPositionLabel}</strong>

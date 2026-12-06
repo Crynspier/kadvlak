@@ -479,6 +479,8 @@ describe('RAPTOR multi-hop routing & transfer risk', () => {
     // 1. Without live telemetry: strictly schedule estimate (never marked confirmed)
     const estOnly = computeTrainSnapshot(bundle, tripIdx, '2026-12-06', 785, true);
     expect(estOnly.isLiveConfirmed).toBe(false);
+    expect(estOnly.lastStopName).toBe('Koprivnica');
+    expect(estOnly.confirmedLastStopName).toBeNull();
     expect(estOnly.timeline.every((s) => !s.confirmed)).toBe(true);
 
     // 2. Live GTFS-RT: +12 min late into Koprivnica (10-min layover trims to 2-min dwell -> +4 min downstream!)
@@ -506,11 +508,29 @@ describe('RAPTOR multi-hop routing & transfer risk', () => {
       parsedLate['9999'],
     );
     expect(snapLate.isLiveConfirmed).toBe(true);
+    expect(snapLate.lastStopName).toBe('Koprivnica');
+    expect(snapLate.confirmedLastStopName).toBe('Koprivnica');
     expect(snapLate.timeline[1].confirmed).toBe(true);
     expect(snapLate.timeline[1].estimatedArrMin).toBe(792); // 780 + 12
     expect(snapLate.timeline[1].estimatedDepMin).toBe(794); // 792 + 2 min dwell recovery (recovered 8 min!)
     expect(snapLate.timeline[2].estimatedArrMin).toBe(824); // +4 min cumulative
     expect(snapLate.timeline[3].estimatedArrMin).toBe(904); // +4 min cumulative
+
+    // 2b. Later on the same trip: estimated last stop has advanced past Kloštar (824),
+    // while Koprivnica remains the last officially confirmed stop (earlier than estimated!)
+    const snapAhead = computeTrainSnapshot(
+      bundle,
+      tripIdx,
+      '2026-12-06',
+      835,
+      true,
+      [],
+      parsedLate['9999'],
+    );
+    expect(snapAhead.lastStopName).toBe('Kloštar');
+    expect(snapAhead.confirmedLastStopName).toBe('Koprivnica');
+    expect(snapAhead.confirmedLastStopLat).toBe(bundle.stops[1].lat);
+    expect(snapAhead.confirmedLastStopLon).toBe(bundle.stops[1].lon);
 
     // 3. Live GTFS-RT: early arrival (-4 min into Koprivnica) re-anchors arrival early while holding departure at 790
     const parsedEarly = parseGtfsRtJsonPayload(

@@ -73,7 +73,10 @@ export interface RailMapProps {
   /** Change this key only when bounds should refit (prevents jitter during 1s live motion!) */
   fitKey?: string;
   transferStops?: MapTransferStop[];
+  /** Last passed/current stop estimated from schedule + cumulative delay (grey ring) */
   lastStopCoord?: { lon: number; lat: number; name: string; confirmed?: boolean } | null;
+  /** Last stop officially confirmed by a live feed (green ring; may match or precede lastStopCoord) */
+  confirmedStopCoord?: { lon: number; lat: number; name: string } | null;
   userLocation?: { lat: number; lon: number } | null;
   center?: [number, number];
   zoom?: number;
@@ -234,22 +237,44 @@ function buildTransferData(curTransfers: MapTransferStop[]): GeoJsonCollection {
 
 function buildLastStopData(
   curLastStop?: { lon: number; lat: number; name: string; confirmed?: boolean } | null,
+  curConfirmedStop?: { lon: number; lat: number; name: string } | null,
 ): GeoJsonCollection {
-  return curLastStop
-    ? {
-        type: 'FeatureCollection',
-        features: [
-          {
-            type: 'Feature',
-            properties: {
-              name: curLastStop.name,
-              confirmed: curLastStop.confirmed ? 1 : 0,
-            },
-            geometry: { type: 'Point', coordinates: [curLastStop.lon, curLastStop.lat] },
-          },
-        ],
-      }
-    : { type: 'FeatureCollection', features: [] };
+  const features: GeoJsonCollection['features'] = [];
+  const sameAsConfirmed = Boolean(
+    curLastStop &&
+      curConfirmedStop &&
+      (curLastStop.name === curConfirmedStop.name ||
+        approxDistMeters(
+          curLastStop.lat,
+          curLastStop.lon,
+          curConfirmedStop.lat,
+          curConfirmedStop.lon,
+        ) < 25),
+  );
+
+  if (curLastStop && !sameAsConfirmed) {
+    features.push({
+      type: 'Feature',
+      properties: {
+        name: curLastStop.name,
+        confirmed: curLastStop.confirmed ? 1 : 0,
+      },
+      geometry: { type: 'Point', coordinates: [curLastStop.lon, curLastStop.lat] },
+    });
+  }
+
+  if (curConfirmedStop) {
+    features.push({
+      type: 'Feature',
+      properties: {
+        name: curConfirmedStop.name,
+        confirmed: 1,
+      },
+      geometry: { type: 'Point', coordinates: [curConfirmedStop.lon, curConfirmedStop.lat] },
+    });
+  }
+
+  return { type: 'FeatureCollection', features };
 }
 
 function buildUserData(curUser?: { lat: number; lon: number } | null): GeoJsonCollection {
@@ -310,6 +335,7 @@ export function RailMap({
   fitKey,
   transferStops = EMPTY_TRANSFERS,
   lastStopCoord,
+  confirmedStopCoord,
   userLocation,
   center = [16.3, 45.65],
   zoom = 6.7,
@@ -354,6 +380,7 @@ export function RailMap({
     busBoardingPoints,
     transferStops,
     lastStopCoord,
+    confirmedStopCoord,
     userLocation,
     selectedTrainNumber,
   });
@@ -369,6 +396,7 @@ export function RailMap({
     busBoardingPoints,
     transferStops,
     lastStopCoord,
+    confirmedStopCoord,
     userLocation,
     selectedTrainNumber,
   };
@@ -633,8 +661,11 @@ export function RailMap({
       },
     });
 
-    // 6. Last passed station ring: solid green ONLY when officially live-confirmed, muted slate when schedule-estimated
-    map.addSource('last-stop-marker', { type: 'geojson', data: buildLastStopData(cur.lastStopCoord) });
+    // 6. Last passed station rings: solid green for officially live-confirmed stop, muted slate for schedule-estimated stop (can be same or different stations)
+    map.addSource('last-stop-marker', {
+      type: 'geojson',
+      data: buildLastStopData(cur.lastStopCoord, cur.confirmedStopCoord),
+    });
     map.addLayer({
       id: 'last-stop-ring',
       type: 'circle',
@@ -932,8 +963,12 @@ export function RailMap({
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !loadedRef.current) return;
-    updateGeoJsonSource(map, 'last-stop-marker', buildLastStopData(lastStopCoord));
-  }, [lastStopCoord]);
+    updateGeoJsonSource(
+      map,
+      'last-stop-marker',
+      buildLastStopData(lastStopCoord, confirmedStopCoord),
+    );
+  }, [lastStopCoord, confirmedStopCoord]);
 
   useEffect(() => {
     const map = mapRef.current;

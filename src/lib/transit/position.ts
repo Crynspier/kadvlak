@@ -63,6 +63,11 @@ export interface TrainSnapshot {
   lastStopLat: number | null;
   lastStopLon: number | null;
   lastStopTimeMin: number | null;
+  /** Last stop officially confirmed by a live feed (may match lastStopName or be an earlier stop) */
+  confirmedLastStopName: string | null;
+  confirmedLastStopLat: number | null;
+  confirmedLastStopLon: number | null;
+  confirmedLastStopTimeMin: number | null;
   nextStopName: string | null;
   nextStopTimeMin: number | null;
   segmentSpeedKmh: number | null;
@@ -528,6 +533,33 @@ export function computeTrainSnapshot(
     lon = live.lon;
   }
 
+  // Last officially confirmed stop reached/passed by the train.
+  // May coincide with `lastStopName` OR sit earlier on the route if the current estimated stop
+  // has not been confirmed by the official live feed yet.
+  let confirmedLastStopName: string | null = null;
+  let confirmedLastStopLat: number | null = null;
+  let confirmedLastStopLon: number | null = null;
+  let confirmedLastStopTimeMin: number | null = null;
+  if (isLiveConfirmed && (runState === 'running' || runState === 'finished')) {
+    for (let i = timeline.length - 1; i >= 0; i--) {
+      const entry = timeline[i];
+      const isDirectlyReported = Boolean(
+        live?.confirmedStopId && live.confirmedStopId === entry.stopId,
+      );
+      if (
+        entry.confirmed &&
+        (isDirectlyReported || entry.status === 'passed' || entry.status === 'current')
+      ) {
+        confirmedLastStopName = entry.stopName;
+        confirmedLastStopLat = entry.lat;
+        confirmedLastStopLon = entry.lon;
+        confirmedLastStopTimeMin =
+          entry.status === 'passed' ? entry.estimatedDepMin : entry.estimatedArrMin;
+        break;
+      }
+    }
+  }
+
   const totalDurationMin = Math.max(1, trip.a[trip.a.length - 1] - trip.d[0]);
   const overallAvgSpeedKmh =
     Math.round((trip.km / (totalDurationMin / 60)) * 10) / 10;
@@ -551,6 +583,10 @@ export function computeTrainSnapshot(
     lastStopLat,
     lastStopLon,
     lastStopTimeMin,
+    confirmedLastStopName,
+    confirmedLastStopLat,
+    confirmedLastStopLon,
+    confirmedLastStopTimeMin,
     nextStopName,
     nextStopTimeMin,
     segmentSpeedKmh,
@@ -585,6 +621,10 @@ export interface ActiveMapTrain {
   lastStopLat: number | null;
   lastStopLon: number | null;
   lastStopTimeMin: number | null;
+  confirmedLastStopName: string | null;
+  confirmedLastStopLat: number | null;
+  confirmedLastStopLon: number | null;
+  confirmedLastStopTimeMin: number | null;
   nextStopName: string | null;
   nextStopTimeMin: number | null;
   delayMinutes: number | null;
@@ -659,6 +699,10 @@ export function getAllActiveTrains(
         lastStopLat: snap.lastStopLat,
         lastStopLon: snap.lastStopLon,
         lastStopTimeMin: snap.lastStopTimeMin,
+        confirmedLastStopName: snap.confirmedLastStopName,
+        confirmedLastStopLat: snap.confirmedLastStopLat,
+        confirmedLastStopLon: snap.confirmedLastStopLon,
+        confirmedLastStopTimeMin: snap.confirmedLastStopTimeMin,
         nextStopName: snap.nextStopName,
         nextStopTimeMin: snap.nextStopTimeMin,
         delayMinutes: snap.delayMinutes,

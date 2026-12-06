@@ -264,10 +264,25 @@ export function TrainPage() {
             lat: snapshot.lastStopLat,
             lon: snapshot.lastStopLon,
             name: snapshot.lastStopName ?? '',
-            confirmed: snapshot.isLiveConfirmed,
           }
         : null,
-    [snapshot?.lastStopLat, snapshot?.lastStopLon, snapshot?.lastStopName, snapshot?.isLiveConfirmed],
+    [snapshot?.lastStopLat, snapshot?.lastStopLon, snapshot?.lastStopName],
+  );
+
+  const confirmedStopCoord = useMemo(
+    () =>
+      snapshot?.confirmedLastStopLat && snapshot?.confirmedLastStopLon
+        ? {
+            lat: snapshot.confirmedLastStopLat,
+            lon: snapshot.confirmedLastStopLon,
+            name: snapshot.confirmedLastStopName ?? '',
+          }
+        : null,
+    [
+      snapshot?.confirmedLastStopLat,
+      snapshot?.confirmedLastStopLon,
+      snapshot?.confirmedLastStopName,
+    ],
   );
 
   const handleShare = async () => {
@@ -363,6 +378,10 @@ export function TrainPage() {
             lastStopLat: snapshot.lastStopLat,
             lastStopLon: snapshot.lastStopLon,
             lastStopTimeMin: snapshot.lastStopTimeMin,
+            confirmedLastStopName: snapshot.confirmedLastStopName,
+            confirmedLastStopLat: snapshot.confirmedLastStopLat,
+            confirmedLastStopLon: snapshot.confirmedLastStopLon,
+            confirmedLastStopTimeMin: snapshot.confirmedLastStopTimeMin,
             nextStopName: snapshot.nextStopName,
             nextStopTimeMin: snapshot.nextStopTimeMin,
             delayMinutes: snapshot.delayMinutes,
@@ -751,6 +770,7 @@ export function TrainPage() {
             hasBusRouteLegend={busLines.length > 0}
             fitKey={`train-${snapshot.trainNumber}-${scopeFromId ?? 'all'}-${scopeToId ?? 'all'}-${busLines.length}`}
             lastStopCoord={lastStopCoord}
+            confirmedStopCoord={confirmedStopCoord}
             selectedTrainNumber={snapshot.trainNumber}
             heightClass="h-[300px] sm:h-[360px] lg:h-[520px]"
             lang={lang}

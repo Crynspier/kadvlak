@@ -139,10 +139,25 @@ export function MapPage() {
             lat: selected.lastStopLat,
             lon: selected.lastStopLon,
             name: selected.lastStopName ?? '',
-            confirmed: selected.isLiveConfirmed,
           }
         : null,
-    [selected?.lastStopLat, selected?.lastStopLon, selected?.lastStopName, selected?.isLiveConfirmed],
+    [selected?.lastStopLat, selected?.lastStopLon, selected?.lastStopName],
+  );
+
+  const selectedConfirmedStopCoord = useMemo(
+    () =>
+      selected?.confirmedLastStopLat && selected?.confirmedLastStopLon
+        ? {
+            lat: selected.confirmedLastStopLat,
+            lon: selected.confirmedLastStopLon,
+            name: selected.confirmedLastStopName ?? '',
+          }
+        : null,
+    [
+      selected?.confirmedLastStopLat,
+      selected?.confirmedLastStopLon,
+      selected?.confirmedLastStopName,
+    ],
   );
 
   return (
@@ -206,6 +221,7 @@ export function MapPage() {
           hasBusRouteLegend={selectedRouteOverlay.busLines.length > 0}
           hasContextLegend={selectedRouteOverlay.contextLines.length > 0}
           lastStopCoord={selectedLastStopCoord}
+          confirmedStopCoord={selectedConfirmedStopCoord}
           userLocation={userLocation}
           selectedTrainNumber={selected?.trainNumber ?? null}
           fitKey={selected ? `map-train-${selected.trainNumber}` : 'map-all'}
@@ -236,7 +252,8 @@ export function MapPage() {
               <div className="flex flex-col gap-1.5 pt-1 border-t border-[var(--border)] text-xs">
                 <div className="flex items-start justify-between gap-2">
                   <span className="text-[var(--fg-subtle)]">
-                    {selected.isLiveConfirmed
+                    {selected.confirmedLastStopName &&
+                    selected.confirmedLastStopName === selected.lastStopName
                       ? lang === 'hr'
                         ? 'Zadnja stanica (potvrđena)'
                         : 'Last stop (confirmed)'
@@ -253,6 +270,25 @@ export function MapPage() {
                     )}
                   </span>
                 </div>
+
+                {selected.confirmedLastStopName &&
+                  selected.confirmedLastStopName !== selected.lastStopName && (
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="text-[var(--fg-subtle)]">
+                        {lang === 'hr'
+                          ? 'Zadnja stanica (potvrđena)'
+                          : 'Last stop (confirmed)'}
+                      </span>
+                      <span className="text-[var(--status-ok)] font-semibold text-right">
+                        {selected.confirmedLastStopName}
+                        {selected.confirmedLastStopTimeMin !== null && (
+                          <span className="mono text-[var(--fg-muted)] ml-1">
+                            {formatMinutesHHMM(selected.confirmedLastStopTimeMin)}
+                          </span>
+                        )}
+                      </span>
+                    </div>
+                  )}
 
                 <div className="flex items-start justify-between gap-2">
                   <span className="text-[var(--fg-subtle)]">

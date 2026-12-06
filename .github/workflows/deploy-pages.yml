@@ -24,6 +24,5 @@ jobs:
             -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
             -H "Content-Type: application/json" \
             --data '{"branch":"main"}')
-          echo "$RESP" | head -c 400
-          echo ""
-          echo "$RESP" | grep -q '"success":true'
+          echo "$RESP" | jq '{success, id: .result.id, url: .result.url}'
+          echo "$RESP" | jq -e '.success == true' > /dev/null

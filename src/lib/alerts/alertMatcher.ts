@@ -184,6 +184,39 @@ export function isAlertActiveOnDateAndTime(
 }
 
 /**
+ * If an HŽPP notice explicitly names the closed railway section in its summary
+ * ("između kolodvora <A> i <B>"), narrow the required stop set to that closed slice
+ * inside `corridorStopIds`. This prevents branch-line closures like
+ * "Bubnjarci - Karlovac - Duga Resa" ("između kolodvora Karlovac i Kamanje") from
+ * falsely tagging Zagreb–Karlovac–Duga Resa–Ogulin mainline trains (e.g. 4058).
+ */
+function resolveClosedSectionIds(alert: ServiceAlert): string[] | null {
+  if (!alert.corridorStopIds || !alert.corridorStopNames || alert.corridorStopIds.length < 3) {
+    return null;
+  }
+  const m = alert.summary.match(
+    /između\s+kolodvora\s+([^.,]+?)\s+i\s+([^.,]+?)(?:\s+od\b|\s+do\b|\.|,|$)/i,
+  );
+  if (!m) return null;
+  const normA = normalizeCroatianText(m[1]);
+  const normB = normalizeCroatianText(m[2]);
+  if (!normA || !normB) return null;
+
+  const findInCorridor = (target: string): number =>
+    alert.corridorStopNames!.findIndex((name) => {
+      const n = normalizeCroatianText(name);
+      return n === target || n.startsWith(target) || target.startsWith(n);
+    });
+
+  const idxA = findInCorridor(normA);
+  const idxB = findInCorridor(normB);
+  if (idxA < 0 || idxB < 0 || idxA === idxB) return null;
+  const lo = Math.min(idxA, idxB);
+  const hi = Math.max(idxA, idxB);
+  return alert.corridorStopIds.slice(lo, hi + 1);
+}
+
+/**
  * Matches alerts that genuinely apply to a specific train slice on a specific date & time window.
  */
 export function matchAlertsForTripOnDate(
@@ -235,9 +268,21 @@ export function matchAlertsForTripOnDate(
       }
     }
 
-    // Corridor stop-ID match — prevents branch-line junction false positives (e.g. Banova Jaruga - Daruvar - Virovitica
-    // sharing only Virovitica + Suhopolje with Koprivnica - Osijek mainline!)
+    // Corridor stop-ID match: prevents branch-line junction false positives (e.g. Banova Jaruga - Daruvar - Virovitica
+    // sharing only Virovitica + Suhopolje with Koprivnica - Osijek, or Bubnjarci - Karlovac - Duga Resa sharing Karlovac..Duga Resa with Zagreb - Rijeka!)
     if (alert.corridorStopIds && alert.corridorStopIds.length >= 2) {
+      const closedIds = resolveClosedSectionIds(alert);
+      if (closedIds && closedIds.length >= 2) {
+        let closedHits = 0;
+        for (const sid of closedIds) {
+          if (sliceStopIds.has(sid)) closedHits++;
+        }
+        // Train must actually enter the closed section (>= 2 stops inside the closed track, not just the junction!)
+        if (closedHits < 2) {
+          continue;
+        }
+      }
+
       const alertIdSet = new Set(alert.corridorStopIds);
       let idHits = 0;
       let segDepMin = Infinity;
@@ -252,8 +297,10 @@ export function matchAlertsForTripOnDate(
         }
       }
       const coverage = idHits / alert.corridorStopIds.length;
+      const strongKeyMatch =
+        alert.stopNames.length <= 2 ? keyHits >= 2 : keyHits >= 2 && coverage >= 0.45;
       const corridorMatched =
-        keyHits >= 2 ||
+        strongKeyMatch ||
         (idHits >= 3 && coverage >= 0.4) ||
         (alert.corridorStopIds.length <= 2 && idHits === 2);
       if (corridorMatched) {

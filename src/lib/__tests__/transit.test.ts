@@ -312,4 +312,28 @@ describe('RAPTOR multi-hop routing & transfer risk', () => {
     expect(snap.alerts.every((a) => !a.title.includes('7. - 11.12.'))).toBe(true);
     expect(snap.alerts.length).toBeLessThanOrEqual(3);
   });
+
+  it('does not falsely tag mainline train 4058 (Zagreb -> Ogulin) with Bubnjarci-Karlovac-Duga Resa branch bus', () => {
+    const schedulePath = path.resolve(process.cwd(), 'public/data/schedule.json');
+    const alertsPath = path.resolve(process.cwd(), 'public/data/alerts-snapshot.json');
+    if (!fs.existsSync(schedulePath) || !fs.existsSync(alertsPath)) return;
+
+    const bundle = JSON.parse(fs.readFileSync(schedulePath, 'utf8')) as ScheduleBundle;
+    const alertsSnap = JSON.parse(fs.readFileSync(alertsPath, 'utf8')) as {
+      alerts: ServiceAlert[];
+    };
+    const match = findTripForTrainOnDate(bundle, '4058', '2026-12-06');
+    expect(match).not.toBeNull();
+
+    const snap = computeTrainSnapshot(
+      bundle,
+      match!.tripIndex,
+      '2026-12-06',
+      15 * 60 + 56,
+      match!.activeToday,
+      alertsSnap.alerts,
+    );
+    expect(snap.hasReplacementBus).toBe(false);
+    expect(snap.alerts.some((a) => a.corridor?.includes('Bubnjarci'))).toBe(false);
+  });
 });

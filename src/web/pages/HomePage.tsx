@@ -203,6 +203,7 @@ export function HomePage() {
             lon: selectedMapTrain.confirmedLastStopLon,
             name: selectedMapTrain.confirmedLastStopName ?? '',
             delayMin: selectedMapTrain.confirmedLastStopDelayMin ?? selectedMapTrain.delayMinutes,
+            isPassing: selectedMapTrain.confirmedLastStopIsPassing,
           }
         : null,
     [
@@ -210,6 +211,7 @@ export function HomePage() {
       selectedMapTrain?.confirmedLastStopLon,
       selectedMapTrain?.confirmedLastStopName,
       selectedMapTrain?.confirmedLastStopDelayMin,
+      selectedMapTrain?.confirmedLastStopIsPassing,
       selectedMapTrain?.delayMinutes,
     ],
   );

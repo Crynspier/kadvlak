@@ -302,6 +302,7 @@ export function TrainPage() {
             lon: snapshot.confirmedLastStopLon,
             name: snapshot.confirmedLastStopName ?? '',
             delayMin: snapshot.confirmedLastStopDelayMin,
+            isPassing: snapshot.confirmedLastStopIsPassing,
           }
         : null,
     [
@@ -309,6 +310,7 @@ export function TrainPage() {
       snapshot?.confirmedLastStopLon,
       snapshot?.confirmedLastStopName,
       snapshot?.confirmedLastStopDelayMin,
+      snapshot?.confirmedLastStopIsPassing,
     ],
   );
 
@@ -412,6 +414,7 @@ export function TrainPage() {
             confirmedLastStopLon: snapshot.confirmedLastStopLon,
             confirmedLastStopTimeMin: snapshot.confirmedLastStopTimeMin,
             confirmedLastStopDelayMin: snapshot.confirmedLastStopDelayMin,
+            confirmedLastStopIsPassing: snapshot.confirmedLastStopIsPassing,
             nextStopName: snapshot.nextStopName,
             nextStopTimeMin: snapshot.nextStopTimeMin,
             delayMinutes: snapshot.delayMinutes,
@@ -564,7 +567,14 @@ export function TrainPage() {
               </div>
               {snapshot.confirmedLastStopName && (
                 <div className="text-xs text-[var(--status-ok)] font-medium mt-0.5">
-                  {lang === 'hr' ? 'Potvrđeno:' : 'Confirmed:'} {snapshot.confirmedLastStopName}
+                  {snapshot.confirmedLastStopIsPassing
+                    ? lang === 'hr'
+                      ? 'Prolaz potvrđen:'
+                      : 'Passed (non-stop):'
+                    : lang === 'hr'
+                      ? 'Potvrđeno:'
+                      : 'Confirmed:'}{' '}
+                  {snapshot.confirmedLastStopName}
                   {snapshot.confirmedLastStopTimeMin !== null ? (
                     <span className="mono ml-1 text-[var(--fg-muted)]">
                       ({formatMinutesHHMM(snapshot.confirmedLastStopTimeMin)})

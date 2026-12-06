@@ -75,6 +75,8 @@ export interface TrainSnapshot {
   confirmedLastStopLon: number | null;
   confirmedLastStopTimeMin: number | null;
   confirmedLastStopDelayMin: number | null;
+  /** True when the confirmed station is a passing-through kolodvor this express train does not stop at (e.g. Draganići on ICN 522) */
+  confirmedLastStopIsPassing: boolean;
   nextStopName: string | null;
   nextStopTimeMin: number | null;
   segmentSpeedKmh: number | null;
@@ -220,6 +222,57 @@ function getCachedMatchedAlertsForFullTrip(
   return hit;
 }
 
+function findPassingAnchorPos(
+  bundle: ScheduleBundle,
+  trip: CompactTrip,
+  passingLat: number | null,
+  passingLon: number | null,
+  nowMin: number,
+  delayMin: number | null,
+): number {
+  const n = trip.s.length;
+  if (n < 2) return 0;
+
+  if (passingLat !== null && passingLon !== null) {
+    let bestK = -1;
+    let bestDistSq = Infinity;
+    const cosLat = Math.cos((passingLat * Math.PI) / 180);
+    for (let k = 0; k < n - 1; k++) {
+      const a = bundle.stops[trip.s[k]];
+      const b = bundle.stops[trip.s[k + 1]];
+      const ax = a.lon * cosLat;
+      const ay = a.lat;
+      const bx = b.lon * cosLat;
+      const by = b.lat;
+      const px = passingLon * cosLat;
+      const py = passingLat;
+      const dx = bx - ax;
+      const dy = by - ay;
+      const lenSq = dx * dx + dy * dy;
+      const t = lenSq > 1e-10 ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lenSq)) : 0;
+      const projX = ax + t * dx;
+      const projY = ay + t * dy;
+      const distSq = (px - projX) * (px - projX) + (py - projY) * (py - projY);
+      if (distSq < bestDistSq) {
+        bestDistSq = distSq;
+        bestK = k;
+      }
+    }
+    // ~0.12 deg (~13 km) generous chord tolerance for curved rail lines between express stops
+    if (bestK >= 0 && bestDistSq < 0.12 * 0.12) {
+      return bestK;
+    }
+  }
+
+  // Fallback for dispatcher-only points not in GTFS (e.g. Medak): anchor at the latest stop already departed
+  const d = delayMin ?? 0;
+  let lastDeparted = 0;
+  for (let k = 0; k < n - 1; k++) {
+    if (trip.d[k] + d <= nowMin) lastDeparted = k;
+  }
+  return lastDeparted;
+}
+
 export interface ComputeSnapshotOptions {
   /** Skip stitching full polyline trackCoords when caller only needs live marker position (e.g. map dots) */
   includeTrackCoords?: boolean;
@@ -270,6 +323,20 @@ export function computeTrainSnapshot(
       ? matchHzppStationToStop(live.confirmedStopName, bundle, trip.s)
       : null;
   const hzppAnchorPos = matchedHzppStop && matchedHzppStop.tripPos >= 0 ? matchedHzppStop.tripPos : -1;
+  const isPassingHzppReport = Boolean(
+    isOfficialLiveSource && live?.confirmedStopName && hzppAnchorPos < 0,
+  );
+  const passingAnchorPos = isPassingHzppReport
+    ? findPassingAnchorPos(
+        bundle,
+        trip,
+        matchedHzppStop?.lat ?? null,
+        matchedHzppStop?.lon ?? null,
+        nowMin,
+        live?.delayMinutes ?? null,
+      )
+    : -1;
+  const effectiveAnchorPos = hzppAnchorPos >= 0 ? hzppAnchorPos : passingAnchorPos;
 
   const hasTripLive = Boolean(
     isOfficialLiveSource &&
@@ -325,7 +392,11 @@ export function computeTrainSnapshot(
     }
   }
   const learningAnchorPos =
-    hzppAnchorPos >= 0 ? hzppAnchorPos : lastPerStopUpdatePos >= 0 ? lastPerStopUpdatePos : 0;
+    effectiveAnchorPos >= 0
+      ? effectiveAnchorPos
+      : lastPerStopUpdatePos >= 0
+        ? lastPerStopUpdatePos
+        : 0;
   const learnedEdges = computeLearnedEdgeAdjustments(
     bundle,
     trip,
@@ -335,10 +406,9 @@ export function computeTrainSnapshot(
   );
 
   // Never smear a later confirmed station's live delay backwards onto earlier unconfirmed stops!
-  // Only seed runningDelay at stop 0 when we have no matched anchor station (e.g. passing-only point like Medak)
-  // or when applying a notice/historical prior with no per-stop anchor.
+  // Anchor at either the matched trip stop (`hzppAnchorPos`) OR the express passing-through segment (`passingAnchorPos`).
   let runningDelay =
-    hasPerStopLive || hzppAnchorPos >= 0
+    hasPerStopLive || effectiveAnchorPos >= 0
       ? 0
       : hasTripLive && live?.delayMinutes !== null && live?.delayMinutes !== undefined
         ? live.delayMinutes
@@ -356,7 +426,8 @@ export function computeTrainSnapshot(
     const upd = updateByStopId.get(stop.id) ?? updateBySeq.get(i) ?? updateBySeq.get(i + 1);
     const trailRec = isOfficialLiveSource ? live?.confirmedStops?.[stop.id] : undefined;
     const isHzppAnchor = i === hzppAnchorPos;
-    const isBeforeHzppAnchor = hzppAnchorPos >= 0 && i < hzppAnchorPos;
+    const isPassingAnchor = hzppAnchorPos < 0 && i === passingAnchorPos;
+    const isBeforeAnchor = effectiveAnchorPos >= 0 && i < effectiveAnchorPos;
     const schedArr = trip.a[i];
     const schedDep = trip.d[i];
     const schedDwell = Math.max(0, schedDep - schedArr);
@@ -370,17 +441,17 @@ export function computeTrainSnapshot(
     } else if (upd && typeof upd.arrivalDelayMin === 'number') {
       runningDelay = upd.arrivalDelayMin;
       estArr = schedArr + runningDelay;
-    } else if (isHzppAnchor && live && live.delayMinutes !== null) {
-      // Anchor to the official HŽPP delay right at the confirmed station so upstream stops stay clean
-      // and downstream stops propagate forward with layover recovery & learned drift.
+    } else if ((isHzppAnchor || isPassingAnchor) && live && live.delayMinutes !== null) {
+      // Anchor to the official HŽPP delay right at the confirmed station (or passing segment)
+      // so upstream stops stay clean and downstream stops propagate forward with layover recovery & learned drift.
       runningDelay = live.delayMinutes;
       estArr = schedArr + runningDelay;
-      // If HŽPP already reports the train at this station earlier than scheduled, reflect early arrival immediately
-      if (activeToday && nowMin < estArr && nowMin >= schedArr - 30) {
+      // If HŽPP already reports the train at this exact stop earlier than scheduled, reflect early arrival immediately
+      if (isHzppAnchor && activeToday && nowMin < estArr && nowMin >= schedArr - 30) {
         estArr = Math.floor(nowMin);
         runningDelay = estArr - schedArr;
       }
-    } else if (isBeforeHzppAnchor) {
+    } else if (isBeforeAnchor) {
       // Strictly before today's confirmed anchor: show ONLY real confirmed historical stops from today's trail,
       // and leave unconfirmed earlier stops at clean scheduled times (never retroactively smear current delay!)
       if (trailRec) {
@@ -390,7 +461,7 @@ export function computeTrainSnapshot(
         estArr = schedArr;
         runningDelay = 0;
       }
-    } else if (trailRec && hzppAnchorPos < 0) {
+    } else if (trailRec && effectiveAnchorPos < 0) {
       runningDelay = trailRec.delayMin;
       estArr = schedArr + runningDelay;
     } else {
@@ -399,7 +470,7 @@ export function computeTrainSnapshot(
     }
 
     // Keep arrival monotonic relative to previous departure (skip pushing a confirmed anchor forward by an unconfirmed stop)
-    if (i > 0 && !isHzppAnchor && !isBeforeHzppAnchor) {
+    if (i > 0 && !isHzppAnchor && !isPassingAnchor && !isBeforeAnchor) {
       const minNextArr =
         trip.a[i] > trip.d[i - 1] ? computedDep[i - 1] + 0.5 : computedDep[i - 1];
       if (estArr < minNextArr) {
@@ -417,7 +488,7 @@ export function computeTrainSnapshot(
     } else if (upd && typeof upd.departureDelayMin === 'number') {
       runningDelay = upd.departureDelayMin;
       estDep = Math.max(estArr, schedDep + runningDelay);
-    } else if (isBeforeHzppAnchor) {
+    } else if (isBeforeAnchor) {
       estDep = trailRec ? Math.max(estArr, schedDep + trailRec.delayMin) : schedDep;
       runningDelay = 0;
     } else if (i === trip.s.length - 1) {
@@ -427,9 +498,14 @@ export function computeTrainSnapshot(
       // Early arrival at an intermediate stop: train holds until scheduled departure time
       estDep = Math.max(estArr, schedDep);
       runningDelay = estDep - schedDep;
-    } else if (runningDelay > 0 && schedDwell > 2 && (hzppAnchorPos < 0 || i >= hzppAnchorPos)) {
+    } else if (
+      runningDelay > 0 &&
+      schedDwell > 2 &&
+      (effectiveAnchorPos < 0 || i >= effectiveAnchorPos) &&
+      !isPassingAnchor
+    ) {
       // Dwell recovery: late trains can trim long scheduled layovers down to a 2-min minimum dwell
-      // (only applied at/after the confirmed HŽPP anchor stop so upstream reports stay intact)
+      // (applied at/after confirmed stops, skipping the upstream stop of a passing segment already departed)
       estDep = Math.max(schedDep, estArr + 2);
       runningDelay = estDep - schedDep;
     } else {
@@ -440,20 +516,24 @@ export function computeTrainSnapshot(
     computedArr[i] = Math.round(estArr * 100) / 100;
     computedDep[i] = Math.round(estDep * 100) / 100;
     stopDelayMin[i] =
-      isBeforeHzppAnchor
+      isBeforeAnchor
         ? trailRec
           ? trailRec.delayMin
           : 0
-        : trailRec && !isHzppAnchor && hzppAnchorPos < 0
-          ? trailRec.delayMin
-          : i === trip.s.length - 1 || arrDelayHere !== 0
-            ? arrDelayHere
-            : Math.round(runningDelay);
+        : isPassingAnchor
+          ? trailRec
+            ? trailRec.delayMin
+            : 0
+          : trailRec && !isHzppAnchor && effectiveAnchorPos < 0
+            ? trailRec.delayMin
+            : i === trip.s.length - 1 || arrDelayHere !== 0
+              ? arrDelayHere
+              : Math.round(runningDelay);
     stopConfirmed[i] = Boolean(
       isLiveConfirmed &&
         (upd ||
           isHzppAnchor ||
-          (trailRec && (hzppAnchorPos < 0 || i <= hzppAnchorPos)) ||
+          (trailRec && (effectiveAnchorPos < 0 || i <= effectiveAnchorPos)) ||
           (live?.confirmedStopId && live.confirmedStopId === stop.id) ||
           (live?.finishedAt && i === trip.s.length - 1)),
     );
@@ -484,7 +564,7 @@ export function computeTrainSnapshot(
     if (runState === 'finished') {
       status = 'passed';
     } else if (runState === 'running') {
-      if (hzppAnchorPos >= 0 && i < hzppAnchorPos) status = 'passed';
+      if (effectiveAnchorPos >= 0 && i < effectiveAnchorPos) status = 'passed';
       else if (nowMin >= estDep) status = 'passed';
       else if (nowMin >= estArr) status = 'current';
       else status = 'upcoming';
@@ -657,37 +737,42 @@ export function computeTrainSnapshot(
   let confirmedLastStopLon: number | null = null;
   let confirmedLastStopTimeMin: number | null = null;
   let confirmedLastStopDelayMin: number | null = null;
+  let confirmedLastStopIsPassing = false;
   if (isLiveConfirmed && (runState === 'running' || runState === 'finished')) {
-    for (let i = timeline.length - 1; i >= 0; i--) {
-      const entry = timeline[i];
-      const isDirectlyReported = Boolean(
-        i === hzppAnchorPos ||
-          (live?.confirmedStopId && live.confirmedStopId === entry.stopId) ||
-          (live?.finishedAt && i === timeline.length - 1),
-      );
-      if (
-        entry.confirmed &&
-        (isDirectlyReported || entry.status === 'passed' || entry.status === 'current')
-      ) {
-        confirmedLastStopName = entry.stopName;
-        confirmedLastStopLat = entry.lat;
-        confirmedLastStopLon = entry.lon;
-        confirmedLastStopTimeMin =
-          entry.status === 'passed' ? entry.estimatedDepMin : entry.estimatedArrMin;
-        confirmedLastStopDelayMin = entry.delayMin;
-        break;
-      }
-    }
-    // Fallback when an IC/B train reports passing a station not in its passenger stop list
-    if (!confirmedLastStopName && matchedHzppStop) {
+    if (isPassingHzppReport && matchedHzppStop) {
+      // Express train's freshest HŽPP report is a passing-through station (e.g. Draganići on ICN 522)
       confirmedLastStopName = matchedHzppStop.stopName;
       confirmedLastStopLat = matchedHzppStop.lat;
       confirmedLastStopLon = matchedHzppStop.lon;
       confirmedLastStopDelayMin = live?.delayMinutes ?? null;
-    } else if (!confirmedLastStopName && live?.confirmedStopName) {
-      // Passing-only dispatcher station not in GTFS (e.g. Medak on the Lika line)
-      confirmedLastStopName = live.confirmedStopName;
-      confirmedLastStopDelayMin = live?.delayMinutes ?? null;
+      confirmedLastStopIsPassing = true;
+    } else {
+      for (let i = timeline.length - 1; i >= 0; i--) {
+        const entry = timeline[i];
+        const isDirectlyReported = Boolean(
+          i === hzppAnchorPos ||
+            (live?.confirmedStopId && live.confirmedStopId === entry.stopId) ||
+            (live?.finishedAt && i === timeline.length - 1),
+        );
+        if (
+          entry.confirmed &&
+          (isDirectlyReported || entry.status === 'passed' || entry.status === 'current')
+        ) {
+          confirmedLastStopName = entry.stopName;
+          confirmedLastStopLat = entry.lat;
+          confirmedLastStopLon = entry.lon;
+          confirmedLastStopTimeMin =
+            entry.status === 'passed' ? entry.estimatedDepMin : entry.estimatedArrMin;
+          confirmedLastStopDelayMin = entry.delayMin;
+          break;
+        }
+      }
+      if (!confirmedLastStopName && live?.confirmedStopName) {
+        // Passing-only dispatcher station not in GTFS (e.g. Medak on the Lika line)
+        confirmedLastStopName = live.confirmedStopName;
+        confirmedLastStopDelayMin = live?.delayMinutes ?? null;
+        confirmedLastStopIsPassing = true;
+      }
     }
   }
 
@@ -719,6 +804,7 @@ export function computeTrainSnapshot(
     confirmedLastStopLon,
     confirmedLastStopTimeMin,
     confirmedLastStopDelayMin,
+    confirmedLastStopIsPassing,
     nextStopName,
     nextStopTimeMin,
     segmentSpeedKmh,
@@ -761,6 +847,7 @@ export interface ActiveMapTrain {
   confirmedLastStopLon: number | null;
   confirmedLastStopTimeMin: number | null;
   confirmedLastStopDelayMin?: number | null;
+  confirmedLastStopIsPassing?: boolean;
   nextStopName: string | null;
   nextStopTimeMin: number | null;
   delayMinutes: number | null;
@@ -841,6 +928,7 @@ export function getAllActiveTrains(
         confirmedLastStopLon: snap.confirmedLastStopLon,
         confirmedLastStopTimeMin: snap.confirmedLastStopTimeMin,
         confirmedLastStopDelayMin: snap.confirmedLastStopDelayMin,
+        confirmedLastStopIsPassing: snap.confirmedLastStopIsPassing,
         nextStopName: snap.nextStopName,
         nextStopTimeMin: snap.nextStopTimeMin,
         delayMinutes: snap.delayMinutes,

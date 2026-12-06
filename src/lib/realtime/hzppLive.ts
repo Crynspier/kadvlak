@@ -180,18 +180,35 @@ export async function fetchHzppLiveDelays(
   }
 }
 
-function normalizeStationKey(name: string, stripDiacritics = false): string {
+const HZPP_STATION_ALIASES: Record<string, string> = {
+  'zagreb borongaj': 'maksimir',
+  'zagreb gk': 'zagreb glavni kolodvor',
+  'zagreb glavni kol': 'zagreb glavni kolodvor',
+  'zagreb zap kol': 'zagreb zapadni kolodvor',
+  'zagreb zk': 'zagreb zapadni kolodvor',
+};
+
+function normalizeStationKey(name: string, stripDiacritics = false, stripHaltSuffix = false): string {
   let s = name
     .toLowerCase()
     .trim()
-    .replace(/\s+dg$/i, '') // Border points like "Buzet DG" -> "Buzet"
-    .replace(/\bgl\.?\s*kol\.?\b/g, 'glavni kolodvor')
-    .replace(/\bkol\.?\b/g, 'kolodvor')
-    .replace(/\bstaj\.?\b/g, 'stajaliste')
-    .replace(/\bst\.?\b/g, 'stajaliste')
-    .replace(/\s*[-–—]\s*/g, '-')
+    .replace(/\s+dg$/i, '') // Border points like "Buzet DG" / "Savski Marof DG"
+    .replace(/[-–—]/g, ' ') // Unify hyphen vs space ("Pakrac-Grad" <-> "Pakrac Grad", "Blacko-Jakšić" <-> "Blacko Jakšić")
+    .replace(/\bgk(?=\s|$)/g, 'glavni kolodvor')
+    .replace(/\bgl\.?\s*kol\.?(?=\s|$)/g, 'glavni kolodvor')
+    .replace(/\bzap\.?\s*kol\.?(?=\s|$)/g, 'zapadni kolodvor')
+    .replace(/\bkol\.?(?=\s|$)/g, 'kolodvor')
+    .replace(/\bstajalište(?=\s|$)/g, 'stajaliste')
+    .replace(/\bstaj\.?(?=\s|$)/g, 'stajaliste')
+    .replace(/\bstj\.?(?=\s|$)/g, 'stajaliste')
+    .replace(/\bst\.?(?=\s|$)/g, 'stajaliste')
+    .replace(/\./g, '')
     .replace(/\s+/g, ' ')
     .trim();
+
+  if (stripHaltSuffix) {
+    s = s.replace(/\s+stajaliste$/, '').trim();
+  }
 
   if (stripDiacritics) {
     s = s
@@ -201,13 +218,15 @@ function normalizeStationKey(name: string, stripDiacritics = false): string {
       .replace(/š/g, 's')
       .replace(/ž/g, 'z');
   }
-  return s;
+
+  return HZPP_STATION_ALIASES[s] ?? s;
 }
 
 /**
  * Matches an official HŽPP reported station name (e.g. "Nova Gradiška", "Zagreb Glavni kol.",
- * "Buzet DG") against this train's stops first, then falls back to any GTFS stop in Croatia
- * (e.g. when an IC/B train passes a smaller kolodvor without stopping).
+ * "Zagreb GK", "Zagreb Borongaj", "Buzet DG", "Sesvetska Sopnica stj.") against this train's
+ * stops first, then falls back to any GTFS stop in Croatia (e.g. when an IC/ICN/B express train
+ * passes through a smaller kolodvor like Draganići without stopping).
  */
 export function matchHzppStationToStop(
   stationName: string | null | undefined,
@@ -216,15 +235,16 @@ export function matchHzppStationToStop(
 ): MatchedHzppStation | null {
   if (!stationName || !stationName.trim()) return null;
 
-  const targetExact = normalizeStationKey(stationName, false);
-  const targetAscii = normalizeStationKey(stationName, true);
+  const targetExact = normalizeStationKey(stationName, false, false);
+  const targetAscii = normalizeStationKey(stationName, true, false);
+  const targetNoHalt = normalizeStationKey(stationName, true, true);
   if (!targetAscii) return null;
 
   // Pass 1: exact normalized match inside this trip's stop list
   for (let pos = 0; pos < tripStopIndices.length; pos++) {
     const idx = tripStopIndices[pos];
     const stop = bundle.stops[idx];
-    if (normalizeStationKey(stop.name, false) === targetExact) {
+    if (normalizeStationKey(stop.name, false, false) === targetExact) {
       return {
         stopIdx: idx,
         stopId: stop.id,
@@ -236,11 +256,13 @@ export function matchHzppStationToStop(
     }
   }
 
-  // Pass 2: diacritic-insensitive match inside this trip's stop list
+  // Pass 2: diacritic-insensitive / halt-suffix-insensitive match inside this trip's stop list
   for (let pos = 0; pos < tripStopIndices.length; pos++) {
     const idx = tripStopIndices[pos];
     const stop = bundle.stops[idx];
-    if (normalizeStationKey(stop.name, true) === targetAscii) {
+    const stopAscii = normalizeStationKey(stop.name, true, false);
+    const stopNoHalt = normalizeStationKey(stop.name, true, true);
+    if (stopAscii === targetAscii || (targetNoHalt && stopNoHalt === targetNoHalt)) {
       return {
         stopIdx: idx,
         stopId: stop.id,
@@ -255,9 +277,12 @@ export function matchHzppStationToStop(
   // Pass 3: match against any GTFS stop (express train passing a station it doesn't stop at)
   for (let idx = 0; idx < bundle.stops.length; idx++) {
     const stop = bundle.stops[idx];
+    const stopAscii = normalizeStationKey(stop.name, true, false);
+    const stopNoHalt = normalizeStationKey(stop.name, true, true);
     if (
-      normalizeStationKey(stop.name, false) === targetExact ||
-      normalizeStationKey(stop.name, true) === targetAscii
+      normalizeStationKey(stop.name, false, false) === targetExact ||
+      stopAscii === targetAscii ||
+      (targetNoHalt && stopNoHalt === targetNoHalt)
     ) {
       return {
         stopIdx: idx,

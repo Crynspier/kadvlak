@@ -85,7 +85,14 @@ export interface RailMapProps {
   /** Last passed/current stop estimated from schedule + cumulative delay (grey ring) */
   lastStopCoord?: { lon: number; lat: number; name: string; confirmed?: boolean; delayMin?: number | null } | null;
   /** Last stop officially confirmed by a live feed (colored ring matching its punctuality; may match or precede lastStopCoord) */
-  confirmedStopCoord?: { lon: number; lat: number; name: string; delayMin?: number | null } | null;
+  confirmedStopCoord?: {
+    lon: number;
+    lat: number;
+    name: string;
+    delayMin?: number | null;
+    /** True when the train passed through this kolodvor without stopping (renders its own dot + label!) */
+    isPassing?: boolean;
+  } | null;
   userLocation?: { lat: number; lon: number } | null;
   center?: [number, number];
   zoom?: number;
@@ -259,7 +266,13 @@ function buildTransferData(curTransfers: MapTransferStop[]): GeoJsonCollection {
 
 function buildLastStopData(
   curLastStop?: { lon: number; lat: number; name: string; confirmed?: boolean; delayMin?: number | null } | null,
-  curConfirmedStop?: { lon: number; lat: number; name: string; delayMin?: number | null } | null,
+  curConfirmedStop?: {
+    lon: number;
+    lat: number;
+    name: string;
+    delayMin?: number | null;
+    isPassing?: boolean;
+  } | null,
 ): GeoJsonCollection {
   const features: GeoJsonCollection['features'] = [];
   const sameAsConfirmed = Boolean(
@@ -283,6 +296,8 @@ function buildLastStopData(
       properties: {
         name: curLastStop.name,
         confirmed: curLastStop.confirmed ? 1 : 0,
+        isPassing: 0,
+        delayMin: typeof curLastStop.delayMin === 'number' ? curLastStop.delayMin : '',
         tone,
       },
       geometry: { type: 'Point', coordinates: [curLastStop.lon, curLastStop.lat] },
@@ -295,6 +310,8 @@ function buildLastStopData(
       properties: {
         name: curConfirmedStop.name,
         confirmed: 1,
+        isPassing: curConfirmedStop.isPassing ? 1 : 0,
+        delayMin: typeof curConfirmedStop.delayMin === 'number' ? curConfirmedStop.delayMin : '',
         tone: classifyPunctuality(curConfirmedStop.delayMin, true, false),
       },
       geometry: { type: 'Point', coordinates: [curConfirmedStop.lon, curConfirmedStop.lat] },
@@ -735,6 +752,53 @@ export function RailMap({
         'circle-stroke-opacity': ['case', ['==', ['get', 'confirmed'], 1], 0.98, 0.72],
       },
     });
+    // Render a filled dot + crisp station label for passing-through kolodvori (e.g. Draganići on ICN 522)
+    // that are not in the express train's passenger stop list!
+    map.addLayer({
+      id: 'last-stop-passing-dot',
+      type: 'circle',
+      source: 'last-stop-marker',
+      filter: ['==', ['get', 'isPassing'], 1],
+      paint: {
+        'circle-radius': 5.0,
+        'circle-color': [
+          'match',
+          ['get', 'tone'],
+          'early',
+          pal.early,
+          'on_time',
+          pal.on_time,
+          'minor_delay',
+          pal.minor_delay,
+          'moderate_delay',
+          pal.moderate_delay,
+          'severe_delay',
+          pal.severe_delay,
+          isDark ? '#94A3B8' : '#64748B',
+        ],
+        'circle-stroke-width': 1.8,
+        'circle-stroke-color': isDark ? '#111214' : '#F6F5F0',
+      },
+    });
+    map.addLayer({
+      id: 'last-stop-passing-label',
+      type: 'symbol',
+      source: 'last-stop-marker',
+      filter: ['==', ['get', 'isPassing'], 1],
+      layout: {
+        'text-field': ['get', 'name'],
+        'text-font': ['Noto Sans Regular'],
+        'text-size': 11,
+        'text-offset': [0, 1.35],
+        'text-anchor': 'top',
+        'text-allow-overlap': true,
+      },
+      paint: {
+        'text-color': isDark ? '#F3F2EE' : '#141518',
+        'text-halo-color': isDark ? '#111214' : '#F6F5F0',
+        'text-halo-width': 1.8,
+      },
+    });
 
     // 7. User GPS dot
     map.addSource('user-location', { type: 'geojson', data: buildUserData(cur.userLocation) });
@@ -905,6 +969,39 @@ export function RailMap({
         const found = latestProps.current.trains.find((x) => x.trainNumber === String(tn));
         if (found) onSelectRef.current(found);
       }
+    });
+
+    map.on('click', 'last-stop-passing-dot', (e) => {
+      const feat = e.features?.[0];
+      if (!feat || feat.geometry.type !== 'Point') return;
+      const coords = feat.geometry.coordinates as [number, number];
+      const name = escapeHtml(String(feat.properties?.name ?? ''));
+      const rawDelay = feat.properties?.delayMin;
+      const delayVal =
+        rawDelay !== '' && rawDelay !== null && rawDelay !== undefined && Number.isFinite(Number(rawDelay))
+          ? Number(rawDelay)
+          : null;
+      const curLang = latestProps.current.lang;
+      const lightPal = getPunctualityPalette(false);
+      const tone = classifyPunctuality(delayVal, true, false);
+      if (popupRef.current) popupRef.current.remove();
+      popupRef.current = new maplibregl.Popup({ closeButton: false, offset: 10, maxWidth: '280px' })
+        .setLngLat(coords)
+        .setHTML(
+          `<div style="font-family:var(--font-sans);font-size:12px;color:#111214;padding:2px 4px;line-height:1.35;">` +
+            `<div><strong>${name}</strong></div>` +
+            `<div style="margin-top:3px;font-size:11px;font-weight:600;color:${lightPal[tone]};">` +
+            `${curLang === 'hr' ? 'Prolaz potvrđen' : 'Pass-through confirmed'} · ${escapeHtml(
+              formatPunctualityText(delayVal, true, curLang),
+            )}</div>` +
+            `<div style="margin-top:2px;font-size:11px;color:#64748B;">${
+              curLang === 'hr'
+                ? 'Brzi vlak prolazi bez zaustavljanja'
+                : 'Express train passes without stopping'
+            }</div>` +
+            `</div>`,
+        )
+        .addTo(map);
     });
 
     map.on('click', 'route-stops-dots', (e) => {

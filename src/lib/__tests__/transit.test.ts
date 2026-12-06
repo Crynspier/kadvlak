@@ -647,11 +647,12 @@ describe('RAPTOR multi-hop routing & transfer risk', () => {
     expect(snapEarly.currentPositionLabel).toBe('Koprivnica');
     expect(snapEarly.delayMinutes).toBe(-3);
 
-    // Dispatcher-only passing point (not in GTFS stops) still shows confirmed text & shifts delay!
+    // Dispatcher-only passing point (not in GTFS stops) still shows confirmed text & preserves +20m forward!
     const snapMedak = computeTrainSnapshot(bundle, tripIdx, '2026-12-06', 835, true, [], parsed['522']);
     expect(snapMedak.confirmedLastStopName).toBe('Medak');
     expect(snapMedak.confirmedLastStopLat).toBeNull();
-    expect(snapMedak.delayMinutes).toBe(12); // 20m trimmed by 8m layover recovery at Koprivnica
+    expect(snapMedak.confirmedLastStopIsPassing).toBe(true);
+    expect(snapMedak.delayMinutes).toBe(20); // Already past Koprivnica, so +20m carries forward cleanly!
 
     // Station matcher handles border "DG" suffix and diacritic-free fallback
     expect(matchHzppStationToStop('Varazdin DG', bundle, [0, 1, 2, 3])?.stopName).toBe('Varaždin');
@@ -818,5 +819,48 @@ describe('RAPTOR multi-hop routing & transfer risk', () => {
     expect(snapLateKl.timeline[2].delayMin).toBe(26); // Kloštar anchored at +26m
     expect(snapLateKl.timeline[3].delayMin).toBe(26); // Osijek propagates +26m forward
     expect(snapLateKl.timeline[3].estimatedArrMin).toBe(926);
+  });
+
+  it('handles express passing-through stations (e.g. ICN 522 at Draganići) and Croatian HŽPP station aliases', () => {
+    const schedulePath = path.resolve(process.cwd(), 'public/data/schedule.json');
+    if (!fs.existsSync(schedulePath)) return;
+    const bundle = JSON.parse(fs.readFileSync(schedulePath, 'utf8')) as ScheduleBundle;
+
+    // 1. Croatian HŽPP naming aliases match cleanly against real GTFS stops
+    expect(matchHzppStationToStop('Zagreb GK', bundle, [])?.stopName).toBe('Zagreb Glavni kolodvor');
+    expect(matchHzppStationToStop('Zagreb Glavni kol.', bundle, [])?.stopName).toBe(
+      'Zagreb Glavni kolodvor',
+    );
+    expect(matchHzppStationToStop('Zagreb Zap. kol.', bundle, [])?.stopName).toBe(
+      'Zagreb Zapadni Kolodvor',
+    );
+    expect(matchHzppStationToStop('Zagreb Borongaj', bundle, [])?.stopName).toBe('Maksimir');
+    expect(matchHzppStationToStop('Sesvetska Sopnica stj.', bundle, [])?.stopName).toBe(
+      'Sesvetska Sopnica',
+    );
+    expect(matchHzppStationToStop('Pakrac-Grad', bundle, [])?.stopName).toBe('Pakrac Grad');
+    expect(matchHzppStationToStop('Špišić-Bukovica', bundle, [])?.stopName).toBe('Špišić Bukovica');
+
+    // 2. ICN 522 passing through Draganići (+25m): flags isPassing=true and does NOT smear +25m back to Split!
+    const match522 = findTripForTrainOnDate(bundle, '522', '2026-12-06');
+    expect(match522).not.toBeNull();
+    const live522 = parseHzppLivePayload(
+      { '522': { TrainNumber: 522, Station: 'Draganići', Delay: 25, FinishedAt: null, Status: null } },
+      '2026-12-06T20:08:00Z',
+    )['522'];
+    const snap522 = computeTrainSnapshot(
+      bundle,
+      match522!.tripIndex,
+      '2026-12-06',
+      21 * 60 + 8,
+      match522!.activeToday,
+      [],
+      live522,
+    );
+    expect(snap522.confirmedLastStopName).toBe('Draganići');
+    expect(snap522.confirmedLastStopIsPassing).toBe(true);
+    expect(snap522.confirmedLastStopLat).not.toBeNull();
+    expect(snap522.timeline[0].delayMin).toBe(0); // Split stays clean 14:10, NOT +25m!
+    expect(snap522.timeline[snap522.timeline.length - 1].delayMin).toBe(25); // Zagreb GK gets +25m!
   });
 });

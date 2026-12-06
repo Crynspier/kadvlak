@@ -176,6 +176,7 @@ export function MapPage() {
             lon: selected.confirmedLastStopLon,
             name: selected.confirmedLastStopName ?? '',
             delayMin: selected.confirmedLastStopDelayMin ?? selected.delayMinutes,
+            isPassing: selected.confirmedLastStopIsPassing,
           }
         : null,
     [
@@ -183,6 +184,7 @@ export function MapPage() {
       selected?.confirmedLastStopLon,
       selected?.confirmedLastStopName,
       selected?.confirmedLastStopDelayMin,
+      selected?.confirmedLastStopIsPassing,
       selected?.delayMinutes,
     ],
   );

@@ -12,8 +12,8 @@ export function Footer() {
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
           <span>
             {lang === 'hr'
-              ? 'Nezavisna neslužbena aplikacija (MIT) — podaci su informativni; za promet, kašnjenja i zamjenske buseve nadležan je isključivo HŽPP.'
-              : 'Independent unofficial app (MIT) — informational only; HŽPP is solely responsible for train & bus operations and delays.'}
+              ? 'Nezavisna neslužbena aplikacija (MIT). Podaci su informativni; za promet, kašnjenja i zamjenske buseve nadležan je isključivo HŽPP.'
+              : 'Independent unofficial app (MIT). Informational only; HŽPP is solely responsible for train & bus operations and delays.'}
           </span>
           {schedule?.version && (
             <span className="mono">

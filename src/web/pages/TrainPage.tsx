@@ -734,8 +734,8 @@ export function TrainPage() {
                   className="mb-2 py-2 px-3 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface-subtle)] text-xs text-[var(--fg-muted)] hover:text-[var(--fg)] text-left cursor-pointer"
                 >
                   {lang === 'hr'
-                    ? `↑ Vlak dolazi iz smjera ${snapshot.originName} (${scopeRange.startPos} stanica prije ukrcaja) — prikaži sve`
-                    : `↑ Train approaches from ${snapshot.originName} (${scopeRange.startPos} stops before boarding) — show all`}
+                    ? `↑ Vlak dolazi iz smjera ${snapshot.originName} (${scopeRange.startPos} stanica prije ukrcaja) · prikaži sve`
+                    : `↑ Train approaches from ${snapshot.originName} (${scopeRange.startPos} stops before boarding) · show all`}
                 </button>
               )}
 
@@ -872,8 +872,8 @@ export function TrainPage() {
                   className="mt-2 py-2 px-3 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface-subtle)] text-xs text-[var(--fg-muted)] hover:text-[var(--fg)] text-left cursor-pointer"
                 >
                   {lang === 'hr'
-                    ? `↓ Vlak nastavlja prema ${snapshot.destinationName} (${snapshot.timeline.length - 1 - scopeRange.endPos} stanica nakon silaska) — prikaži sve`
-                    : `↓ Train continues to ${snapshot.destinationName} (${snapshot.timeline.length - 1 - scopeRange.endPos} stops after alighting) — show all`}
+                    ? `↓ Vlak nastavlja prema ${snapshot.destinationName} (${snapshot.timeline.length - 1 - scopeRange.endPos} stanica nakon silaska) · prikaži sve`
+                    : `↓ Train continues to ${snapshot.destinationName} (${snapshot.timeline.length - 1 - scopeRange.endPos} stops after alighting) · show all`}
                 </button>
               )}
             </div>

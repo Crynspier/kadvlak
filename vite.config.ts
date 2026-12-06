@@ -11,7 +11,7 @@ export default defineConfig({
       registerType: 'autoUpdate',
       includeAssets: ['favicon.svg', 'fonts/*.woff2'],
       manifest: {
-        name: 'Kadvlak — HŽPP vozni red i stanje vlakova',
+        name: 'Kadvlak - HŽPP vozni red i stanje vlakova',
         short_name: 'Kadvlak',
         description:
           'Nezavisni pregled voznog reda, pametnih presjedanja, karte i obavijesti za vlakove u Hrvatskoj.',

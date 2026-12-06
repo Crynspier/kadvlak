@@ -150,7 +150,7 @@ export function AboutPage() {
                 <strong className="text-[var(--fg)]">Stanje u prometu i zamjenski autobusi:</strong>{' '}
                 automatski se čitaju sa službene stranice HŽPP obavijesti svakih 15 minuta. Cestovne
                 rute zamjenskih autobusa automatski se računaju po javnim cestama (OSRM /
-                OpenStreetMap) i služe za orijentaciju — stvarno kretanje autobusa i stajališta
+                OpenStreetMap) i služe za orijentaciju, a stvarno kretanje autobusa i stajališta
                 uvijek ovise o uputi vozača i HŽPP obavijesti.
               </li>
               <li>

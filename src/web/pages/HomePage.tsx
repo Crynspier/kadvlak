@@ -514,7 +514,7 @@ export function HomePage() {
               {alerts.length}
             </span>
             <span className="text-[var(--fg)] truncate">
-              {t.activeAlertsBanner} — {alerts[0].title}
+              {t.activeAlertsBanner}: {alerts[0].title}
             </span>
           </div>
           <span className="text-xs font-semibold text-[var(--fg)] shrink-0 inline-flex items-center gap-1">

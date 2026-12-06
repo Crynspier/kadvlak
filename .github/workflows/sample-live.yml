@@ -1,0 +1,16 @@
+name: Sample HŽPP Live Train Positions
+
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+
+jobs:
+  sample-live:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping Kadvlak /api/live to record confirmed stations & segment learning
+        run: |
+          RESP=$(curl --fail --silent --show-error "https://kadvlak.pages.dev/api/live")
+          echo "$RESP" | head -c 300
+          echo ""

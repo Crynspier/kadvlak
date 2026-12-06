@@ -27,7 +27,11 @@ import {
   findTripForTrainOnDate,
   type ActiveMapTrain,
 } from '../../lib/transit/position';
-import type { LiveTrainTelemetry, TrainDelayHistory } from '../../lib/transit/types';
+import type {
+  BusBoardingPoint,
+  LiveTrainTelemetry,
+  TrainDelayHistory,
+} from '../../lib/transit/types';
 import { RailMap, type MapRouteStop } from '../components/RailMap';
 import { useApp } from '../context/AppContext';
 
@@ -207,6 +211,7 @@ export function TrainPage() {
   const contextLines: [number, number][][] = [];
   const busLines: [number, number][][] = [];
   const busStopIds = new Set<string>();
+  const busBoardingPoints: BusBoardingPoint[] = [];
 
   if (scopeRange) {
     const focusSplit = splitRailAndBusForSlice(
@@ -220,6 +225,7 @@ export function TrainPage() {
     busLines.push(...focusSplit.busLines);
     contextLines.push(...focusSplit.contextLines);
     for (const sid of focusSplit.busStopIds) busStopIds.add(sid);
+    busBoardingPoints.push(...focusSplit.busBoardingPoints);
 
     if (scopeRange.startPos > 0) {
       const beforeSplit = splitRailAndBusForSlice(
@@ -255,6 +261,7 @@ export function TrainPage() {
     busLines.push(...fullSplit.busLines);
     contextLines.push(...fullSplit.contextLines);
     for (const sid of fullSplit.busStopIds) busStopIds.add(sid);
+    busBoardingPoints.push(...fullSplit.busBoardingPoints);
   }
 
   const primaryAlert =
@@ -668,6 +675,7 @@ export function TrainPage() {
             highlightLines={highlightLines}
             contextLines={contextLines}
             busLines={busLines}
+            busBoardingPoints={busBoardingPoints}
             hasContextLegend={contextLines.length > 0}
             hasBusRouteLegend={busLines.length > 0}
             fitKey={`train-${snapshot.trainNumber}-${scopeFromId ?? 'all'}-${scopeToId ?? 'all'}-${busLines.length}`}
@@ -688,8 +696,8 @@ export function TrainPage() {
           {busLines.length > 0 && (
             <p className="text-xs text-[var(--fg-muted)] m-0">
               {lang === 'hr'
-                ? 'Žuta linija prikazuje cestu kojom vozi zamjenski autobus između kolodvora i stajališta; isprekidana linija označava zatvoreni dio pruge.'
-                : 'Amber line shows the main road used by the replacement bus between stations; dashed line marks the closed railway section.'}
+                ? 'Žuta linija prikazuje cestu zamjenskog autobusa (klikni na stanicu ili žutu točku za mjesto ukrcaja); isprekidana linija označava zatvoreni dio pruge.'
+                : 'Amber line shows the replacement bus road route (click any stop or amber dot for exact pickup location); dashed line marks the closed railway section.'}
             </p>
           )}
         </section>

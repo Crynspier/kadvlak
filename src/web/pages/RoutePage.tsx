@@ -23,7 +23,7 @@ import {
 import { splitRailAndBusForSlice } from '../../lib/transit/geometry';
 import { computeTrainSnapshot, type ActiveMapTrain } from '../../lib/transit/position';
 import { findJourneys } from '../../lib/transit/raptor';
-import type { JourneyOption } from '../../lib/transit/types';
+import type { BusBoardingPoint, JourneyOption } from '../../lib/transit/types';
 import { RailMap, type MapRouteStop, type MapTransferStop } from '../components/RailMap';
 import { StationAutocomplete } from '../components/StationAutocomplete';
 import { TransferGauge } from '../components/TransferGauge';
@@ -160,6 +160,7 @@ export function RoutePage() {
         highlightLines: [] as [number, number][][],
         contextLines: [] as [number, number][][],
         busLines: [] as [number, number][][],
+        busBoardingPoints: [] as BusBoardingPoint[],
         routeStops: [] as MapRouteStop[],
         transferStops: [] as MapTransferStop[],
         liveTrains: [] as ActiveMapTrain[],
@@ -169,6 +170,8 @@ export function RoutePage() {
     const highlightLines: [number, number][][] = [];
     const contextLines: [number, number][][] = [];
     const busLines: [number, number][][] = [];
+    const busBoardingPoints: BusBoardingPoint[] = [];
+    const seenBoardingStopIds = new Set<string>();
     const routeStops: MapRouteStop[] = [];
     const seenStopIds = new Set<string>();
     const liveTrains: ActiveMapTrain[] = [];
@@ -188,6 +191,12 @@ export function RoutePage() {
       highlightLines.push(...split.highlightLines);
       busLines.push(...split.busLines);
       contextLines.push(...split.contextLines);
+      for (const bp of split.busBoardingPoints) {
+        if (!seenBoardingStopIds.has(bp.stopId)) {
+          seenBoardingStopIds.add(bp.stopId);
+          busBoardingPoints.push(bp);
+        }
+      }
 
       const boardPos = trip.s.indexOf(leg.fromStopIdx);
       for (let i = 0; i < leg.stopSliceIndices.length; i++) {
@@ -259,7 +268,15 @@ export function RoutePage() {
       };
     });
 
-    return { highlightLines, contextLines, busLines, routeStops, transferStops, liveTrains };
+    return {
+      highlightLines,
+      contextLines,
+      busLines,
+      busBoardingPoints,
+      routeStops,
+      transferStops,
+      liveTrains,
+    };
   };
 
   const renderJourneyRow = (journey: JourneyOption, state: JourneyTemporalState) => {
@@ -391,6 +408,7 @@ export function RoutePage() {
                 highlightLines={mapData.highlightLines}
                 contextLines={mapData.contextLines}
                 busLines={mapData.busLines}
+                busBoardingPoints={mapData.busBoardingPoints}
                 hasContextLegend={mapData.contextLines.length > 0}
                 hasBusRouteLegend={mapData.busLines.length > 0}
                 transferStops={mapData.transferStops}

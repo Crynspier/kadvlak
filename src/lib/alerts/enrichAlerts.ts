@@ -1,11 +1,14 @@
 import { normalizeCroatianText } from '../transit/calendar';
-import type { ScheduleBundle, ServiceAlert, StopRecord } from '../transit/types';
+import type { BusBoardingPoint, ScheduleBundle, ServiceAlert, StopRecord } from '../transit/types';
 
 export interface BusRouteCacheEntry {
   coords: [number, number][];
+  stopPoints?: BusBoardingPoint[];
   distanceKm: number;
   durationMin: number;
 }
+
+export type StopAccessMode = 'forecourt' | 'main_road' | 'auto';
 
 function haversineKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
   const R = 6371;
@@ -19,8 +22,8 @@ function haversineKm(lat1: number, lon1: number, lat2: number, lon2: number): nu
   return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
-function roundCoord(c: [number, number]): [number, number] {
-  return [Math.round(c[0] * 1e4) / 1e4, Math.round(c[1] * 1e4) / 1e4];
+function roundCoord5(c: [number, number]): [number, number] {
+  return [Math.round(c[0] * 1e5) / 1e5, Math.round(c[1] * 1e5) / 1e5];
 }
 
 function pointSegDistDeg(
@@ -57,27 +60,158 @@ function rdpSimplify(pts: [number, number][], eps: number): [number, number][] {
   return [first, last];
 }
 
+function shortHash(input: string): string {
+  let h = 2166136261;
+  for (let i = 0; i < input.length; i++) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(36);
+}
+
+export function buildBusCorridorCacheKey(
+  corridorStopIds: string[],
+  busStopLocations?: string[],
+): string {
+  const notesSig =
+    busStopLocations && busStopLocations.length > 0
+      ? `|${shortHash(busStopLocations.join('\n'))}`
+      : '';
+  return `v2:${corridorStopIds.join('>')}${notesSig}`;
+}
+
 /**
- * Removes tiny dead-end out-and-back U-turn spurs (when a bus turns down a short
- * station forecourt street and exits back onto the same road).
+ * Collapses multi-line HŽPP busStopLocations (e.g. "kolodvor KUKAČA:\n➢ za smjer ...")
+ * and matches each corridor stop to its clean published pickup description.
  */
-function stripRoadSpurs(pts: [number, number][]): [number, number][] {
+export function matchBusStopNotes(
+  corridorStops: StopRecord[],
+  busStopLocations?: string[],
+): Map<string, string> {
+  const result = new Map<string, string>();
+  if (!busStopLocations || busStopLocations.length === 0) return result;
+
+  // Merge continuation bullet lines ("➢ ...", "• ...", "- za smjer ...") onto their parent stop line
+  const mergedEntries: string[] = [];
+  for (const raw of busStopLocations) {
+    const line = raw.trim();
+    if (!line) continue;
+    if (/^[➢•▪▸➤\-–]/.test(line) && mergedEntries.length > 0) {
+      const cleanedSub = line.replace(/^[➢•▪▸➤\-–]\s*/, '').trim();
+      mergedEntries[mergedEntries.length - 1] =
+        `${mergedEntries[mergedEntries.length - 1]} ${cleanedSub}`.trim();
+    } else {
+      mergedEntries.push(line);
+    }
+  }
+
+  const parsedEntries: Array<{ normPrefix: string; note: string }> = [];
+  for (const entry of mergedEntries) {
+    // Split at first " - ", " – ", " — ", or ":"
+    const sepMatch = entry.match(/^([^:–—]+?)(?:\s+[-–—]\s+|:\s*)(.+)$/);
+    const rawPrefix = sepMatch ? sepMatch[1].trim() : entry;
+    const rawNote = sepMatch ? sepMatch[2].trim().replace(/\.$/, '') : entry;
+    const strippedPrefix = rawPrefix
+      .replace(/^(?:ž\.?\s*k\.?|željeznički\s+kolodvor|kolodvor|stajalište|stajaliste)\s+/i, '')
+      .trim();
+    const normPrefix = normalizeCroatianText(strippedPrefix);
+    if (normPrefix) {
+      parsedEntries.push({ normPrefix, note: rawNote });
+    }
+  }
+
+  for (const stop of corridorStops) {
+    const normStop = normalizeCroatianText(stop.name);
+    if (!normStop) continue;
+    const exact = parsedEntries.find((e) => e.normPrefix === normStop);
+    if (exact) {
+      result.set(stop.id, exact.note);
+      continue;
+    }
+    const partial = parsedEntries.find(
+      (e) =>
+        e.normPrefix.length >= 4 &&
+        (normStop.startsWith(e.normPrefix) || e.normPrefix.startsWith(normStop)),
+    );
+    if (partial) {
+      result.set(stop.id, partial.note);
+    }
+  }
+
+  return result;
+}
+
+/**
+ * Classifies whether HŽPP's replacement bus actually enters the station forecourt street
+ * ('forecourt', e.g. "kod kolodvorske zgrade") or stops on the main highway ('main_road',
+ * e.g. "na DC228 kod skretanja prema stajalištu").
+ */
+export function classifyStopAccessMode(note?: string): StopAccessMode {
+  if (!note || !note.trim()) return 'auto';
+  const text = note.trim();
+
+  // Explicit main-road / highway / turnoff / bus-bay cues take precedence
+  if (
+    /\bna\s+(?:dc|d|žc|zc|lc)\s*\d+/i.test(text) ||
+    /\bna\s+glavnoj\s+cesti\b/i.test(text) ||
+    /\bkod\s+skretanja\b/i.test(text) ||
+    /\b(?:na|kod)\s+kri[zž]anju\b/i.test(text) ||
+    /\bautobusn[ao]\s+(?:ugibali[sš]t|stajali[sš]t)/i.test(text) ||
+    /\bugibali[sš]t\w*\s+(?:uz|na)\s+cest/i.test(text) ||
+    /\bna\s+cesti\s+(?:kod|pored|ispred)\b/i.test(text) ||
+    /\bu\s+mjestu\b.*\bautobusn/i.test(text)
+  ) {
+    return 'main_road';
+  }
+
+  // Explicit station-building / forecourt / parking cues
+  if (
+    /\b(?:kod|ispred|pored)\s+(?:kolodvorske\s+zgrade|zgrade\s+(?:kolodvora|stajali[sš]ta)|[zž]eljezni[cč]kog\s+kolodvora|kolodvora|stajali[sš]ta)\b/i.test(
+      text,
+    ) ||
+    /\bparkirali[sš]t/i.test(text) ||
+    /\bprilaz\s+stajali[sš]tu\b/i.test(text)
+  ) {
+    return 'forecourt';
+  }
+
+  return 'auto';
+}
+
+/**
+ * Removes accidental dead-end U-turn road artifacts while STRICTLY preserving
+ * legitimate station forecourt turn-ins (e.g. Ozalj on Kolodvorska cesta).
+ */
+export function stripNonStationSpurs(
+  pts: [number, number][],
+  protectedForecourtCoords: [number, number][],
+): [number, number][] {
   const out = [...pts];
   let changed = true;
   let passes = 0;
+
   while (changed && passes < 6) {
     changed = false;
     passes++;
     for (let i = 0; i < out.length - 2; i++) {
-      const maxLook = Math.min(out.length - 1, i + 24);
+      const maxLook = Math.min(out.length - 1, i + 40);
       for (let j = maxLook; j >= i + 2; j--) {
         const d = haversineKm(out[i][1], out[i][0], out[j][1], out[j][0]);
         if (d < 0.14) {
           let pathLen = 0;
+          let visitsForecourt = false;
           for (let k = i + 1; k <= j; k++) {
             pathLen += haversineKm(out[k - 1][1], out[k - 1][0], out[k][1], out[k][0]);
+            if (!visitsForecourt && k < j && protectedForecourtCoords.length > 0) {
+              for (const fc of protectedForecourtCoords) {
+                if (haversineKm(out[k][1], out[k][0], fc[1], fc[0]) <= 0.22) {
+                  visitsForecourt = true;
+                  break;
+                }
+              }
+            }
           }
-          if (pathLen < 3.5) {
+          if (pathLen < 3.5 && !visitsForecourt) {
             out.splice(i + 1, j - i);
             changed = true;
             break;
@@ -167,57 +301,106 @@ export function shortestLocalStopPath(
   return out;
 }
 
-/**
- * Snaps a railway station coordinate off the tracks/farm-paths onto the nearest NAMED paved
- * street (e.g. Kolodvorska ulica / Ulica grada Vukovara) using OSRM nearest?number=15.
- * Prevents buses from routing across tracks into 10 km/h unpaved agricultural dirt roads.
- */
-async function snapStopToPavedStreet(
-  stop: StopRecord,
-  snapCache: Map<string, [number, number]>,
-): Promise<[number, number]> {
-  const cached = snapCache.get(stop.id);
-  if (cached) return cached;
+interface OsrmNearestWaypoint {
+  name?: string;
+  distance?: number;
+  location?: [number, number];
+}
 
-  const fallback: [number, number] = [stop.lon, stop.lat];
+interface NearestLookup {
+  waypoints: OsrmNearestWaypoint[];
+}
+
+async function fetchOsrmNearest(
+  stop: StopRecord,
+  nearestCache: Map<string, NearestLookup>,
+): Promise<OsrmNearestWaypoint[]> {
+  const cached = nearestCache.get(stop.id);
+  if (cached) return cached.waypoints;
+
   try {
     const url = `https://router.project-osrm.org/nearest/v1/driving/${stop.lon},${stop.lat}?number=15`;
     const res = await fetch(url, {
-      headers: { 'User-Agent': 'Kadvlak-Alerts-Builder/1.0' },
+      headers: { 'User-Agent': 'Kadvlak-Alerts-Builder/2.0' },
       signal: AbortSignal.timeout(8000),
     });
-    if (!res.ok) {
-      snapCache.set(stop.id, fallback);
-      return fallback;
-    }
-    const data = (await res.json()) as {
-      waypoints?: Array<{ name?: string; distance?: number; location?: [number, number] }>;
-    };
-    const wps = data.waypoints ?? [];
-    const named = wps.filter(
-      (w) =>
-        w.name &&
-        w.name.trim().length > 0 &&
-        w.location &&
-        (w.distance ?? 9999) <= 450,
-    );
-    if (named.length > 0) {
-      // Prefer station-access street (Kolodvorska / Željeznička / Trg) if within 150m of closest named road
-      const closestDist = named[0].distance ?? 0;
-      const stationRoad = named.find(
-        (w) =>
-          (w.distance ?? 9999) <= closestDist + 150 &&
-          /kolodvor|željezn|zeljezn|postaj|trg|vukovara|ulica/i.test(w.name ?? ''),
-      );
-      const chosen = stationRoad?.location ?? named[0].location!;
-      snapCache.set(stop.id, chosen);
-      return chosen;
+    if (res.ok) {
+      const data = (await res.json()) as { waypoints?: OsrmNearestWaypoint[] };
+      const wps = (data.waypoints ?? []).filter((w) => Array.isArray(w.location));
+      nearestCache.set(stop.id, { waypoints: wps });
+      return wps;
     }
   } catch {
-    // Fallback to raw coordinate
+    // Fallback to empty
   }
-  snapCache.set(stop.id, fallback);
-  return fallback;
+  nearestCache.set(stop.id, { waypoints: [] });
+  return [];
+}
+
+/**
+ * Resolves the best drivable road coordinate for a station based on whether the bus
+ * enters the station forecourt ('forecourt') or stays on the main highway ('main_road').
+ */
+async function resolveStopRoadTarget(
+  stop: StopRecord,
+  mode: StopAccessMode,
+  isEndpoint: boolean,
+  nearestCache: Map<string, NearestLookup>,
+): Promise<{ coord: [number, number]; resolvedMode: 'forecourt' | 'main_road' }> {
+  const fallback: [number, number] = [stop.lon, stop.lat];
+  const wps = await fetchOsrmNearest(stop, nearestCache);
+
+  const named = wps.filter((w) => w.name && w.name.trim().length > 0 && w.location);
+  const stationNamed = named.find(
+    (w) =>
+      (w.distance ?? 9999) <= 220 &&
+      /kolodvor|[zž]eljezn|postaj|trg/i.test(w.name ?? ''),
+  );
+  const closeNamed = named.find((w) => (w.distance ?? 9999) <= 180);
+  const closestAny = wps[0];
+
+  // Auto classification when HŽPP didn't publish an explicit note for this stop
+  let resolvedMode: 'forecourt' | 'main_road';
+  if (mode === 'forecourt' || mode === 'main_road') {
+    resolvedMode = mode;
+  } else if (isEndpoint) {
+    resolvedMode = 'forecourt';
+  } else if (stationNamed || (closeNamed && (closeNamed.distance ?? 9999) <= 140)) {
+    resolvedMode = 'forecourt';
+  } else {
+    resolvedMode = 'main_road';
+  }
+
+  if (resolvedMode === 'forecourt') {
+    // Prefer station-access street (e.g. Kolodvorska cesta at Ozalj, 31m)
+    if (stationNamed?.location) {
+      return { coord: stationNamed.location, resolvedMode };
+    }
+    // Otherwise prefer closest named paved street if within 180m (and not much further than closest road)
+    const closestDist = closestAny?.distance ?? 9999;
+    if (closeNamed?.location && (closeNamed.distance ?? 9999) <= closestDist + 130) {
+      return { coord: closeNamed.location, resolvedMode };
+    }
+    // Rural station forecourt on an unnamed paved village lane (e.g. Bubnjarci)
+    if (closestAny?.location && (closestAny.distance ?? 9999) <= 280) {
+      return { coord: closestAny.location, resolvedMode };
+    }
+    const mediumNamed = named.find((w) => (w.distance ?? 9999) <= 450);
+    if (mediumNamed?.location) {
+      return { coord: mediumNamed.location, resolvedMode };
+    }
+    return { coord: fallback, resolvedMode };
+  }
+
+  // main_road target (used only if Pass 2 needs a via-waypoint to stay on the village's highway)
+  const highwayOrNamed = named.find((w) => (w.distance ?? 9999) <= 950);
+  if (highwayOrNamed?.location) {
+    return { coord: highwayOrNamed.location, resolvedMode };
+  }
+  if (closestAny?.location && (closestAny.distance ?? 9999) <= 650) {
+    return { coord: closestAny.location, resolvedMode };
+  }
+  return { coord: fallback, resolvedMode };
 }
 
 interface OsrmStep {
@@ -249,80 +432,311 @@ function legHasUnpavedTrackDetour(leg: { steps?: OsrmStep[] }): boolean {
   return slowUnnamedDist >= 350;
 }
 
-async function queryOsrmRoute(coords: [number, number][]): Promise<OsrmRouteResp | null> {
+async function queryOsrmSingle(coords: [number, number][]): Promise<OsrmRouteResp | null> {
   const coordStr = coords.map(([lon, lat]) => `${lon},${lat}`).join(';');
   const url = `https://router.project-osrm.org/route/v1/driving/${coordStr}?overview=full&steps=true&geometries=geojson`;
-  try {
-    const res = await fetch(url, {
-      headers: { 'User-Agent': 'Kadvlak-Alerts-Builder/1.0' },
-      signal: AbortSignal.timeout(18000),
-    });
-    if (!res.ok) return null;
-    return (await res.json()) as OsrmRouteResp;
-  } catch {
-    return null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const res = await fetch(url, {
+        headers: { 'User-Agent': 'Kadvlak-Alerts-Builder/2.0' },
+        signal: AbortSignal.timeout(18000),
+      });
+      if (res.status === 429 && attempt === 0) {
+        await new Promise((r) => setTimeout(r, 900));
+        continue;
+      }
+      if (!res.ok) return null;
+      return (await res.json()) as OsrmRouteResp;
+    } catch {
+      if (attempt === 1) return null;
+    }
   }
+  return null;
+}
+
+interface ChunkedOsrmResult {
+  coords: [number, number][];
+  distanceMeters: number;
+  durationSeconds: number;
+  legs: Array<{ steps?: OsrmStep[] }>;
+}
+
+/**
+ * Routes arbitrarily long stop sequences through OSRM in overlapping chunks of <= 10 waypoints,
+ * so corridors with > 10 stops NEVER silently drop intermediate stations!
+ */
+async function queryOsrmChunked(coords: [number, number][]): Promise<ChunkedOsrmResult | null> {
+  if (coords.length < 2) return null;
+
+  const MAX_CHUNK = 10;
+  if (coords.length <= MAX_CHUNK) {
+    const resp = await queryOsrmSingle(coords);
+    const r = resp?.routes?.[0];
+    const pts = r?.geometry?.coordinates;
+    if (!pts || pts.length < 2) return null;
+    return {
+      coords: pts,
+      distanceMeters: r.distance ?? 0,
+      durationSeconds: r.duration ?? 0,
+      legs: r.legs ?? [],
+    };
+  }
+
+  const combinedCoords: [number, number][] = [];
+  const combinedLegs: Array<{ steps?: OsrmStep[] }> = [];
+  let totalDist = 0;
+  let totalDur = 0;
+
+  let start = 0;
+  while (start < coords.length - 1) {
+    const end = Math.min(coords.length - 1, start + MAX_CHUNK - 1);
+    const slice = coords.slice(start, end + 1);
+    const resp = await queryOsrmSingle(slice);
+    const r = resp?.routes?.[0];
+    const pts = r?.geometry?.coordinates;
+    if (!pts || pts.length < 2) return null;
+
+    for (let i = 0; i < pts.length; i++) {
+      if (combinedCoords.length > 0 && i === 0) continue;
+      combinedCoords.push(pts[i]);
+    }
+    totalDist += r.distance ?? 0;
+    totalDur += r.duration ?? 0;
+    if (r.legs) combinedLegs.push(...r.legs);
+    start = end;
+  }
+
+  return combinedCoords.length >= 2
+    ? {
+        coords: combinedCoords,
+        distanceMeters: totalDist,
+        durationSeconds: totalDur,
+        legs: combinedLegs,
+      }
+    : null;
+}
+
+/**
+ * Projects a target [lon, lat] onto the closest point along a polyline starting at `minIdx`,
+ * returning both the exact point ON the road segment and the nearest vertex index.
+ */
+function projectOntoPolyline(
+  targetLon: number,
+  targetLat: number,
+  poly: [number, number][],
+  minIdx = 0,
+): { lon: number; lat: number; routeIdx: number; distKm: number } {
+  const start = Math.max(0, Math.min(poly.length - 1, minIdx));
+  let bestDist = Infinity;
+  let bestLon = poly[start][0];
+  let bestLat = poly[start][1];
+  let bestIdx = start;
+
+  for (let i = start; i < poly.length - 1; i++) {
+    const [ax, ay] = poly[i];
+    const [bx, by] = poly[i + 1];
+    const dx = bx - ax;
+    const dy = by - ay;
+    const lenSq = dx * dx + dy * dy;
+    let t = 0;
+    if (lenSq > 0) {
+      t = Math.max(0, Math.min(1, ((targetLon - ax) * dx + (targetLat - ay) * dy) / lenSq));
+    }
+    const px = ax + t * dx;
+    const py = ay + t * dy;
+    const d = haversineKm(targetLat, targetLon, py, px);
+    if (d < bestDist) {
+      bestDist = d;
+      bestLon = px;
+      bestLat = py;
+      bestIdx = t >= 0.5 ? i + 1 : i;
+    }
+  }
+
+  // Also check last vertex directly if poly has 1 point
+  if (poly.length === 1) {
+    bestDist = haversineKm(targetLat, targetLon, poly[0][1], poly[0][0]);
+  }
+
+  const [rLon, rLat] = roundCoord5([bestLon, bestLat]);
+  return { lon: rLon, lat: rLat, routeIdx: bestIdx, distKm: bestDist };
 }
 
 export async function fetchOsrmPavedBusRoute(
   waypoints: StopRecord[],
-  snapCache: Map<string, [number, number]> = new Map(),
+  nearestCache: Map<string, NearestLookup> = new Map(),
+  busStopLocations?: string[],
 ): Promise<BusRouteCacheEntry | null> {
   if (waypoints.length < 2) return null;
 
-  let sampled = waypoints;
-  if (waypoints.length > 10) {
-    const step = (waypoints.length - 1) / 9;
-    sampled = [];
-    for (let i = 0; i < 10; i++) {
-      sampled.push(waypoints[Math.round(i * step)]);
+  const stopNotes = matchBusStopNotes(waypoints, busStopLocations);
+
+  interface PlannedStop {
+    index: number;
+    stop: StopRecord;
+    note?: string;
+    explicitMode: StopAccessMode;
+    resolvedMode: 'forecourt' | 'main_road';
+    roadCoord: [number, number];
+  }
+
+  const planned: PlannedStop[] = [];
+  for (let i = 0; i < waypoints.length; i++) {
+    const stop = waypoints[i];
+    const note = stopNotes.get(stop.id);
+    const explicitMode = classifyStopAccessMode(note);
+    const isEndpoint = i === 0 || i === waypoints.length - 1;
+    const { coord, resolvedMode } = await resolveStopRoadTarget(
+      stop,
+      explicitMode,
+      isEndpoint,
+      nearestCache,
+    );
+    planned.push({
+      index: i,
+      stop,
+      note,
+      explicitMode,
+      resolvedMode,
+      roadCoord: coord,
+    });
+  }
+
+  // Pass 1: Always route through start, end, and every forecourt station (never skip Ozalj, Duga Resa, etc.)
+  const includedIndices = new Set<number>([0, planned.length - 1]);
+  for (const p of planned) {
+    if (p.resolvedMode === 'forecourt') {
+      includedIndices.add(p.index);
     }
   }
 
-  // Snap every station off railway tracks onto its nearest named paved street
-  const snappedCoords: [number, number][] = [];
-  for (const s of sampled) {
-    snappedCoords.push(await snapStopToPavedStreet(s, snapCache));
-  }
+  const buildOrderedIncluded = () =>
+    planned.filter((p) => includedIndices.has(p.index));
 
-  let data = await queryOsrmRoute(snappedCoords);
-  let route = data?.routes?.[0];
+  let activePlan = buildOrderedIncluded();
+  let routed = await queryOsrmChunked(activePlan.map((p) => p.roadCoord));
+  if (!routed) return null;
 
-  // Safeguard: if any intermediate rural halt forced an unpaved farm-track detour (< 17 km/h unnamed),
-  // drop those rural off-road halts so the bus stays on the main paved highway!
-  if (route?.legs && snappedCoords.length > 2) {
-    const badIntermediateIndices = new Set<number>();
-    for (let i = 0; i < route.legs.length; i++) {
-      if (legHasUnpavedTrackDetour(route.legs[i])) {
-        if (i > 0) badIntermediateIndices.add(i);
-        if (i + 1 < snappedCoords.length - 1) badIntermediateIndices.add(i + 1);
+  // Safeguard on Pass 1: drop ONLY auto-classified intermediate stops if they caused an unpaved track detour
+  if (routed.legs.length > 0 && activePlan.length > 2) {
+    const badAutoStopIndices = new Set<number>();
+    for (let i = 0; i < routed.legs.length; i++) {
+      if (legHasUnpavedTrackDetour(routed.legs[i])) {
+        const left = activePlan[i];
+        const right = activePlan[i + 1];
+        if (left && left.index > 0 && left.explicitMode === 'auto') {
+          badAutoStopIndices.add(left.index);
+        }
+        if (right && right.index < planned.length - 1 && right.explicitMode === 'auto') {
+          badAutoStopIndices.add(right.index);
+        }
       }
     }
-    if (badIntermediateIndices.size > 0) {
-      const pruned = snappedCoords.filter((_, idx) => !badIntermediateIndices.has(idx));
-      if (pruned.length >= 2) {
-        const retry = await queryOsrmRoute(pruned);
-        if (retry?.routes?.[0]?.geometry?.coordinates?.length) {
-          route = retry.routes[0];
+    if (badAutoStopIndices.size > 0) {
+      for (const idx of badAutoStopIndices) {
+        includedIndices.delete(idx);
+        planned[idx].resolvedMode = 'main_road';
+      }
+      activePlan = buildOrderedIncluded();
+      const retry = await queryOsrmChunked(activePlan.map((p) => p.roadCoord));
+      if (retry) routed = retry;
+    }
+  }
+
+  // Pass 2: Check if Pass 1 highway bypassed any main_road stop by > 0.85 km (e.g. Zorkovac on ŽC3143)
+  const bypassedMainRoad: number[] = [];
+  for (const p of planned) {
+    if (includedIndices.has(p.index)) continue;
+    const proj = projectOntoPolyline(p.stop.lon, p.stop.lat, routed.coords, 0);
+    if (proj.distKm > 0.85) {
+      bypassedMainRoad.push(p.index);
+    }
+  }
+
+  if (bypassedMainRoad.length > 0) {
+    const pass2Set = new Set(includedIndices);
+    for (const idx of bypassedMainRoad) pass2Set.add(idx);
+    const pass2Plan = planned.filter((p) => pass2Set.has(p.index));
+    const pass2Routed = await queryOsrmChunked(pass2Plan.map((p) => p.roadCoord));
+    if (pass2Routed) {
+      // Only accept Pass 2 waypoints that don't introduce unpaved farm-track detours
+      const badPass2 = new Set<number>();
+      for (let i = 0; i < pass2Routed.legs.length; i++) {
+        if (legHasUnpavedTrackDetour(pass2Routed.legs[i])) {
+          const left = pass2Plan[i];
+          const right = pass2Plan[i + 1];
+          if (left && bypassedMainRoad.includes(left.index)) badPass2.add(left.index);
+          if (right && bypassedMainRoad.includes(right.index)) badPass2.add(right.index);
+        }
+      }
+      if (badPass2.size === 0) {
+        routed = pass2Routed;
+        activePlan = pass2Plan;
+      } else {
+        for (const idx of badPass2) pass2Set.delete(idx);
+        const cleanPass2Plan = planned.filter((p) => pass2Set.has(p.index));
+        if (cleanPass2Plan.length > activePlan.length) {
+          const retry2 = await queryOsrmChunked(cleanPass2Plan.map((p) => p.roadCoord));
+          if (retry2) {
+            routed = retry2;
+            activePlan = cleanPass2Plan;
+          }
         }
       }
     }
   }
 
-  const rawCoords = route?.geometry?.coordinates;
-  if (!rawCoords || rawCoords.length < 2) return null;
+  // Protected forecourt coordinates: stripNonStationSpurs will NEVER delete turn-ins to these stations!
+  const protectedForecourts = activePlan
+    .filter((p) => p.resolvedMode === 'forecourt')
+    .map((p) => p.roadCoord);
 
-  const cleaned = rdpSimplify(stripRoadSpurs(rawCoords), 0.00018).map(roundCoord);
+  const spurCleaned = stripNonStationSpurs(routed.coords, protectedForecourts);
+  // High-resolution curve fidelity (~3.8 m RDP tolerance, 1e5 ≈ 1.1 m coordinates)
+  const finalCoords = rdpSimplify(spurCleaned, 0.000035).map(roundCoord5);
+  const coords = finalCoords.length >= 2 ? finalCoords : routed.coords.map(roundCoord5);
+
+  // Extract monotonic per-stop boarding points along the final road geometry
+  const stopPoints: BusBoardingPoint[] = [];
+  let cursorIdx = 0;
+  for (const p of planned) {
+    const targetLon = p.resolvedMode === 'forecourt' ? p.roadCoord[0] : p.stop.lon;
+    const targetLat = p.resolvedMode === 'forecourt' ? p.roadCoord[1] : p.stop.lat;
+
+    // Search forward from cursorIdx; fall back to full polyline if a winding road bends slightly back
+    let proj = projectOntoPolyline(targetLon, targetLat, coords, cursorIdx);
+    if (proj.distKm > 1.5 && cursorIdx > 0) {
+      const fullProj = projectOntoPolyline(targetLon, targetLat, coords, 0);
+      if (fullProj.distKm + 0.3 < proj.distKm) {
+        proj = fullProj;
+      }
+    }
+    if (proj.routeIdx >= cursorIdx) {
+      cursorIdx = proj.routeIdx;
+    }
+
+    stopPoints.push({
+      stopId: p.stop.id,
+      stopName: p.stop.name,
+      lat: proj.lat,
+      lon: proj.lon,
+      mode: p.resolvedMode,
+      routeIdx: proj.routeIdx,
+      ...(p.note ? { note: p.note } : {}),
+    });
+  }
+
   return {
-    coords: cleaned.length >= 2 ? cleaned : rawCoords.map(roundCoord),
-    distanceKm: Math.round(((route!.distance ?? 0) / 1000) * 10) / 10,
-    durationMin: Math.round((route!.duration ?? 0) / 60),
+    coords,
+    stopPoints,
+    distanceKm: Math.round((routed.distanceMeters / 1000) * 10) / 10,
+    durationMin: Math.round(routed.durationSeconds / 60),
   };
 }
 
 /**
- * Resolves full ordered corridor stops + paved OSRM main-road bus geometry for a list of alerts.
- * Used identically by nightly GitHub Actions (`build-alerts.ts`) AND live 15-min Worker Cron (`sync.ts`).
+ * Resolves full ordered corridor stops + high-res station-aware OSRM bus geometry for a list of alerts.
+ * Used identically by nightly GitHub Actions (`build-alerts.ts`) AND live Worker sync (`sync.ts`).
  */
 export async function enrichAlertsWithCorridorsAndRoads(
   alerts: ServiceAlert[],
@@ -331,7 +745,7 @@ export async function enrichAlertsWithCorridorsAndRoads(
   maxFreshOsrmCalls = 25,
 ): Promise<{ busRoutesResolved: number; newCacheEntries: Map<string, BusRouteCacheEntry> }> {
   const stopAdj = buildStopAdjacency(bundle);
-  const snapCache = new Map<string, [number, number]>();
+  const nearestCache = new Map<string, NearestLookup>();
   const newCacheEntries = new Map<string, BusRouteCacheEntry>();
   let busRoutesResolved = 0;
   let freshCalls = 0;
@@ -368,16 +782,17 @@ export async function enrichAlertsWithCorridorsAndRoads(
 
     if (!alert.isReplacementBus) continue;
 
-    const cacheKey = alert.corridorStopIds.join('>');
+    const cacheKey = buildBusCorridorCacheKey(alert.corridorStopIds, alert.busStopLocations);
     let busGeom = existingBusCache.get(cacheKey);
     if (busGeom === undefined && freshCalls < maxFreshOsrmCalls) {
       freshCalls++;
       const busWaypoints = fullStopIndices.map((idx) => bundle.stops[idx]);
-      busGeom = await fetchOsrmPavedBusRoute(busWaypoints, snapCache);
+      busGeom = await fetchOsrmPavedBusRoute(busWaypoints, nearestCache, alert.busStopLocations);
       if (!busGeom) {
         busGeom = await fetchOsrmPavedBusRoute(
           keyIndices.map((idx) => bundle.stops[idx]),
-          snapCache,
+          nearestCache,
+          alert.busStopLocations,
         );
       }
       existingBusCache.set(cacheKey, busGeom);
@@ -386,6 +801,9 @@ export async function enrichAlertsWithCorridorsAndRoads(
 
     if (busGeom) {
       alert.busRouteCoords = busGeom.coords;
+      if (busGeom.stopPoints && busGeom.stopPoints.length > 0) {
+        alert.busStopPoints = busGeom.stopPoints;
+      }
       alert.busDistanceKm = busGeom.distanceKm;
       alert.busDurationMin = busGeom.durationMin;
       busRoutesResolved++;

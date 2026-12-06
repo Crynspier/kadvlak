@@ -303,6 +303,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             const merged = liveAlerts.map((a) => {
               const match = a.corridor ? snapByCorridor.get(a.corridor) : undefined;
               if (!match) return a;
+              const liveHasV2Bus = Boolean(a.busStopPoints && a.busStopPoints.length > 0);
+              const snapHasV2Bus = Boolean(match.busStopPoints && match.busStopPoints.length > 0);
+              const useSnapBus = !liveHasV2Bus && snapHasV2Bus;
               return {
                 ...a,
                 corridorStopIds: a.corridorStopIds ?? match.corridorStopIds,
@@ -311,9 +314,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
                   a.busStopLocations && a.busStopLocations.length > 0
                     ? a.busStopLocations
                     : match.busStopLocations,
-                busRouteCoords: a.busRouteCoords ?? match.busRouteCoords,
-                busDistanceKm: a.busDistanceKm ?? match.busDistanceKm,
-                busDurationMin: a.busDurationMin ?? match.busDurationMin,
+                busRouteCoords: useSnapBus
+                  ? match.busRouteCoords
+                  : a.busRouteCoords ?? match.busRouteCoords,
+                busStopPoints: useSnapBus
+                  ? match.busStopPoints
+                  : a.busStopPoints ?? match.busStopPoints,
+                busDistanceKm: useSnapBus
+                  ? match.busDistanceKm ?? a.busDistanceKm
+                  : a.busDistanceKm ?? match.busDistanceKm,
+                busDurationMin: useSnapBus
+                  ? match.busDurationMin ?? a.busDurationMin
+                  : a.busDurationMin ?? match.busDurationMin,
               };
             });
             setAlerts(merged);

@@ -6,6 +6,7 @@ import { formatMinutesHHMM, getZagrebExactMinutes } from '../../lib/transit/cale
 import { splitRailAndBusForSlice } from '../../lib/transit/geometry';
 import { getAllActiveTrains } from '../../lib/transit/position';
 import { matchAlertsForTrip } from '../../lib/transit/raptor';
+import type { BusBoardingPoint } from '../../lib/transit/types';
 import { RailMap, type MapRouteStop } from '../components/RailMap';
 import { useApp } from '../context/AppContext';
 
@@ -76,6 +77,7 @@ export function MapPage() {
       return {
         highlightLines: [] as [number, number][][],
         busLines: [] as [number, number][][],
+        busBoardingPoints: [] as BusBoardingPoint[],
         contextLines: [] as [number, number][][],
         stops: [] as MapRouteStop[],
       };
@@ -85,6 +87,7 @@ export function MapPage() {
       return {
         highlightLines: [] as [number, number][][],
         busLines: [] as [number, number][][],
+        busBoardingPoints: [] as BusBoardingPoint[],
         contextLines: [] as [number, number][][],
         stops: [] as MapRouteStop[],
       };
@@ -114,6 +117,7 @@ export function MapPage() {
     return {
       highlightLines: split.highlightLines,
       busLines: split.busLines,
+      busBoardingPoints: split.busBoardingPoints,
       contextLines: split.contextLines,
       stops: routeStops,
     };
@@ -175,6 +179,7 @@ export function MapPage() {
           stops={selectedRouteOverlay.stops}
           highlightLines={selectedRouteOverlay.highlightLines}
           busLines={selectedRouteOverlay.busLines}
+          busBoardingPoints={selectedRouteOverlay.busBoardingPoints}
           contextLines={selectedRouteOverlay.contextLines}
           hasBusRouteLegend={selectedRouteOverlay.busLines.length > 0}
           hasContextLegend={selectedRouteOverlay.contextLines.length > 0}

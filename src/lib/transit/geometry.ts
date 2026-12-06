@@ -1,4 +1,4 @@
-import type { ScheduleBundle, ServiceAlert } from './types';
+import type { BusBoardingPoint, ScheduleBundle, ServiceAlert } from './types';
 
 export type RailSegmentsMap = Record<string, [number, number][]>;
 
@@ -89,35 +89,59 @@ export function interpolateAlongPolyline(
 
 /**
  * Slices an OSRM main-road bus polyline strictly between the first and last overlapping stops
- * of a specific train or journey leg, so wider corridor bus lines never dangle into unrelated towns.
+ * of a specific train or journey leg, using exact precomputed stop anchors when available.
  */
 export function sliceBusRoadToStops(
   bundle: ScheduleBundle,
   busCoords: [number, number][],
   overlapStopIndices: number[],
+  busStopPoints?: BusBoardingPoint[],
 ): [number, number][] {
   if (overlapStopIndices.length < 2 || busCoords.length < 2) return [];
   const first = bundle.stops[overlapStopIndices[0]];
   const last = bundle.stops[overlapStopIndices[overlapStopIndices.length - 1]];
   if (!first || !last) return [];
 
-  let bestA = 0;
-  let minA = Infinity;
-  let bestB = busCoords.length - 1;
-  let minB = Infinity;
-  for (let k = 0; k < busCoords.length; k++) {
-    const [lon, lat] = busCoords[k];
-    const dA = (lat - first.lat) ** 2 + (lon - first.lon) ** 2;
-    if (dA < minA) {
-      minA = dA;
-      bestA = k;
-    }
-    const dB = (lat - last.lat) ** 2 + (lon - last.lon) ** 2;
-    if (dB < minB) {
-      minB = dB;
-      bestB = k;
+  let bestA: number | null = null;
+  let bestB: number | null = null;
+
+  if (busStopPoints && busStopPoints.length > 0) {
+    const anchorA = busStopPoints.find((p) => p.stopId === first.id);
+    const anchorB = busStopPoints.find((p) => p.stopId === last.id);
+    if (
+      anchorA &&
+      anchorB &&
+      anchorA.routeIdx >= 0 &&
+      anchorA.routeIdx < busCoords.length &&
+      anchorB.routeIdx >= 0 &&
+      anchorB.routeIdx < busCoords.length &&
+      anchorA.routeIdx !== anchorB.routeIdx
+    ) {
+      bestA = anchorA.routeIdx;
+      bestB = anchorB.routeIdx;
     }
   }
+
+  if (bestA === null || bestB === null) {
+    let minA = Infinity;
+    let minB = Infinity;
+    bestA = 0;
+    bestB = busCoords.length - 1;
+    for (let k = 0; k < busCoords.length; k++) {
+      const [lon, lat] = busCoords[k];
+      const dA = (lat - first.lat) ** 2 + (lon - first.lon) ** 2;
+      if (dA < minA) {
+        minA = dA;
+        bestA = k;
+      }
+      const dB = (lat - last.lat) ** 2 + (lon - last.lon) ** 2;
+      if (dB < minB) {
+        minB = dB;
+        bestB = k;
+      }
+    }
+  }
+
   if (bestA === bestB) return [];
   return bestA < bestB
     ? busCoords.slice(bestA, bestB + 1)
@@ -130,6 +154,7 @@ export function sliceBusRoadToStops(
  * - busLines: main-road OSRM bus routes clipped strictly to this slice's overlap (Amber), or muted when forceMuted=true
  * - contextLines: closed railway sections under buses, or any out-of-scope approach/continuation
  * - busStopIds: set of stop IDs inside this slice served by replacement bus
+ * - busBoardingPoints: exact per-stop bus boarding locations & HŽPP pickup notes for overlapping stops
  */
 export function splitRailAndBusForSlice(
   bundle: ScheduleBundle,
@@ -142,14 +167,17 @@ export function splitRailAndBusForSlice(
   busLines: [number, number][][];
   contextLines: [number, number][][];
   busStopIds: Set<string>;
+  busBoardingPoints: BusBoardingPoint[];
 } {
   const highlightLines: [number, number][][] = [];
   const busLines: [number, number][][] = [];
   const contextLines: [number, number][][] = [];
   const busStopIds = new Set<string>();
+  const busBoardingPoints: BusBoardingPoint[] = [];
+  const seenBoardingStopIds = new Set<string>();
 
   if (stopSlice.length < 2) {
-    return { highlightLines, busLines, contextLines, busStopIds };
+    return { highlightLines, busLines, contextLines, busStopIds, busBoardingPoints };
   }
 
   const sliceStopIdList = stopSlice.map((idx) => bundle.stops[idx]?.id ?? '');
@@ -173,13 +201,29 @@ export function splitRailAndBusForSlice(
     );
     if (!newStopFound) continue;
 
+    const overlapIdSet = new Set<string>();
     for (const idx of overlapIndices) {
       const sid = bundle.stops[idx]?.id ?? '';
       busStopIds.add(sid);
       coveredBusStopIds.add(sid);
+      overlapIdSet.add(sid);
     }
 
-    const clippedBus = sliceBusRoadToStops(bundle, a.busRouteCoords, overlapIndices);
+    if (!forceMuted && a.busStopPoints && a.busStopPoints.length > 0) {
+      for (const bp of a.busStopPoints) {
+        if (overlapIdSet.has(bp.stopId) && !seenBoardingStopIds.has(bp.stopId)) {
+          seenBoardingStopIds.add(bp.stopId);
+          busBoardingPoints.push(bp);
+        }
+      }
+    }
+
+    const clippedBus = sliceBusRoadToStops(
+      bundle,
+      a.busRouteCoords,
+      overlapIndices,
+      a.busStopPoints,
+    );
     if (clippedBus.length >= 2) {
       if (forceMuted) contextLines.push(clippedBus);
       else busLines.push(clippedBus);
@@ -193,7 +237,7 @@ export function splitRailAndBusForSlice(
       if (forceMuted) contextLines.push(coords);
       else highlightLines.push(coords);
     }
-    return { highlightLines, busLines, contextLines, busStopIds };
+    return { highlightLines, busLines, contextLines, busStopIds, busBoardingPoints };
   }
 
   let curRun: number[] = [stopSlice[0]];
@@ -221,5 +265,5 @@ export function splitRailAndBusForSlice(
     else highlightLines.push(tailCoords);
   }
 
-  return { highlightLines, busLines, contextLines, busStopIds };
+  return { highlightLines, busLines, contextLines, busStopIds, busBoardingPoints };
 }

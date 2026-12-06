@@ -5,6 +5,10 @@ import {
 import { parseHzppInfoHtml } from '../lib/alerts/hzppParser';
 import { createRealtimeProvider } from '../lib/realtime/provider';
 import { getZagrebNow } from '../lib/transit/calendar';
+import {
+  deserializeBusRouteFromStorage,
+  serializeBusRouteForStorage,
+} from '../lib/transit/polyline';
 import type { LiveTrainTelemetry, ScheduleBundle, ServiceAlert } from '../lib/transit/types';
 
 export interface WorkerEnv {
@@ -56,11 +60,15 @@ export async function runAlertsAndRealtimeSync(env: WorkerEnv): Promise<SyncResu
             ).all();
             for (const row of cachedRows.results ?? []) {
               const r = row as Record<string, unknown>;
-              existingCache.set(String(r.corridor_key), {
-                coords: JSON.parse(String(r.bus_route_coords_json || '[]')) as [number, number][],
-                distanceKm: Number(r.bus_distance_km ?? 0),
-                durationMin: Number(r.bus_duration_min ?? 0),
-              });
+              const decoded = deserializeBusRouteFromStorage(r.bus_route_coords_json);
+              if (decoded.coords && decoded.coords.length >= 2) {
+                existingCache.set(String(r.corridor_key), {
+                  coords: decoded.coords,
+                  ...(decoded.stopPoints ? { stopPoints: decoded.stopPoints } : {}),
+                  distanceKm: Number(r.bus_distance_km ?? 0),
+                  durationMin: Number(r.bus_duration_min ?? 0),
+                });
+              }
             }
           } catch {
             // corridor_bus_cache may not exist yet before migration 0002
@@ -133,7 +141,9 @@ export async function runAlertsAndRealtimeSync(env: WorkerEnv): Promise<SyncResu
               JSON.stringify(a.corridorStopIds ?? []),
               JSON.stringify(a.corridorStopNames ?? []),
               JSON.stringify(a.busStopLocations ?? []),
-              a.busRouteCoords ? JSON.stringify(a.busRouteCoords) : null,
+              a.busRouteCoords
+                ? serializeBusRouteForStorage(a.busRouteCoords, a.busStopPoints)
+                : null,
               a.busDistanceKm ?? null,
               a.busDurationMin ?? null,
             ),
@@ -227,7 +237,7 @@ export async function runAlertsAndRealtimeSync(env: WorkerEnv): Promise<SyncResu
                 updated_at = excluded.updated_at`,
             ).bind(
               key,
-              JSON.stringify(entry.coords),
+              serializeBusRouteForStorage(entry.coords, entry.stopPoints),
               entry.distanceKm,
               entry.durationMin,
               nowIso,

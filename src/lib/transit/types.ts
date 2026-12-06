@@ -73,6 +73,19 @@ export type TrainRunState = 'running' | 'upcoming' | 'finished' | 'not_running_t
 
 export type TransferRiskLevel = 'safe' | 'tight' | 'risky' | 'missed';
 
+export interface BusBoardingPoint {
+  stopId: string;
+  stopName: string;
+  lat: number;
+  lon: number;
+  /** 'forecourt' = bus enters station street/building; 'main_road' = bus stops on nearby highway/bus bay */
+  mode: 'forecourt' | 'main_road';
+  /** Vertex index on ServiceAlert.busRouteCoords for exact route slicing & live bus motion */
+  routeIdx: number;
+  /** HŽPP published bus pickup note when available */
+  note?: string;
+}
+
 export interface ServiceAlert {
   id: string;
   category: 'daily' | 'works' | 'disruption';
@@ -95,6 +108,8 @@ export interface ServiceAlert {
   busStopLocations?: string[];
   /** Real road route for replacement bus (OSRM driving geometry), side-by-side with muted rail */
   busRouteCoords?: [number, number][];
+  /** Exact per-stop bus boarding locations & indices along busRouteCoords */
+  busStopPoints?: BusBoardingPoint[];
   /** Driving distance (km) & duration (min) for replacement bus route */
   busDistanceKm?: number | null;
   busDurationMin?: number | null;

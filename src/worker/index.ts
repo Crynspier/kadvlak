@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import { parseHzppInfoHtml } from '../lib/alerts/hzppParser';
 import { createRealtimeProvider } from '../lib/realtime/provider';
+import { deserializeBusRouteFromStorage } from '../lib/transit/polyline';
 import type { CorridorStat, ServiceAlert, TrainDelayHistory } from '../lib/transit/types';
 import { runAlertsAndRealtimeSync, type WorkerEnv } from './sync';
 
@@ -69,7 +70,9 @@ function rowToAlert(row: Record<string, unknown>): ServiceAlert {
   const corridorStopIds = safeJsonArray<string>(row.corridor_stop_ids_json);
   const corridorStopNames = safeJsonArray<string>(row.corridor_stop_names_json);
   const busStopLocations = safeJsonArray<string>(row.bus_stop_locations_json);
-  const busRouteCoords = safeJsonArray<[number, number]>(row.bus_route_coords_json);
+  const decodedBus = deserializeBusRouteFromStorage(row.bus_route_coords_json);
+  const busRouteCoords = decodedBus.coords;
+  const busStopPoints = decodedBus.stopPoints;
 
   return {
     id: String(row.id),
@@ -87,6 +90,7 @@ function rowToAlert(row: Record<string, unknown>): ServiceAlert {
     ...(corridorStopNames ? { corridorStopNames } : {}),
     ...(busStopLocations ? { busStopLocations } : {}),
     ...(busRouteCoords ? { busRouteCoords } : {}),
+    ...(busStopPoints ? { busStopPoints } : {}),
     ...(row.bus_distance_km !== null && row.bus_distance_km !== undefined
       ? { busDistanceKm: Number(row.bus_distance_km) }
       : {}),

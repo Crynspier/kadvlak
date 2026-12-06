@@ -14,6 +14,7 @@ import {
 } from './geometry';
 import { computeSliceDistanceKm, haversineKm, matchAlertsForTrip } from './raptor';
 import type {
+  BusBoardingPoint,
   CompactTrip,
   DataProvenance,
   LiveTrainTelemetry,
@@ -101,8 +102,30 @@ function sliceBusRoadBetweenStops(
   lonA: number,
   latB: number,
   lonB: number,
+  stopIdA?: string,
+  stopIdB?: string,
+  busStopPoints?: BusBoardingPoint[],
 ): [number, number][] | null {
   if (busCoords.length < 2) return null;
+
+  if (stopIdA && stopIdB && busStopPoints && busStopPoints.length > 0) {
+    const anchorA = busStopPoints.find((p) => p.stopId === stopIdA);
+    const anchorB = busStopPoints.find((p) => p.stopId === stopIdB);
+    if (
+      anchorA &&
+      anchorB &&
+      anchorA.routeIdx >= 0 &&
+      anchorA.routeIdx < busCoords.length &&
+      anchorB.routeIdx >= 0 &&
+      anchorB.routeIdx < busCoords.length &&
+      anchorA.routeIdx !== anchorB.routeIdx
+    ) {
+      return anchorA.routeIdx < anchorB.routeIdx
+        ? busCoords.slice(anchorA.routeIdx, anchorB.routeIdx + 1)
+        : busCoords.slice(anchorB.routeIdx, anchorA.routeIdx + 1).reverse();
+    }
+  }
+
   let bestA = 0;
   let minA = Infinity;
   let bestB = 0;
@@ -288,6 +311,9 @@ export function computeTrainSnapshot(
                 cur.lon,
                 next.lat,
                 next.lon,
+                cur.stopId,
+                next.stopId,
+                a.busStopPoints,
               );
               if (segPolyline) break;
             }

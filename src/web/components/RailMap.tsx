@@ -3,8 +3,27 @@ import { X } from 'lucide-react';
 import maplibregl from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import type { ActiveMapTrain } from '../../lib/transit/position';
-import type { RailNetworkGeoJSON, TransferRiskLevel } from '../../lib/transit/types';
+import type {
+  BusBoardingPoint,
+  RailNetworkGeoJSON,
+  TransferRiskLevel,
+} from '../../lib/transit/types';
 import type { Theme } from '../context/AppContext';
+
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function approxDistMeters(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  const dLat = (lat2 - lat1) * 111_320;
+  const dLon = (lon2 - lon1) * 111_320 * Math.cos(((lat1 + lat2) * Math.PI) / 360);
+  return Math.hypot(dLat, dLon);
+}
 
 export interface MapRouteStop {
   id: string;
@@ -47,6 +66,8 @@ interface RailMapProps {
   contextLines?: [number, number][][];
   /** Temporary replacement bus road routes (animated Amber side-by-side with muted rail) */
   busLines?: [number, number][][];
+  /** Exact per-stop replacement bus boarding points (forecourt vs main-road highway pickup) */
+  busBoardingPoints?: BusBoardingPoint[];
   /** Convenience single-line alias for highlightLines */
   highlightCoords?: [number, number][];
   /** Change this key only when bounds should refit (prevents jitter during 1s live motion!) */
@@ -94,6 +115,7 @@ export function RailMap({
   highlightLines,
   contextLines,
   busLines,
+  busBoardingPoints = [],
   highlightCoords,
   fitKey,
   transferStops = [],
@@ -124,12 +146,14 @@ export function RailMap({
 
   const latestProps = useRef({
     theme,
+    lang,
     railNetwork,
     trains,
     stops,
     highlightLines: resolvedHighlightLines,
     contextLines: resolvedContextLines,
     busLines: resolvedBusLines,
+    busBoardingPoints,
     transferStops,
     lastStopCoord,
     userLocation,
@@ -137,12 +161,14 @@ export function RailMap({
   });
   latestProps.current = {
     theme,
+    lang,
     railNetwork,
     trains,
     stops,
     highlightLines: resolvedHighlightLines,
     contextLines: resolvedContextLines,
     busLines: resolvedBusLines,
+    busBoardingPoints,
     transferStops,
     lastStopCoord,
     userLocation,
@@ -174,12 +200,14 @@ export function RailMap({
   const syncDataLayers = (map: maplibregl.Map) => {
     const {
       theme: curTheme,
+      lang: curLang,
       railNetwork: curNet,
       trains: curTrains,
       stops: curStops,
       highlightLines: curHighlights,
       contextLines: curContexts,
       busLines: curBuses,
+      busBoardingPoints: curBoardingPoints,
       transferStops: curTransfers,
       lastStopCoord: curLastStop,
       userLocation: curUser,
@@ -347,19 +375,134 @@ export function RailMap({
     }
 
     // 4. All stops & small halts along selected route with crisp labels
+    const boardingByStopId = new Map<string, BusBoardingPoint>();
+    for (const bp of curBoardingPoints) {
+      boardingByStopId.set(bp.stopId, bp);
+    }
+
     const stopsData: GeoJsonCollection = {
       type: 'FeatureCollection',
-      features: curStops.map((s) => ({
+      features: curStops.map((s) => {
+        const bp = boardingByStopId.get(s.id);
+        return {
+          type: 'Feature',
+          properties: {
+            id: s.id,
+            name: s.name,
+            timeLabel: s.timeLabel ?? '',
+            busNote: bp?.note ?? '',
+            busMode: bp?.mode ?? '',
+            status: s.outOfScope ? 'out' : s.status ?? 'upcoming',
+            isEndpoint: s.isEndpoint ? 1 : 0,
+          },
+          geometry: { type: 'Point', coordinates: [s.lon, s.lat] },
+        };
+      }),
+    };
+
+    // 4b. Displaced main-road bus boarding stops + subtle connector lines to their rail halts
+    const railStopById = new Map(curStops.map((s) => [s.id, s]));
+    const displacedBoarding = curBoardingPoints.filter((bp) => {
+      const rs = railStopById.get(bp.stopId);
+      if (!rs) return bp.mode === 'main_road';
+      return approxDistMeters(rs.lat, rs.lon, bp.lat, bp.lon) > 65;
+    });
+
+    const busConnectorData: GeoJsonCollection = {
+      type: 'FeatureCollection',
+      features: displacedBoarding
+        .map((bp) => {
+          const rs = railStopById.get(bp.stopId);
+          if (!rs) return null;
+          return {
+            type: 'Feature' as const,
+            properties: { name: bp.stopName },
+            geometry: {
+              type: 'LineString' as const,
+              coordinates: [
+                [rs.lon, rs.lat],
+                [bp.lon, bp.lat],
+              ] as [number, number][],
+            },
+          };
+        })
+        .filter((f): f is NonNullable<typeof f> => f !== null),
+    };
+
+    if (!map.getSource('bus-boarding-connectors')) {
+      map.addSource('bus-boarding-connectors', { type: 'geojson', data: busConnectorData });
+      map.addLayer({
+        id: 'bus-boarding-connector-line',
+        type: 'line',
+        source: 'bus-boarding-connectors',
+        minzoom: 11,
+        layout: {
+          'line-cap': 'round',
+        },
+        paint: {
+          'line-color': isDark ? '#F59E0B' : '#B45309',
+          'line-width': 1.4,
+          'line-opacity': 0.55,
+          'line-dasharray': [1.5, 2],
+        },
+      });
+    } else {
+      (map.getSource('bus-boarding-connectors') as maplibregl.GeoJSONSource).setData(
+        busConnectorData,
+      );
+    }
+
+    const busBoardingData: GeoJsonCollection = {
+      type: 'FeatureCollection',
+      features: displacedBoarding.map((bp) => ({
         type: 'Feature',
         properties: {
-          name: s.name,
-          timeLabel: s.timeLabel ?? '',
-          status: s.outOfScope ? 'out' : s.status ?? 'upcoming',
-          isEndpoint: s.isEndpoint ? 1 : 0,
+          stopId: bp.stopId,
+          name: bp.stopName,
+          label: `${curLang === 'hr' ? 'Bus' : 'Bus'} · ${bp.stopName}`,
+          note: bp.note ?? '',
+          mode: bp.mode,
         },
-        geometry: { type: 'Point', coordinates: [s.lon, s.lat] },
+        geometry: { type: 'Point', coordinates: [bp.lon, bp.lat] },
       })),
     };
+
+    if (!map.getSource('bus-boarding-stops')) {
+      map.addSource('bus-boarding-stops', { type: 'geojson', data: busBoardingData });
+      map.addLayer({
+        id: 'bus-boarding-dots',
+        type: 'circle',
+        source: 'bus-boarding-stops',
+        paint: {
+          'circle-radius': 4.8,
+          'circle-color': isDark ? '#F59E0B' : '#D97706',
+          'circle-stroke-width': 2,
+          'circle-stroke-color': isDark ? '#111214' : '#F6F5F0',
+        },
+      });
+      map.addLayer({
+        id: 'bus-boarding-labels',
+        type: 'symbol',
+        source: 'bus-boarding-stops',
+        minzoom: 13.2,
+        layout: {
+          'text-field': ['get', 'label'],
+          'text-font': ['Noto Sans Regular'],
+          'text-size': 10,
+          'text-offset': [0, -1.15],
+          'text-anchor': 'bottom',
+          'text-allow-overlap': false,
+          'text-optional': true,
+        },
+        paint: {
+          'text-color': isDark ? '#FCD34D' : '#92400E',
+          'text-halo-color': isDark ? '#111214' : '#F6F5F0',
+          'text-halo-width': 1.5,
+        },
+      });
+    } else {
+      (map.getSource('bus-boarding-stops') as maplibregl.GeoJSONSource).setData(busBoardingData);
+    }
 
     if (!map.getSource('route-stops')) {
       map.addSource('route-stops', { type: 'geojson', data: stopsData });
@@ -686,20 +829,55 @@ export function RailMap({
       const feat = e.features?.[0];
       if (!feat || feat.geometry.type !== 'Point') return;
       const coords = feat.geometry.coordinates as [number, number];
-      const name = String(feat.properties?.name ?? '');
-      const timeLabel = String(feat.properties?.timeLabel ?? '');
+      const name = escapeHtml(String(feat.properties?.name ?? ''));
+      const timeLabel = escapeHtml(String(feat.properties?.timeLabel ?? ''));
+      const busNote = escapeHtml(String(feat.properties?.busNote ?? ''));
+      const curLang = latestProps.current.lang;
       if (popupRef.current) popupRef.current.remove();
-      popupRef.current = new maplibregl.Popup({ closeButton: false, offset: 10 })
+      popupRef.current = new maplibregl.Popup({ closeButton: false, offset: 10, maxWidth: '280px' })
         .setLngLat(coords)
         .setHTML(
-          `<div style="font-family:var(--font-sans);font-size:12px;color:#111214;padding:2px 4px;"><strong>${name}</strong>${
-            timeLabel ? ` <span style="font-family:var(--font-mono);margin-left:6px;">${timeLabel}</span>` : ''
-          }</div>`,
+          `<div style="font-family:var(--font-sans);font-size:12px;color:#111214;padding:2px 4px;line-height:1.35;">` +
+            `<div><strong>${name}</strong>${
+              timeLabel ? ` <span style="font-family:var(--font-mono);margin-left:6px;">${timeLabel}</span>` : ''
+            }</div>` +
+            (busNote
+              ? `<div style="margin-top:4px;font-size:11px;color:#92400E;"><strong>${
+                  curLang === 'hr' ? 'Autobus:' : 'Bus:'
+                }</strong> ${busNote}</div>`
+              : '') +
+            `</div>`,
         )
         .addTo(map);
     });
 
-    for (const layer of ['active-trains-dots', 'route-stops-dots']) {
+    map.on('click', 'bus-boarding-dots', (e) => {
+      const feat = e.features?.[0];
+      if (!feat || feat.geometry.type !== 'Point') return;
+      const coords = feat.geometry.coordinates as [number, number];
+      const name = escapeHtml(String(feat.properties?.name ?? ''));
+      const note = escapeHtml(String(feat.properties?.note ?? ''));
+      const curLang = latestProps.current.lang;
+      const titleLabel =
+        curLang === 'hr' ? 'Stajalište zamjenskog autobusa' : 'Replacement bus boarding';
+      const fallbackNote =
+        curLang === 'hr'
+          ? 'Autobus staje na glavnoj cesti u blizini stajališta.'
+          : 'Bus stops on the main road near the rail halt.';
+      if (popupRef.current) popupRef.current.remove();
+      popupRef.current = new maplibregl.Popup({ closeButton: false, offset: 10, maxWidth: '280px' })
+        .setLngLat(coords)
+        .setHTML(
+          `<div style="font-family:var(--font-sans);font-size:12px;color:#111214;padding:2px 4px;line-height:1.35;">` +
+            `<div style="font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:0.03em;color:#B45309;">${titleLabel}</div>` +
+            `<div style="font-weight:700;margin-top:2px;">${name}</div>` +
+            `<div style="margin-top:3px;font-size:11px;color:#334155;">${note || fallbackNote}</div>` +
+            `</div>`,
+        )
+        .addTo(map);
+    });
+
+    for (const layer of ['active-trains-dots', 'route-stops-dots', 'bus-boarding-dots']) {
       map.on('mouseenter', layer, () => {
         map.getCanvas().style.cursor = 'pointer';
       });
@@ -709,10 +887,17 @@ export function RailMap({
     }
 
     mapRef.current = map;
+    if (import.meta.env.DEV) {
+      (window as unknown as { __kadvlakMap?: maplibregl.Map }).__kadvlakMap = map;
+    }
     return () => {
       loadedRef.current = false;
       if (dashTimer !== null) window.clearInterval(dashTimer);
       if (popupRef.current) popupRef.current.remove();
+      if (import.meta.env.DEV) {
+        const w = window as unknown as { __kadvlakMap?: maplibregl.Map };
+        if (w.__kadvlakMap === map) delete w.__kadvlakMap;
+      }
       map.remove();
       mapRef.current = null;
     };
@@ -724,12 +909,14 @@ export function RailMap({
     if (!map || !loadedRef.current) return;
     syncDataLayers(map);
   }, [
+    lang,
     railNetwork,
     trains,
     stops,
     resolvedHighlightLines,
     resolvedContextLines,
     resolvedBusLines,
+    busBoardingPoints,
     transferStops,
     lastStopCoord,
     userLocation,

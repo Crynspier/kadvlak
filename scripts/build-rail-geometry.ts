@@ -57,7 +57,7 @@ function rdpSimplify(coords: [number, number][], epsilon: number): [number, numb
   return [first, last];
 }
 
-/** Remove acute station-yard reversal spikes (> 130 deg turn over short segments) */
+/** Remove acute station-yard reversal spikes (> 133 deg turn over short segments) */
 function stripYardSpikes(coords: [number, number][]): [number, number][] {
   if (coords.length <= 3) return coords;
   const out: [number, number][] = [coords[0]];
@@ -73,33 +73,11 @@ function stripYardSpikes(coords: [number, number][]): [number, number][] {
     const l2 = Math.hypot(v2x, v2y);
     if (l1 < 1e-6 || l2 < 1e-6) continue;
     const cos = (v1x * v2x + v1y * v2y) / (l1 * l2);
-    // Drop sharp hairpins inside multi-track station yards
-    if (cos < -0.55 && Math.min(l1, l2) < 0.008) continue;
+    // Drop sharp hairpins inside multi-track station yards without touching real curves
+    if (cos < -0.68 && Math.min(l1, l2) < 0.004) continue;
     out.push(cur);
   }
   out.push(coords[coords.length - 1]);
-  return out;
-}
-
-/** Single-pass Chaikin corner smoothing for silky curves through station throats */
-function chaikinSmooth(coords: [number, number][]): [number, number][] {
-  if (coords.length <= 2) return coords.map(roundCoord);
-  const out: [number, number][] = [roundCoord(coords[0])];
-  for (let i = 0; i < coords.length - 1; i++) {
-    const p0 = coords[i];
-    const p1 = coords[i + 1];
-    const segLen = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]);
-    // Only subdivide tighter bends/station approaches; leave long straight mainline runs crisp
-    if (segLen < 0.015) {
-      out.push(roundCoord([p0[0] * 0.75 + p1[0] * 0.25, p0[1] * 0.75 + p1[1] * 0.25]));
-      out.push(roundCoord([p0[0] * 0.25 + p1[0] * 0.75, p0[1] * 0.25 + p1[1] * 0.75]));
-    } else {
-      out.push(roundCoord(p1));
-    }
-  }
-  const end = roundCoord(coords[coords.length - 1]);
-  const last = out[out.length - 1];
-  if (last[0] !== end[0] || last[1] !== end[1]) out.push(end);
   return out;
 }
 
@@ -175,9 +153,9 @@ function buildSnappedSegments(
   bundle: ScheduleBundle,
   lines: RawLineFeature[],
 ): { segments: Record<string, [number, number][]>; snappedStops: Array<[number, number] | null> } {
-  // ~22m quantization grid keeps parallel station tracks cleanly unified without merging separate lines
+  // Exact 1e5 (~1.1 m) OSM vertex keys preserve true railway curvature pixel-for-pixel against basemap tiles
   const keyOf = (lon: number, lat: number) =>
-    `${Math.round(lon * 4500)},${Math.round(lat * 4500)}`;
+    `${Math.round(lon * 1e5)},${Math.round(lat * 1e5)}`;
 
   const nodeCoords: [number, number][] = [];
   const keyToNode = new Map<string, number>();
@@ -197,24 +175,79 @@ function buildSnappedSegments(
 
   for (const line of lines) {
     // Slightly prefer main/branch tracks over unlabeled crossover tracks
-    const penaltyFactor = line.usage === 'main' ? 1.0 : line.usage === 'branch' ? 1.04 : 1.15;
+    const penaltyFactor = line.usage === 'main' ? 1.0 : line.usage === 'branch' ? 1.03 : 1.12;
     let prev = getOrAddNode(line.coords[0][0], line.coords[0][1]);
     for (let i = 1; i < line.coords.length; i++) {
-      const cur = getOrAddNode(line.coords[i][0], line.coords[i][1]);
-      if (cur !== prev) {
-        const d = haversineKm(
-          nodeCoords[prev][1],
-          nodeCoords[prev][0],
-          nodeCoords[cur][1],
-          nodeCoords[cur][0],
-        );
-        const w = d * penaltyFactor;
-        adj[prev].push({ to: cur, dist: d, weight: w });
-        adj[cur].push({ to: prev, dist: d, weight: w });
+      const [lonA, latA] = line.coords[i - 1];
+      const [lonB, latB] = line.coords[i];
+      const segKm = haversineKm(latA, lonA, latB, lonB);
+      // Subdivide long straight OSM edges (> 60 m) so stations on straight tracks snap
+      // perpendicularly at their exact position rather than sliding to distant OSM vertices.
+      // Collinear intermediate nodes collapse cleanly during RDP simplification.
+      const subSteps = segKm > 0.06 ? Math.min(200, Math.ceil(segKm / 0.06)) : 1;
+      for (let step = 1; step <= subSteps; step++) {
+        const t = step / subSteps;
+        const lon = lonA + (lonB - lonA) * t;
+        const lat = latA + (latB - latA) * t;
+        const cur = getOrAddNode(lon, lat);
+        if (cur !== prev) {
+          const d = haversineKm(
+            nodeCoords[prev][1],
+            nodeCoords[prev][0],
+            nodeCoords[cur][1],
+            nodeCoords[cur][0],
+          );
+          const w = d * penaltyFactor;
+          adj[prev].push({ to: cur, dist: d, weight: w });
+          adj[cur].push({ to: prev, dist: d, weight: w });
+        }
+        prev = cur;
       }
-      prev = cur;
     }
   }
+
+  // Add lightweight proximity bridge edges so parallel station tracks (<= 22 m) and OSM way-endpoint gaps
+  // (<= 45 m for degree-1 endpoints) connect cleanly without quantizing interior curve vertices!
+  const degree = adj.map((edges) => edges.length);
+  const bridgeBuckets = new Map<string, number[]>();
+  const bridgeCell = (lon: number, lat: number) =>
+    `${Math.floor(lon * 1500)},${Math.floor(lat * 1500)}`;
+  for (let i = 0; i < nodeCoords.length; i++) {
+    const [lon, lat] = nodeCoords[i];
+    const bk = bridgeCell(lon, lat);
+    let list = bridgeBuckets.get(bk);
+    if (!list) {
+      list = [];
+      bridgeBuckets.set(bk, list);
+    }
+    list.push(i);
+  }
+  let bridgeCount = 0;
+  for (let i = 0; i < nodeCoords.length; i++) {
+    const [lon, lat] = nodeCoords[i];
+    const bx = Math.floor(lon * 1500);
+    const by = Math.floor(lat * 1500);
+    const existingNeighbors = new Set(adj[i].map((e) => e.to));
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dy = -1; dy <= 1; dy++) {
+        const list = bridgeBuckets.get(`${bx + dx},${by + dy}`);
+        if (!list) continue;
+        for (const j of list) {
+          if (j <= i || existingNeighbors.has(j)) continue;
+          const maxBridgeKm = degree[i] <= 1 || degree[j] <= 1 ? 0.045 : 0.022;
+          const d = haversineKm(lat, lon, nodeCoords[j][1], nodeCoords[j][0]);
+          if (d <= maxBridgeKm) {
+            const w = d + 0.02;
+            adj[i].push({ to: j, dist: d, weight: w });
+            adj[j].push({ to: i, dist: d, weight: w });
+            existingNeighbors.add(j);
+            bridgeCount++;
+          }
+        }
+      }
+    }
+  }
+  console.log(`[rail] Built exact 1e5 graph (${nodeCoords.length} nodes, ${bridgeCount} station-track bridges).`);
 
   const buckets = new Map<string, number[]>();
   const bucketKey = (lon: number, lat: number) =>
@@ -231,7 +264,7 @@ function buildSnappedSegments(
     list.push(i);
   }
 
-  const findNearestNodes = (lon: number, lat: number, maxKm = 2.5, limit = 5): number[] => {
+  const findNearestNodes = (lon: number, lat: number, maxKm = 2.5, limit = 8): number[] => {
     const bx = Math.floor(lon * 20);
     const by = Math.floor(lat * 20);
     const cands: Array<{ id: number; d: number }> = [];
@@ -250,7 +283,7 @@ function buildSnappedSegments(
     return cands.slice(0, limit).map((c) => c.id);
   };
 
-  const stopRailNodes: number[][] = bundle.stops.map((s) => findNearestNodes(s.lon, s.lat, 2.5, 5));
+  const stopRailNodes: number[][] = bundle.stops.map((s) => findNearestNodes(s.lon, s.lat, 2.5, 8));
   const snappedStops: Array<[number, number] | null> = stopRailNodes.map((nodes) =>
     nodes.length > 0 ? roundCoord(nodeCoords[nodes[0]]) : null,
   );
@@ -312,7 +345,7 @@ function buildSnappedSegments(
 
     let found: number | null = null;
     let expansions = 0;
-    while (heap.length > 0 && expansions < 28000) {
+    while (heap.length > 0 && expansions < 120000) {
       const { node, d } = pop();
       if (d > (dist.get(node) ?? Infinity)) continue;
       if (d > maxDistKm) break;
@@ -369,13 +402,19 @@ function buildSnappedSegments(
     const directKm = haversineKm(sA.lat, sA.lon, sB.lat, sB.lon);
     const maxAllowedKm = Math.max(8, directKm * 2.5);
 
-    const pathCoords = shortestPath(stopRailNodes[a], new Set(stopRailNodes[b]), maxAllowedKm);
+    // First route strictly between the canonical snapped station nodes [0] so incoming/outgoing
+    // tracks meet with 0 m gap right under every station dot; fall back to nearby track nodes only if disconnected.
+    let pathCoords =
+      stopRailNodes[a].length > 0 && stopRailNodes[b].length > 0
+        ? shortestPath([stopRailNodes[a][0]], new Set([stopRailNodes[b][0]]), maxAllowedKm)
+        : null;
+    if (!pathCoords || pathCoords.length < 2) {
+      pathCoords = shortestPath(stopRailNodes[a], new Set(stopRailNodes[b]), maxAllowedKm);
+    }
     if (pathCoords && pathCoords.length >= 2) {
-      // Strictly stay ON the railway centerline (no off-track station-building zig-zag spikes!)
+      // Preserve exact OSM railway curves (~3m tolerance, zero Chaikin inward corner-cutting!)
       const cleaned = stripYardSpikes(pathCoords);
-      const simplified = rdpSimplify(cleaned, 0.00035);
-      const smoothed = chaikinSmooth(simplified);
-      segments[key] = rdpSimplify(smoothed, 0.00025).map(roundCoord);
+      segments[key] = rdpSimplify(cleaned, 0.000028).map(roundCoord);
       snapped++;
     }
   }

@@ -336,26 +336,67 @@ function buildUserData(curUser?: { lat: number; lon: number } | null): GeoJsonCo
     : { type: 'FeatureCollection', features: [] };
 }
 
+function registerTrainHeadingIcons(map: maplibregl.Map, isDark: boolean) {
+  if (typeof document === 'undefined') return;
+  const pal = getPunctualityPalette(isDark);
+  const strokeColor = isDark ? '#111214' : '#F6F5F0';
+  const size = 48; // 2x Retina canvas -> 24x24 CSS px
+
+  for (const [tone, fillColor] of Object.entries(pal)) {
+    const iconId = `train-nose-${tone}`;
+    if (map.hasImage(iconId)) continue;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) continue;
+
+    // Sleek directional pointer beak at top of circle (0 deg = North) that merges seamlessly under the dot
+    ctx.beginPath();
+    ctx.moveTo(24, 3);
+    ctx.quadraticCurveTo(28.5, 11, 33, 21);
+    ctx.lineTo(15, 21);
+    ctx.quadraticCurveTo(19.5, 11, 24, 3);
+    ctx.closePath();
+
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = strokeColor;
+    ctx.stroke();
+    ctx.fillStyle = fillColor;
+    ctx.fill();
+
+    const imgData = ctx.getImageData(0, 0, size, size);
+    map.addImage(iconId, imgData, { pixelRatio: 2 });
+  }
+}
+
 function buildTrainsData(
   curTrains: ActiveMapTrain[],
   curSelected?: string | null,
 ): GeoJsonCollection {
   return {
     type: 'FeatureCollection',
-    features: curTrains.map((tr) => ({
-      type: 'Feature',
-      properties: {
-        trainNumber: tr.trainNumber,
-        label: tr.trainNumber,
-        isSelected: tr.trainNumber === curSelected ? 1 : 0,
-        status: classifyPunctuality(
-          tr.delayMinutes,
-          tr.isLiveConfirmed,
-          Boolean(tr.isCurrentlyBus ?? tr.hasReplacementBus),
-        ),
-      },
-      geometry: { type: 'Point', coordinates: [tr.lon, tr.lat] },
-    })),
+    features: curTrains.map((tr) => {
+      const status = classifyPunctuality(
+        tr.delayMinutes,
+        tr.isLiveConfirmed,
+        Boolean(tr.isCurrentlyBus ?? tr.hasReplacementBus),
+      );
+      return {
+        type: 'Feature',
+        properties: {
+          trainNumber: tr.trainNumber,
+          label: tr.trainNumber,
+          isSelected: tr.trainNumber === curSelected ? 1 : 0,
+          status,
+          noseIcon: `train-nose-${status}`,
+          hasBearing: typeof tr.bearingDeg === 'number' && Number.isFinite(tr.bearingDeg) ? 1 : 0,
+          bearing: typeof tr.bearingDeg === 'number' && Number.isFinite(tr.bearingDeg) ? tr.bearingDeg : 0,
+        },
+        geometry: { type: 'Point', coordinates: [tr.lon, tr.lat] },
+      };
+    }),
   };
 }
 
@@ -821,6 +862,7 @@ export function RailMap({
     });
 
     // 8. Active trains
+    registerTrainHeadingIcons(map, isDark);
     map.addSource('active-trains', {
       type: 'geojson',
       data: buildTrainsData(cur.trains, cur.selectedTrainNumber),
@@ -850,6 +892,21 @@ export function RailMap({
           pal.estimated,
         ],
         'circle-opacity': 0.28,
+      },
+    });
+    map.addLayer({
+      id: 'active-trains-heading',
+      type: 'symbol',
+      source: 'active-trains',
+      filter: ['==', ['get', 'hasBearing'], 1],
+      layout: {
+        'icon-image': ['get', 'noseIcon'],
+        'icon-size': ['case', ['==', ['get', 'isSelected'], 1], 1.15, 0.85],
+        'icon-rotate': ['get', 'bearing'],
+        'icon-rotation-alignment': 'map',
+        'icon-pitch-alignment': 'map',
+        'icon-allow-overlap': true,
+        'icon-ignore-placement': true,
       },
     });
     map.addLayer({

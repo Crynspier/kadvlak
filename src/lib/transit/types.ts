@@ -153,6 +153,22 @@ export interface TrainDelayHistory {
     source: string;
     note: string | null;
   }>;
+  typicalComposition?: {
+    family: TrainComposition['family'];
+    labelHr: string;
+    labelEn: string;
+    isLowFloor: boolean | null;
+    count: number;
+    totalDays: number;
+  } | null;
+  recentCompositions?: Array<{
+    serviceDate: string;
+    unitCode: string | null;
+    family: TrainComposition['family'];
+    labelHr: string;
+    labelEn: string;
+    isLowFloor: boolean | null;
+  }>;
 }
 
 export interface LiveStopTimeUpdate {

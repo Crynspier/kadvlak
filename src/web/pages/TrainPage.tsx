@@ -12,6 +12,7 @@ import {
   Gauge,
   Plug,
   Share2,
+  Star,
   TrainFront,
   Wifi,
 } from 'lucide-react';
@@ -54,6 +55,8 @@ export function TrainPage() {
     liveByTrain,
     learnedProfiles,
     clock,
+    isFavorite,
+    toggleFavorite,
   } = useApp();
 
   const dateStr = searchParams.get('date') || clock.dateStr;
@@ -407,6 +410,7 @@ export function TrainPage() {
             destinationName: snapshot.destinationName,
             lat: snapshot.lat,
             lon: snapshot.lon,
+            bearingDeg: snapshot.bearingDeg,
             progressRatio: snapshot.progressRatio,
             currentPositionLabel: snapshot.currentPositionLabel,
             lastStopName: snapshot.lastStopName,
@@ -457,6 +461,48 @@ export function TrainPage() {
           <span className="text-xs text-[var(--fg-muted)]">
             {formatHumanDate(dateStr, lang)}
           </span>
+          <button
+            type="button"
+            onClick={() =>
+              toggleFavorite({
+                id: `train:${snapshot.trainNumber}`,
+                type: 'train',
+                label: `${snapshot.category} ${snapshot.trainNumber} · ${snapshot.originName} → ${snapshot.destinationName}`,
+                url: `/vlak/${encodeURIComponent(snapshot.trainNumber)}`,
+              })
+            }
+            aria-pressed={isFavorite(`train:${snapshot.trainNumber}`)}
+            title={
+              isFavorite(`train:${snapshot.trainNumber}`)
+                ? lang === 'hr'
+                  ? 'Ukloni iz spremljenih'
+                  : 'Remove from saved'
+                : lang === 'hr'
+                  ? 'Spremi vlak'
+                  : 'Save train'
+            }
+            className="btn-ghost !min-h-[34px] !px-2.5 text-xs"
+          >
+            <Star
+              size={14}
+              strokeWidth={1.75}
+              className={
+                isFavorite(`train:${snapshot.trainNumber}`)
+                  ? 'text-[var(--status-warn)] fill-current'
+                  : ''
+              }
+              aria-hidden="true"
+            />
+            <span className="hidden sm:inline">
+              {isFavorite(`train:${snapshot.trainNumber}`)
+                ? lang === 'hr'
+                  ? 'Spremljeno'
+                  : 'Saved'
+                : lang === 'hr'
+                  ? 'Spremi'
+                  : 'Save'}
+            </span>
+          </button>
           <button type="button" onClick={handleShare} className="btn-ghost !min-h-[34px] !px-2.5 text-xs">
             {copied ? <Check size={14} strokeWidth={2} /> : <Share2 size={14} strokeWidth={1.75} />}
             <span>{copied ? t.copiedLink : t.share}</span>
@@ -794,7 +840,7 @@ export function TrainPage() {
       <section className="flex flex-wrap items-center gap-x-5 gap-y-2 pb-4 border-b border-[var(--border)] text-xs text-[var(--fg-muted)]">
         <span className="font-semibold text-[var(--fg)]">{t.amenitiesTitle}:</span>
 
-        {snapshot.composition && (
+        {snapshot.composition ? (
           <span
             title={
               lang === 'hr'
@@ -808,7 +854,27 @@ export function TrainPage() {
               {lang === 'hr' ? snapshot.composition.labelHr : snapshot.composition.labelEn}
             </span>
           </span>
-        )}
+        ) : history?.typicalComposition ? (
+          <span
+            title={
+              lang === 'hr'
+                ? `Zabilježeno na ${history.typicalComposition.count} od ${history.typicalComposition.totalDays} praćenih dana`
+                : `Observed on ${history.typicalComposition.count} of ${history.typicalComposition.totalDays} tracked days`
+            }
+            className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-[var(--surface)] border border-[var(--border)] text-[var(--fg)] font-medium"
+          >
+            <TrainFront size={13} strokeWidth={1.75} className="text-[var(--fg-muted)]" aria-hidden="true" />
+            <span>
+              {lang === 'hr' ? 'Najčešće:' : 'Typically:'}{' '}
+              {lang === 'hr'
+                ? history.typicalComposition.labelHr
+                : history.typicalComposition.labelEn}
+              <span className="mono text-[var(--fg-subtle)] ml-1">
+                ({history.typicalComposition.count}/{history.typicalComposition.totalDays})
+              </span>
+            </span>
+          </span>
+        ) : null}
 
         {snapshot.amenities.lowFloorConfirmed && (
           <span
@@ -1161,6 +1227,32 @@ export function TrainPage() {
           {tab === 'history' && (
             <div className="flex flex-col gap-4">
               <p className="text-xs text-[var(--fg-subtle)]">{t.historyNoticeOnlyNote}</p>
+
+              {history?.recentCompositions && history.recentCompositions.length > 0 && (
+                <div className="flex flex-col gap-1.5 pb-3 border-b border-[var(--border)]">
+                  <div className="text-xs font-semibold text-[var(--fg)]">
+                    {lang === 'hr'
+                      ? 'Zabilježene garniture (zadnjih 30 dana)'
+                      : 'Observed rolling stock (last 30 days)'}
+                  </div>
+                  <div className="flex flex-col">
+                    {history.recentCompositions.map((c, idx) => (
+                      <div
+                        key={`${c.serviceDate}-${idx}`}
+                        className="hairline-row py-2 flex items-center justify-between gap-3 text-xs"
+                      >
+                        <span className="mono text-[var(--fg-muted)] shrink-0">
+                          {formatShortHumanDate(c.serviceDate, lang)}
+                        </span>
+                        <span className="flex-1 text-[var(--fg)] truncate">
+                          {lang === 'hr' ? c.labelHr : c.labelEn}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               {!history || history.observations === 0 ? (
                 <div className="py-8 border-t border-b border-[var(--border)] text-sm text-[var(--fg-muted)]">
                   {t.historyEmpty}

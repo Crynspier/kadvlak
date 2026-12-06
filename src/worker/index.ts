@@ -25,11 +25,31 @@ import type {
 import {
   loadLearnedProfilesFromD1,
   loadTodayConfirmedTrailsFromD1,
+  loadTrainCompositionHistoryFromD1,
   recordLiveTransitionsToD1,
 } from './learningStore';
 import { runAlertsAndRealtimeSync, type WorkerEnv } from './sync';
 
 const app = new Hono<{ Bindings: WorkerEnv }>();
+
+// Open CORS headers on read-only GET /api/* endpoints so community tools can freely reuse Kadvlak's open API
+app.use('/api/*', async (c, next) => {
+  if (c.req.method === 'OPTIONS') {
+    return new Response(null, {
+      status: 204,
+      headers: {
+        'Access-Control-Allow-Origin': '*',
+        'Access-Control-Allow-Methods': 'GET, OPTIONS',
+        'Access-Control-Allow-Headers': 'Content-Type',
+        'Access-Control-Max-Age': '86400',
+      },
+    });
+  }
+  await next();
+  if (c.req.method === 'GET') {
+    c.header('Access-Control-Allow-Origin', '*');
+  }
+});
 
 const RATE_WINDOW_SEC = 60;
 const MAX_REFRESH_PER_WINDOW = 6;
@@ -353,6 +373,57 @@ function rowToAlert(row: Record<string, unknown>): ServiceAlert {
   };
 }
 
+app.get('/api', (c) => {
+  return c.json(
+    {
+      service: 'kadvlak',
+      license: 'MIT',
+      repository: 'https://github.com/Crynspier/kadvlak',
+      disclaimer: 'Independent open-source passenger tool; not affiliated with HŽ Putnički prijevoz.',
+      docs: '/llms.txt',
+      endpoints: {
+        status: { path: '/api/status', cacheSec: 30, description: 'Service health & active alert count' },
+        live: {
+          path: '/api/live',
+          cacheSec: 45,
+          description: 'Live train delays, confirmed stations, today trails, and rolling-stock compositions',
+        },
+        trainLive: {
+          path: '/api/train/{trainNumber}/live',
+          cacheSec: 30,
+          description: 'Live telemetry for a single train number',
+        },
+        alerts: {
+          path: '/api/alerts',
+          cacheSec: 60,
+          description: 'Active HŽPP service alerts, track works, and replacement bus corridors',
+        },
+        learned: {
+          path: '/api/learned?date=YYYY-MM-DD',
+          cacheSec: 1800,
+          description: 'EWMA learned segment travel drift and train delay profiles',
+        },
+        corridorStats: {
+          path: '/api/stats/corridors',
+          cacheSec: 120,
+          description: '30-day corridor disruption & bus replacement summary',
+        },
+        trainStats: {
+          path: '/api/stats/train/{trainNumber}',
+          cacheSec: 120,
+          description: '30-day delay history and observed rolling-stock compositions for a train',
+        },
+      },
+      staticData: {
+        schedule: '/data/schedule.json',
+        railSegments: '/data/rail-segments.json',
+      },
+    },
+    200,
+    { 'Cache-Control': 'public, max-age=3600' },
+  );
+});
+
 app.get('/api/status', async (c) => {
   const provider = createRealtimeProvider(c.env);
   let lastSync: string | null = null;
@@ -668,6 +739,14 @@ app.get('/api/stats/train/:trainNumber', async (c) => {
           note: row.note ? String(row.note) : null,
         };
       });
+
+      const compHistory = await loadTrainCompositionHistoryFromD1(c.env.DB, trainNumber);
+      if (compHistory.typicalComposition) {
+        history.typicalComposition = compHistory.typicalComposition;
+      }
+      if (compHistory.recentCompositions.length > 0) {
+        history.recentCompositions = compHistory.recentCompositions;
+      }
     } catch {
       // Return empty history cleanly
     }

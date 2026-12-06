@@ -11,6 +11,7 @@ import {
   Gauge,
   Map as MapIcon,
   Search,
+  Star,
   TrainFront,
 } from 'lucide-react';
 import { formatHumanDate, formatTransfersCount } from '../../lib/i18n';
@@ -45,6 +46,8 @@ export function RoutePage() {
     learnedProfiles,
     clock,
     addRecentSearch,
+    isFavorite,
+    toggleFavorite,
   } = useApp();
   const [searchParams, setSearchParams] = useSearchParams();
 
@@ -248,6 +251,7 @@ export function RoutePage() {
             destinationName: snap.destinationName,
             lat: snap.lat,
             lon: snap.lon,
+            bearingDeg: snap.bearingDeg,
             progressRatio: snap.progressRatio,
             currentPositionLabel: snap.currentPositionLabel,
             lastStopName: snap.lastStopName,
@@ -691,9 +695,53 @@ export function RoutePage() {
       {fromStop && toStop && (
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h1 className="text-xl sm:text-2xl font-bold text-[var(--fg)]">
-              {fromStop.name} → {toStop.name}
-            </h1>
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="text-xl sm:text-2xl font-bold text-[var(--fg)]">
+                {fromStop.name} → {toStop.name}
+              </h1>
+              <button
+                type="button"
+                onClick={() =>
+                  toggleFavorite({
+                    id: `route:${fromStop.id}->${toStop.id}`,
+                    type: 'route',
+                    label: `${fromStop.name} → ${toStop.name}`,
+                    url: `/relacija?from=${encodeURIComponent(fromStop.id)}&to=${encodeURIComponent(toStop.id)}`,
+                  })
+                }
+                aria-pressed={isFavorite(`route:${fromStop.id}->${toStop.id}`)}
+                title={
+                  isFavorite(`route:${fromStop.id}->${toStop.id}`)
+                    ? lang === 'hr'
+                      ? 'Ukloni iz spremljenih'
+                      : 'Remove from saved'
+                    : lang === 'hr'
+                      ? 'Spremi relaciju'
+                      : 'Save route'
+                }
+                className="btn-ghost !min-h-[32px] !px-2 text-xs"
+              >
+                <Star
+                  size={14}
+                  strokeWidth={1.75}
+                  className={
+                    isFavorite(`route:${fromStop.id}->${toStop.id}`)
+                      ? 'text-[var(--status-warn)] fill-current'
+                      : ''
+                  }
+                  aria-hidden="true"
+                />
+                <span className="hidden sm:inline">
+                  {isFavorite(`route:${fromStop.id}->${toStop.id}`)
+                    ? lang === 'hr'
+                      ? 'Spremljeno'
+                      : 'Saved'
+                    : lang === 'hr'
+                      ? 'Spremi'
+                      : 'Save'}
+                </span>
+              </button>
+            </div>
             <p className="text-xs text-[var(--fg-muted)] mt-0.5">
               {formatHumanDate(dateParam, lang)} ·{' '}
               <span className="mono">{allJourneys.length}</span>{' '}

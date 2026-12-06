@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { ArrowLeft, Bike, Bus, Route as RouteIcon, TrainFront } from 'lucide-react';
+import { ArrowLeft, Bike, Bus, Route as RouteIcon, Star, TrainFront } from 'lucide-react';
 import { formatHumanDate } from '../../lib/i18n';
 import { addDaysToDateStr, formatMinutesHHMM } from '../../lib/transit/calendar';
 import { getStationBoard } from '../../lib/transit/position';
@@ -8,7 +8,7 @@ import { useApp } from '../context/AppContext';
 
 export function StationPage() {
   const { stopId = '' } = useParams();
-  const { lang, t, schedule, scheduleLoading, alerts, clock } = useApp();
+  const { lang, t, schedule, scheduleLoading, alerts, clock, isFavorite, toggleFavorite } = useApp();
 
   const [tab, setTab] = useState<'departures' | 'arrivals'>('departures');
   const [dateStr, setDateStr] = useState(clock.dateStr);
@@ -73,13 +73,46 @@ export function StationPage() {
           <span>{t.navSearch}</span>
         </Link>
 
-        <Link
-          to={`/relacija?from=${encodeURIComponent(stop.id)}&date=${encodeURIComponent(dateStr)}`}
-          className="btn-ghost !min-h-[34px] !px-2.5 text-xs"
-        >
-          <RouteIcon size={14} strokeWidth={1.75} aria-hidden="true" />
-          <span>{lang === 'hr' ? 'Planiraj put odavde' : 'Plan trip from here'}</span>
-        </Link>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() =>
+              toggleFavorite({
+                id: `station:${stop.id}`,
+                type: 'station',
+                label: stop.name,
+                url: `/kolodvor/${encodeURIComponent(stop.id)}`,
+              })
+            }
+            aria-pressed={isFavorite(`station:${stop.id}`)}
+            className="btn-ghost !min-h-[34px] !px-2.5 text-xs"
+          >
+            <Star
+              size={14}
+              strokeWidth={1.75}
+              className={
+                isFavorite(`station:${stop.id}`) ? 'text-[var(--status-warn)] fill-current' : ''
+              }
+              aria-hidden="true"
+            />
+            <span>
+              {isFavorite(`station:${stop.id}`)
+                ? lang === 'hr'
+                  ? 'Spremljeno'
+                  : 'Saved'
+                : lang === 'hr'
+                  ? 'Spremi kolodvor'
+                  : 'Save station'}
+            </span>
+          </button>
+          <Link
+            to={`/relacija?from=${encodeURIComponent(stop.id)}&date=${encodeURIComponent(dateStr)}`}
+            className="btn-ghost !min-h-[34px] !px-2.5 text-xs"
+          >
+            <RouteIcon size={14} strokeWidth={1.75} aria-hidden="true" />
+            <span>{lang === 'hr' ? 'Planiraj put odavde' : 'Plan trip from here'}</span>
+          </Link>
+        </div>
       </div>
 
       {/* Station Header */}

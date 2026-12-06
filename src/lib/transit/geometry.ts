@@ -46,17 +46,40 @@ export function buildTrainTrackCoords(
 }
 
 /**
- * Interpolates a [lon, lat] position at fraction `frac` (0..1) along a curved polyline.
+ * Computes true compass bearing in degrees (0 = North, 90 = East, 180 = South, 270 = West)
+ * between two WGS84 points. Returns null when points are virtually identical.
+ */
+export function computeBearingDeg(
+  lon1: number,
+  lat1: number,
+  lon2: number,
+  lat2: number,
+): number | null {
+  const cosLat = Math.cos((((lat1 + lat2) * 0.5) * Math.PI) / 180);
+  const dLon = (lon2 - lon1) * cosLat;
+  const dLat = lat2 - lat1;
+  if (Math.hypot(dLon, dLat) < 1e-6) return null;
+  return Math.round((((Math.atan2(dLon, dLat) * 180) / Math.PI) + 360) % 360);
+}
+
+/**
+ * Interpolates a [lon, lat] position and compass bearing at fraction `frac` (0..1) along a curved polyline.
  */
 export function interpolateAlongPolyline(
   coords: [number, number][],
   frac: number,
-): { lon: number; lat: number } {
-  if (coords.length === 0) return { lon: 16.0, lat: 45.8 };
-  if (coords.length === 1 || frac <= 0) return { lon: coords[0][0], lat: coords[0][1] };
+): { lon: number; lat: number; bearingDeg: number | null } {
+  if (coords.length === 0) return { lon: 16.0, lat: 45.8, bearingDeg: null };
+  if (coords.length === 1) return { lon: coords[0][0], lat: coords[0][1], bearingDeg: null };
+  if (frac <= 0) {
+    const b = computeBearingDeg(coords[0][0], coords[0][1], coords[1][0], coords[1][1]);
+    return { lon: coords[0][0], lat: coords[0][1], bearingDeg: b };
+  }
   if (frac >= 1) {
+    const prev = coords[coords.length - 2];
     const last = coords[coords.length - 1];
-    return { lon: last[0], lat: last[1] };
+    const b = computeBearingDeg(prev[0], prev[1], last[0], last[1]);
+    return { lon: last[0], lat: last[1], bearingDeg: b };
   }
 
   let total = 0;
@@ -66,7 +89,7 @@ export function interpolateAlongPolyline(
     lengths.push(d);
     total += d;
   }
-  if (total === 0) return { lon: coords[0][0], lat: coords[0][1] };
+  if (total === 0) return { lon: coords[0][0], lat: coords[0][1], bearingDeg: null };
 
   const target = total * frac;
   let acc = 0;
@@ -76,15 +99,27 @@ export function interpolateAlongPolyline(
       const localFrac = segLen > 0 ? (target - acc) / segLen : 0;
       const p1 = coords[i];
       const p2 = coords[i + 1];
-      return {
-        lon: p1[0] + (p2[0] - p1[0]) * localFrac,
-        lat: p1[1] + (p2[1] - p1[1]) * localFrac,
-      };
+      const lon = p1[0] + (p2[0] - p1[0]) * localFrac;
+      const lat = p1[1] + (p2[1] - p1[1]) * localFrac;
+      const b =
+        computeBearingDeg(p1[0], p1[1], p2[0], p2[1]) ??
+        computeBearingDeg(
+          coords[0][0],
+          coords[0][1],
+          coords[coords.length - 1][0],
+          coords[coords.length - 1][1],
+        );
+      return { lon, lat, bearingDeg: b };
     }
     acc += segLen;
   }
+  const prev = coords[coords.length - 2];
   const last = coords[coords.length - 1];
-  return { lon: last[0], lat: last[1] };
+  return {
+    lon: last[0],
+    lat: last[1],
+    bearingDeg: computeBearingDeg(prev[0], prev[1], last[0], last[1]),
+  };
 }
 
 /**

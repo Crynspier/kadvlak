@@ -1,0 +1,31 @@
+# Kadvlak Open API
+
+Kadvlak (https://kadvlak.pages.dev) is an independent, MIT-licensed open-source passenger tool for Croatian Railways (HŽPP).
+It is not affiliated with HŽ Putnički prijevoz and does not sell tickets.
+
+## Public read-only JSON endpoints (CORS enabled)
+
+- API index: https://kadvlak.pages.dev/api
+- Service status: https://kadvlak.pages.dev/api/status
+- Live train telemetry (45s edge-cached): https://kadvlak.pages.dev/api/live
+- Single train live telemetry: https://kadvlak.pages.dev/api/train/{trainNumber}/live
+- Active traffic notices & replacement buses: https://kadvlak.pages.dev/api/alerts
+- Learned EWMA segment/train delay profiles: https://kadvlak.pages.dev/api/learned
+- Corridor disruption stats (30d): https://kadvlak.pages.dev/api/stats/corridors
+- Per-train 30d delay & rolling-stock history: https://kadvlak.pages.dev/api/stats/train/{trainNumber}
+
+## Static open datasets
+
+- Compiled HŽPP GTFS schedule bundle: https://kadvlak.pages.dev/data/schedule.json
+- OSM-snapped Croatian rail segments: https://kadvlak.pages.dev/data/rail-segments.json
+
+## Data provenance rules
+
+- `live_gps`: live GPS coordinates (snapped to OSM railway track).
+- `live_hzpp`: official HŽPP station-confirmed delay & last reported station (in-between position is interpolated along OSM tracks).
+- `live_gtfs_rt`: community GTFS-RT fallback & rolling-stock composition enrichment.
+- `hzpp_notice`: official HŽPP disruption or replacement-bus notice.
+- `schedule_estimate`: timetable-based estimate with no live confirmation.
+
+Please respect HTTP Cache-Control headers and avoid polling faster than once every 45 seconds.
+Source code (MIT): https://github.com/Crynspier/kadvlak

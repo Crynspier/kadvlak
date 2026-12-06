@@ -74,6 +74,8 @@ export interface TrainSnapshot {
   progressRatio: number;
   lat: number;
   lon: number;
+  /** Compass heading in degrees (0=N, 90=E, 180=S, 270=W) along the active rail/road segment */
+  bearingDeg: number | null;
   currentPositionLabel: string;
   lastStopName: string | null;
   lastStopLat: number | null;
@@ -655,6 +657,7 @@ export function computeTrainSnapshot(
 
   let lat = originStop.lat;
   let lon = originStop.lon;
+  let bearingDeg: number | null = null;
   let progressRatio = 0;
   let lastStopName: string | null = null;
   let lastStopLat: number | null = null;
@@ -706,6 +709,13 @@ export function computeTrainSnapshot(
         segmentSpeedKmh = timeline[i + 1]?.segmentSpeedKmh ?? cur.segmentSpeedKmh;
         const nextStop = timeline[i + 1];
         const prevStop = timeline[i - 1];
+        if (nextStop) {
+          const nextSeg = getSegmentCoords(bundle, railSegments, cur.stopIdx, nextStop.stopIdx);
+          bearingDeg = interpolateAlongPolyline(nextSeg, 0).bearingDeg;
+        } else if (prevStop) {
+          const prevSeg = getSegmentCoords(bundle, railSegments, prevStop.stopIdx, cur.stopIdx);
+          bearingDeg = interpolateAlongPolyline(prevSeg, 1).bearingDeg;
+        }
         isCurrentlyBus = Boolean(
           (nextStop && isEdgeBusReplaced(cur.stopId, nextStop.stopId)) ||
             (!nextStop && prevStop && isEdgeBusReplaced(prevStop.stopId, cur.stopId)),
@@ -755,6 +765,7 @@ export function computeTrainSnapshot(
           const pt = interpolateAlongPolyline(segPolyline, frac);
           lat = pt.lat;
           lon = pt.lon;
+          bearingDeg = pt.bearingDeg;
           lastStopName = cur.stopName;
           lastStopLat = cur.lat;
           lastStopLon = cur.lon;
@@ -870,6 +881,7 @@ export function computeTrainSnapshot(
     progressRatio,
     lat: Math.round(lat * 1e5) / 1e5,
     lon: Math.round(lon * 1e5) / 1e5,
+    bearingDeg,
     currentPositionLabel,
     lastStopName,
     lastStopLat,
@@ -912,6 +924,7 @@ export interface ActiveMapTrain {
   destinationName: string;
   lat: number;
   lon: number;
+  bearingDeg?: number | null;
   progressRatio: number;
   currentPositionLabel: string;
   lastStopName: string | null;
@@ -995,6 +1008,7 @@ export function getAllActiveTrains(
         destinationName: snap.destinationName,
         lat: snap.lat,
         lon: snap.lon,
+        bearingDeg: snap.bearingDeg,
         progressRatio: snap.progressRatio,
         currentPositionLabel: snap.currentPositionLabel,
         lastStopName: snap.lastStopName,

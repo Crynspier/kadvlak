@@ -21,6 +21,14 @@ export interface RecentSearch {
   ts: number;
 }
 
+export interface FavoriteItem {
+  id: string;
+  type: 'route' | 'train' | 'station';
+  label: string;
+  url: string;
+  ts: number;
+}
+
 function normalizeRecentItem(item: RecentSearch): RecentSearch & { dedupeKey: string } {
   let dateStr = item.dateStr;
   let cleanUrl = item.url;
@@ -103,11 +111,16 @@ interface AppContextValue {
   requestLocation: () => void;
   recentSearches: RecentSearch[];
   addRecentSearch: (item: Omit<RecentSearch, 'ts'>) => void;
+  favorites: FavoriteItem[];
+  toggleFavorite: (item: Omit<FavoriteItem, 'ts'>) => void;
+  removeFavorite: (id: string) => void;
+  isFavorite: (id: string) => boolean;
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
 
 const RECENT_KEY = 'kadvlak-recent-v1';
+const FAVORITES_KEY = 'kadvlak-favorites-v1';
 const THEME_KEY = 'kadvlak-theme';
 const LANG_KEY = 'kadvlak-lang';
 const REFRESH_COOLDOWN_SEC = 15;
@@ -181,6 +194,29 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         const cleaned = dedupeRecentSearches(JSON.parse(raw) as RecentSearch[]);
         localStorage.setItem(RECENT_KEY, JSON.stringify(cleaned));
         return cleaned;
+      }
+    } catch {
+      // ignore
+    }
+    return [];
+  });
+
+  const [favorites, setFavorites] = useState<FavoriteItem[]>(() => {
+    try {
+      const raw = localStorage.getItem(FAVORITES_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as FavoriteItem[];
+        if (Array.isArray(parsed)) {
+          return parsed
+            .filter(
+              (x) =>
+                x &&
+                typeof x.id === 'string' &&
+                typeof x.label === 'string' &&
+                typeof x.url === 'string',
+            )
+            .slice(0, 12);
+        }
       }
     } catch {
       // ignore
@@ -534,6 +570,38 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     });
   }, []);
 
+  const toggleFavorite = useCallback((item: Omit<FavoriteItem, 'ts'>) => {
+    setFavorites((prev) => {
+      const exists = prev.some((x) => x.id === item.id);
+      const next = exists
+        ? prev.filter((x) => x.id !== item.id)
+        : [{ ...item, ts: Date.now() }, ...prev].slice(0, 12);
+      try {
+        localStorage.setItem(FAVORITES_KEY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
+
+  const removeFavorite = useCallback((id: string) => {
+    setFavorites((prev) => {
+      const next = prev.filter((x) => x.id !== id);
+      try {
+        localStorage.setItem(FAVORITES_KEY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
+
+  const isFavorite = useCallback(
+    (id: string) => favorites.some((x) => x.id === id),
+    [favorites],
+  );
+
   const value: AppContextValue = {
     lang,
     setLang,
@@ -564,6 +632,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     requestLocation,
     recentSearches,
     addRecentSearch,
+    favorites,
+    toggleFavorite,
+    removeFavorite,
+    isFavorite,
   };
 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;

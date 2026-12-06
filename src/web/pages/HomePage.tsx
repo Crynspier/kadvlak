@@ -7,7 +7,9 @@ import {
   Compass,
   MapPin,
   Search,
+  Star,
   TrainFront,
+  X,
 } from 'lucide-react';
 import { formatHumanDate } from '../../lib/i18n';
 import {
@@ -45,6 +47,8 @@ export function HomePage() {
     requestLocation,
     recentSearches,
     addRecentSearch,
+    favorites,
+    removeFavorite,
   } = useApp();
 
   const navigate = useNavigate();
@@ -542,6 +546,43 @@ export function HomePage() {
                 <ArrowRight size={13} strokeWidth={2} aria-hidden="true" />
               </Link>
             </div>
+          </div>
+        )}
+
+        {favorites.length > 0 && (
+          <div className="mt-3 pt-3 border-t border-[var(--border)] flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1 text-xs font-medium text-[var(--fg-muted)]">
+              <Star size={12} strokeWidth={2} className="text-[var(--status-warn)] fill-current" aria-hidden="true" />
+              {lang === 'hr' ? 'Spremljeno:' : 'Saved:'}
+            </span>
+            {favorites.map((fav) => (
+              <span
+                key={fav.id}
+                className="inline-flex items-center rounded-[var(--radius-sm)] border border-[var(--accent-border)] bg-[var(--accent-soft)] text-xs text-[var(--fg)] overflow-hidden"
+              >
+                <Link
+                  to={fav.url}
+                  className="px-2.5 py-1 hover:underline inline-flex items-center gap-1.5 font-medium"
+                >
+                  {fav.type === 'station' && (
+                    <MapPin size={11} strokeWidth={2} className="text-[var(--accent-text)] shrink-0" aria-hidden="true" />
+                  )}
+                  {fav.type === 'train' && (
+                    <TrainFront size={11} strokeWidth={2} className="text-[var(--accent-text)] shrink-0" aria-hidden="true" />
+                  )}
+                  <span>{fav.label}</span>
+                </Link>
+                <button
+                  type="button"
+                  onClick={() => removeFavorite(fav.id)}
+                  aria-label={lang === 'hr' ? `Ukloni ${fav.label}` : `Remove ${fav.label}`}
+                  title={lang === 'hr' ? 'Ukloni iz spremljenih' : 'Remove from saved'}
+                  className="px-1.5 py-1 text-[var(--fg-subtle)] hover:text-[var(--fg)] cursor-pointer border-l border-[var(--accent-border)]"
+                >
+                  <X size={11} strokeWidth={2} aria-hidden="true" />
+                </button>
+              </span>
+            ))}
           </div>
         )}
 

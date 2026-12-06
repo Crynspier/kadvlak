@@ -28,7 +28,12 @@ import {
   isTripActiveOnDate,
   parseDateStr,
 } from '../transit/calendar';
-import { snapGpsToTrack, splitRailAndBusForSlice } from '../transit/geometry';
+import {
+  computeBearingDeg,
+  interpolateAlongPolyline,
+  snapGpsToTrack,
+  splitRailAndBusForSlice,
+} from '../transit/geometry';
 import {
   computeTrainSnapshot,
   findNearestStops,
@@ -1052,5 +1057,20 @@ describe('RAPTOR multi-hop routing & transfer risk', () => {
     expect(snapMacosaGps.isGpsLive).toBe(true);
     expect(snapMacosaGps.lat).toBeCloseTo(46.245, 3); // snapped onto trackLine!
     expect(snapMacosaGps.amenities.lowFloorConfirmed).toBe(false); // Macosa overrides stale GTFS flag!
+
+    // 5. Compass bearing along curved segments (N=0, E=90, S=180, W=270)
+    expect(computeBearingDeg(16.0, 45.0, 16.0, 46.0)).toBe(0);
+    expect(computeBearingDeg(16.0, 45.0, 17.0, 45.0)).toBe(90);
+    expect(computeBearingDeg(16.0, 46.0, 16.0, 45.0)).toBe(180);
+    expect(computeBearingDeg(17.0, 45.0, 16.0, 45.0)).toBe(270);
+    const interp = interpolateAlongPolyline(
+      [
+        [16.0, 45.0],
+        [17.0, 45.0],
+      ],
+      0.5,
+    );
+    expect(interp.bearingDeg).toBe(90);
+    expect(snapKoncar.bearingDeg).not.toBeNull();
   });
 });

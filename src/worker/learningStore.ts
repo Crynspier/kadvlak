@@ -19,9 +19,13 @@ import type {
   LiveTrainTelemetry,
   ScheduleBundle,
   TrainCategory,
+  TrainComposition,
+  TrainDelayHistory,
 } from '../lib/transit/types';
 
 let learnedSchemaEnsured = false;
+let recordedCompDate: string | null = null;
+const recordedCompKeys = new Set<string>();
 
 export async function ensureLearnedSchema(db: D1Database): Promise<boolean> {
   if (learnedSchemaEnsured) return true;
@@ -75,6 +79,25 @@ export async function ensureLearnedSchema(db: D1Database): Promise<boolean> {
       db.prepare(`
         CREATE INDEX IF NOT EXISTS idx_learned_train_day_samples
           ON learned_train_profiles(day_type, sample_count)
+      `),
+      db.prepare(`
+        CREATE TABLE IF NOT EXISTS train_compositions (
+          train_number TEXT NOT NULL,
+          service_date TEXT NOT NULL,
+          unit_code TEXT,
+          family TEXT NOT NULL,
+          label_hr TEXT NOT NULL,
+          label_en TEXT NOT NULL,
+          raw_label TEXT NOT NULL,
+          is_low_floor INTEGER,
+          has_sleeper INTEGER NOT NULL DEFAULT 0,
+          observed_at TEXT NOT NULL,
+          PRIMARY KEY (train_number, service_date)
+        )
+      `),
+      db.prepare(`
+        CREATE INDEX IF NOT EXISTS idx_train_comp_train_date
+          ON train_compositions(train_number, service_date DESC)
       `),
     ]);
     // Idempotent column upgrade for existing live_train_state tables created before confirmed_stops_json
@@ -580,7 +603,57 @@ export async function recordLiveTransitionsToD1(
     }
   }
 
-  const allStatements = [...stateUpserts, ...segUpserts, ...trainUpserts, ...delayInserts];
+  // Record observed rolling-stock compositions at most once per (train, service_date) per isolate
+  if (recordedCompDate !== serviceDate) {
+    recordedCompKeys.clear();
+    recordedCompDate = serviceDate;
+  }
+  const compUpserts: D1PreparedStatement[] = [];
+  for (const item of items) {
+    const comp = item.composition;
+    if (!comp) continue;
+    const dedupeKey = `${item.trainNumber}|${comp.rawLabel}`;
+    if (recordedCompKeys.has(dedupeKey)) continue;
+    recordedCompKeys.add(dedupeKey);
+    compUpserts.push(
+      db
+        .prepare(
+          `INSERT INTO train_compositions (
+            train_number, service_date, unit_code, family, label_hr, label_en,
+            raw_label, is_low_floor, has_sleeper, observed_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(train_number, service_date) DO UPDATE SET
+            unit_code = excluded.unit_code,
+            family = excluded.family,
+            label_hr = excluded.label_hr,
+            label_en = excluded.label_en,
+            raw_label = excluded.raw_label,
+            is_low_floor = excluded.is_low_floor,
+            has_sleeper = excluded.has_sleeper,
+            observed_at = excluded.observed_at`,
+        )
+        .bind(
+          item.trainNumber,
+          serviceDate,
+          comp.unitCode,
+          comp.family,
+          comp.labelHr,
+          comp.labelEn,
+          comp.rawLabel,
+          comp.isLowFloor === null ? null : comp.isLowFloor ? 1 : 0,
+          comp.hasSleeper ? 1 : 0,
+          nowIso,
+        ),
+    );
+  }
+
+  const allStatements = [
+    ...stateUpserts,
+    ...segUpserts,
+    ...trainUpserts,
+    ...delayInserts,
+    ...compUpserts,
+  ];
   if (allStatements.length > 0) {
     try {
       // Execute in chunks of 60 statements (safe for D1 batch limits)
@@ -697,4 +770,124 @@ export async function loadLearnedProfilesFromD1(
     segments,
     trains,
   };
+}
+
+const FAMILY_LABELS: Record<
+  TrainComposition['family'],
+  { hr: string; en: string; isLowFloor: boolean | null }
+> = {
+  koncar_emu: {
+    hr: 'Končar niskopodni elektromotorni (serija 6112)',
+    en: 'Končar low-floor EMU (series 6112)',
+    isLowFloor: true,
+  },
+  koncar_bemu: {
+    hr: 'Končar niskopodni baterijski (serija 6012/6113)',
+    en: 'Končar low-floor battery EMU (series 6012/6113)',
+    isLowFloor: true,
+  },
+  koncar_dmu: {
+    hr: 'Končar niskopodni dizelmotorni (serija 7023)',
+    en: 'Končar low-floor DMU (series 7023)',
+    isLowFloor: true,
+  },
+  icn_tilting: {
+    hr: 'ICN nagibni vlak (serija 7123)',
+    en: 'ICN tilting train (series 7123)',
+    isLowFloor: false,
+  },
+  macosa_dmu: {
+    hr: 'Dizelmotorni vlak (Macosa / Šveđanin)',
+    en: 'Classic diesel multiple unit',
+    isLowFloor: false,
+  },
+  macosa_emu: {
+    hr: 'Elektromotorni vlak (Mađar, serija 6111)',
+    en: 'Classic EMU (series 6111)',
+    isLowFloor: false,
+  },
+  loco_coaches: {
+    hr: 'Lokomotiva + putnički vagoni',
+    en: 'Locomotive + passenger coaches',
+    isLowFloor: false,
+  },
+  unknown: {
+    hr: 'Zabilježena garnitura',
+    en: 'Observed rolling stock',
+    isLowFloor: null,
+  },
+};
+
+export async function loadTrainCompositionHistoryFromD1(
+  db: D1Database | undefined,
+  trainNumber: string,
+): Promise<{
+  typicalComposition: NonNullable<TrainDelayHistory['typicalComposition']> | null;
+  recentCompositions: NonNullable<TrainDelayHistory['recentCompositions']>;
+}> {
+  if (!db) return { typicalComposition: null, recentCompositions: [] };
+  const ready = await ensureLearnedSchema(db);
+  if (!ready) return { typicalComposition: null, recentCompositions: [] };
+
+  try {
+    const res = await db
+      .prepare(
+        `SELECT service_date, unit_code, family, label_hr, label_en, is_low_floor
+         FROM train_compositions
+         WHERE train_number = ?
+           AND service_date >= date('now', '-30 days')
+         ORDER BY service_date DESC
+         LIMIT 20`,
+      )
+      .bind(trainNumber)
+      .all();
+
+    const rows = (res.results ?? []).map((r) => {
+      const row = r as Record<string, unknown>;
+      const family = String(row.family || 'unknown') as TrainComposition['family'];
+      return {
+        serviceDate: String(row.service_date),
+        unitCode: row.unit_code ? String(row.unit_code) : null,
+        family,
+        labelHr: String(row.label_hr),
+        labelEn: String(row.label_en),
+        isLowFloor:
+          row.is_low_floor === null || row.is_low_floor === undefined
+            ? null
+            : Number(row.is_low_floor) === 1,
+      };
+    });
+
+    if (rows.length === 0) {
+      return { typicalComposition: null, recentCompositions: [] };
+    }
+
+    const counts = new Map<TrainComposition['family'], number>();
+    for (const r of rows) {
+      counts.set(r.family, (counts.get(r.family) ?? 0) + 1);
+    }
+    let topFamily: TrainComposition['family'] = rows[0].family;
+    let topCount = 0;
+    for (const [fam, cnt] of counts.entries()) {
+      if (cnt > topCount) {
+        topFamily = fam;
+        topCount = cnt;
+      }
+    }
+    const meta = FAMILY_LABELS[topFamily] ?? FAMILY_LABELS.unknown;
+    const latestOfTop = rows.find((r) => r.family === topFamily);
+    return {
+      typicalComposition: {
+        family: topFamily,
+        labelHr: topFamily === 'unknown' && latestOfTop ? latestOfTop.labelHr : meta.hr,
+        labelEn: topFamily === 'unknown' && latestOfTop ? latestOfTop.labelEn : meta.en,
+        isLowFloor: meta.isLowFloor,
+        count: topCount,
+        totalDays: rows.length,
+      },
+      recentCompositions: rows.slice(0, 10),
+    };
+  } catch {
+    return { typicalComposition: null, recentCompositions: [] };
+  }
 }

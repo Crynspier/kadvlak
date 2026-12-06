@@ -8,6 +8,8 @@ const app = new Hono<{ Bindings: WorkerEnv }>();
 
 const RATE_WINDOW_SEC = 60;
 const MAX_REFRESH_PER_WINDOW = 6;
+const STALE_REVALIDATE_MS = 15 * 60 * 1000;
+const BG_LOCK_MS = 90_000;
 
 async function checkRateLimit(
   db: D1Database | undefined,
@@ -148,6 +150,31 @@ app.get('/api/alerts', async (c) => {
         "SELECT updated_at FROM sync_meta WHERE key = 'alerts_last_sync'",
       ).first<{ updated_at: string }>();
       updatedAt = meta?.updated_at ?? null;
+
+      // Non-blocking stale-while-revalidate: if D1 data is >15 min old, refresh in background
+      // (protects against GitHub Actions free-tier cron delays without slowing down visitors!)
+      const ageMs = updatedAt ? Date.now() - new Date(updatedAt).getTime() : Infinity;
+      if (ageMs > STALE_REVALIDATE_MS) {
+        const lock = await c.env.DB.prepare(
+          "SELECT updated_at FROM sync_meta WHERE key = 'alerts_bg_lock'",
+        ).first<{ updated_at: string }>();
+        const lockAge = lock?.updated_at ? Date.now() - new Date(lock.updated_at).getTime() : Infinity;
+        if (lockAge > BG_LOCK_MS) {
+          const nowIso = new Date().toISOString();
+          await c.env.DB.prepare(
+            `INSERT INTO sync_meta (key, value, updated_at)
+             VALUES ('alerts_bg_lock', '1', ?)
+             ON CONFLICT(key) DO UPDATE SET updated_at = excluded.updated_at`,
+          )
+            .bind(nowIso)
+            .run();
+          try {
+            c.executionCtx.waitUntil(runAlertsAndRealtimeSync(c.env));
+          } catch {
+            // No ExecutionContext in non-Worker test environments
+          }
+        }
+      }
     } catch {
       // Fallback to direct live fetch below
     }

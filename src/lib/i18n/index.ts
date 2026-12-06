@@ -51,6 +51,10 @@ export function formatRelativeMinutes(iso: string | null, lang: Lang): string {
   if (!iso) return lang === 'hr' ? 'Nije osvježeno' : 'Not refreshed';
   const diffMin = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 60000));
   if (diffMin < 1) return lang === 'hr' ? 'Upravo sada' : 'Just now';
+  if (diffMin >= 60) {
+    const h = Math.floor(diffMin / 60);
+    return lang === 'hr' ? `Prije ${h} h` : `${h}h ago`;
+  }
   return lang === 'hr' ? `Prije ${diffMin} min` : `${diffMin} min ago`;
 }
 

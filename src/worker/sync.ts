@@ -244,10 +244,15 @@ export async function runAlertsAndRealtimeSync(env: WorkerEnv): Promise<SyncResu
         ).bind(String(alerts.length), nowIso),
       );
 
-      // Prune observations older than 35 days to keep D1 lean
+      // Prune observations older than 35 days and stale rate-limit buckets to keep D1 lean
       batch.push(
         env.DB.prepare(
           `DELETE FROM delay_observations WHERE service_date < date('now', '-35 days')`,
+        ),
+      );
+      batch.push(
+        env.DB.prepare(`DELETE FROM rate_limits WHERE window_start < ?`).bind(
+          Math.floor(Date.now() / 1000) - 3600,
         ),
       );
 

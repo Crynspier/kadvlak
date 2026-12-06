@@ -10,7 +10,13 @@ import {
   parseDateStr,
 } from '../transit/calendar';
 import { splitRailAndBusForSlice } from '../transit/geometry';
-import { computeTrainSnapshot, findNearestStops, findTripForTrainOnDate } from '../transit/position';
+import {
+  computeTrainSnapshot,
+  findNearestStops,
+  findTripForTrainOnDate,
+  getAllActiveTrains,
+  getStationBoard,
+} from '../transit/position';
 import { evaluateTransferRisk, findJourneys } from '../transit/raptor';
 import type { ScheduleBundle, ServiceAlert } from '../transit/types';
 
@@ -335,5 +341,26 @@ describe('RAPTOR multi-hop routing & transfer risk', () => {
     );
     expect(snap.hasReplacementBus).toBe(false);
     expect(snap.alerts.some((a) => a.corridor?.includes('Bubnjarci'))).toBe(false);
+  });
+
+  it('deduplicates overlapping GTFS duplicate trips for the same train number (e.g. 2214)', () => {
+    const schedulePath = path.resolve(process.cwd(), 'public/data/schedule.json');
+    if (!fs.existsSync(schedulePath)) return;
+
+    const bundle = JSON.parse(fs.readFileSync(schedulePath, 'utf8')) as ScheduleBundle;
+    const active = getAllActiveTrains(bundle, '2026-12-06', 16 * 60 + 33);
+    const matches2214 = active.filter((t) => t.trainNumber === '2214');
+    expect(matches2214).toHaveLength(1);
+    expect(matches2214[0].destinationName).toBe('Zagreb Glavni kolodvor');
+
+    const picked = findTripForTrainOnDate(bundle, '2214', '2026-12-06');
+    expect(picked).not.toBeNull();
+    expect(bundle.stops[picked!.trip.s[picked!.trip.s.length - 1]].name).toBe(
+      'Zagreb Glavni kolodvor',
+    );
+
+    const kcIdx = bundle.stops.findIndex((s) => s.name === 'Koprivnica');
+    const board = getStationBoard(bundle, kcIdx, '2026-12-06', 16 * 60 + 10);
+    expect(board.departures.filter((d) => d.trainNumber === '2214')).toHaveLength(1);
   });
 });

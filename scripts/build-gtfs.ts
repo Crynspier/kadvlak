@@ -285,10 +285,46 @@ async function main() {
     }
   }
 
-  const trips: CompactTrip[] = [];
+  const rawDedupTrips: CompactTrip[] = [];
   for (const trip of dedupMap.values()) {
     trip.c = mergeCalendarWindows(trip.c);
-    trips.push(trip);
+    rawDedupTrips.push(trip);
+  }
+
+  // Prune redundant partial-corridor GTFS duplicates that share the exact same train number,
+  // active calendar coverage, and overlapping time window with a fuller trip (e.g. HŽPP train 2214
+  // having both Koprivnica->Križevci 16:24 and Koprivnica->Zagreb GK 16:25 active simultaneously).
+  const byTrainNum = new Map<string, CompactTrip[]>();
+  for (const t of rawDedupTrips) {
+    const list = byTrainNum.get(t.n);
+    if (list) list.push(t);
+    else byTrainNum.set(t.n, [t]);
+  }
+  const calendarSubsetOf = (sub: CalendarWindow[], sup: CalendarWindow[]): boolean =>
+    sub.every(([s1, e1, m1]) =>
+      sup.some(([s2, e2, m2]) => s2 <= s1 && e2 >= e1 && (m1 & m2) === m1),
+    );
+  const trips: CompactTrip[] = [];
+  let prunedPartialDups = 0;
+  for (const t of rawDedupTrips) {
+    const peers = byTrainNum.get(t.n) ?? [];
+    const dominated = peers.some((other) => {
+      if (other === t || other.s.length <= t.s.length) return false;
+      const timeOverlaps =
+        t.d[0] <= other.a[other.a.length - 1] && other.d[0] <= t.a[t.a.length - 1];
+      if (!timeOverlaps) return false;
+      if (!calendarSubsetOf(t.c, other.c)) return false;
+      const otherStopSet = new Set(other.s);
+      return t.s.every((sid) => otherStopSet.has(sid));
+    });
+    if (dominated) {
+      prunedPartialDups++;
+      continue;
+    }
+    trips.push(t);
+  }
+  if (prunedPartialDups > 0) {
+    console.log(`[gtfs] Pruned ${prunedPartialDups} redundant partial-corridor duplicate trip(s).`);
   }
   trips.sort((x, y) => x.n.localeCompare(y.n, 'hr', { numeric: true }) || x.d[0] - y.d[0]);
 

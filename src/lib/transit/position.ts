@@ -80,18 +80,29 @@ export function findTripForTrainOnDate(
 ): { tripIndex: number; trip: CompactTrip; activeToday: boolean } | null {
   const clean = trainNumber.trim();
   const { dateNum, weekdayBit } = parseDateStr(dateStr);
-  let fallback: { tripIndex: number; trip: CompactTrip } | null = null;
+  let bestActive: { tripIndex: number; trip: CompactTrip } | null = null;
+  let bestFallback: { tripIndex: number; trip: CompactTrip } | null = null;
+
+  const isBetterTrip = (cand: CompactTrip, cur: CompactTrip) =>
+    cand.s.length > cur.s.length || (cand.s.length === cur.s.length && cand.km > cur.km);
 
   for (let i = 0; i < bundle.trips.length; i++) {
     const trip = bundle.trips[i];
     if (trip.n !== clean) continue;
-    if (!fallback) fallback = { tripIndex: i, trip };
+    if (!bestFallback || isBetterTrip(trip, bestFallback.trip)) {
+      bestFallback = { tripIndex: i, trip };
+    }
     if (isTripActiveOnDate(trip, dateNum, weekdayBit)) {
-      return { tripIndex: i, trip, activeToday: true };
+      if (!bestActive || isBetterTrip(trip, bestActive.trip)) {
+        bestActive = { tripIndex: i, trip };
+      }
     }
   }
-  if (fallback) {
-    return { ...fallback, activeToday: false };
+  if (bestActive) {
+    return { ...bestActive, activeToday: true };
+  }
+  if (bestFallback) {
+    return { ...bestFallback, activeToday: false };
   }
   return null;
 }
@@ -419,7 +430,10 @@ export function getAllActiveTrains(
   railSegments?: RailSegmentsMap | null,
 ): ActiveMapTrain[] {
   const { dateNum, weekdayBit } = parseDateStr(dateStr);
-  const out: ActiveMapTrain[] = [];
+  // Deduplicate simultaneously active duplicate GTFS entries for the same train number
+  // (e.g. HŽPP occasionally publishes both a partial-corridor copy and full trip for the same train),
+  // always preferring the fuller route (more stops, then greater distance).
+  const bestByTrainNum = new Map<string, { scoreStops: number; scoreKm: number; item: ActiveMapTrain }>();
 
   for (let i = 0; i < bundle.trips.length; i++) {
     const trip = bundle.trips[i];
@@ -440,31 +454,45 @@ export function getAllActiveTrains(
       railSegments,
     );
     if (snap.runState !== 'running') continue;
-    out.push({
-      tripIndex: i,
-      trainNumber: snap.trainNumber,
-      category: snap.category,
-      originName: snap.originName,
-      destinationName: snap.destinationName,
-      lat: snap.lat,
-      lon: snap.lon,
-      progressRatio: snap.progressRatio,
-      currentPositionLabel: snap.currentPositionLabel,
-      lastStopName: snap.lastStopName,
-      lastStopLat: snap.lastStopLat,
-      lastStopLon: snap.lastStopLon,
-      lastStopTimeMin: snap.lastStopTimeMin,
-      nextStopName: snap.nextStopName,
-      nextStopTimeMin: snap.nextStopTimeMin,
-      delayMinutes: snap.delayMinutes,
-      hasReplacementBus: snap.hasReplacementBus,
-      hasAlert: snap.alerts.length > 0,
-      avgSpeedKmh: snap.overallAvgSpeedKmh,
-      provenance: snap.provenance,
-      isLiveConfirmed: snap.isLiveConfirmed,
+
+    const prev = bestByTrainNum.get(snap.trainNumber);
+    if (
+      prev &&
+      (prev.scoreStops > trip.s.length ||
+        (prev.scoreStops === trip.s.length && prev.scoreKm >= trip.km))
+    ) {
+      continue;
+    }
+
+    bestByTrainNum.set(snap.trainNumber, {
+      scoreStops: trip.s.length,
+      scoreKm: trip.km,
+      item: {
+        tripIndex: i,
+        trainNumber: snap.trainNumber,
+        category: snap.category,
+        originName: snap.originName,
+        destinationName: snap.destinationName,
+        lat: snap.lat,
+        lon: snap.lon,
+        progressRatio: snap.progressRatio,
+        currentPositionLabel: snap.currentPositionLabel,
+        lastStopName: snap.lastStopName,
+        lastStopLat: snap.lastStopLat,
+        lastStopLon: snap.lastStopLon,
+        lastStopTimeMin: snap.lastStopTimeMin,
+        nextStopName: snap.nextStopName,
+        nextStopTimeMin: snap.nextStopTimeMin,
+        delayMinutes: snap.delayMinutes,
+        hasReplacementBus: snap.hasReplacementBus,
+        hasAlert: snap.alerts.length > 0,
+        avgSpeedKmh: snap.overallAvgSpeedKmh,
+        provenance: snap.provenance,
+        isLiveConfirmed: snap.isLiveConfirmed,
+      },
     });
   }
-  return out;
+  return Array.from(bestByTrainNum.values(), (entry) => entry.item);
 }
 
 export interface NearestStopResult {
@@ -576,7 +604,31 @@ export function getStationBoard(
     }
   }
 
-  departures.sort((a, b) => a.timeMin - b.timeMin);
-  arrivals.sort((a, b) => a.timeMin - b.timeMin);
-  return { departures, arrivals };
+  const dedupeBoardRows = (rows: StationBoardRow[]): StationBoardRow[] => {
+    const out: StationBoardRow[] = [];
+    for (const row of rows) {
+      const candTrip = bundle.trips[row.tripIndex];
+      const existingIdx = out.findIndex(
+        (r) => r.trainNumber === row.trainNumber && Math.abs(r.timeMin - row.timeMin) <= 30,
+      );
+      if (existingIdx < 0) {
+        out.push(row);
+      } else {
+        const prevTrip = bundle.trips[out[existingIdx].tripIndex];
+        if (
+          candTrip &&
+          prevTrip &&
+          (candTrip.s.length > prevTrip.s.length ||
+            (candTrip.s.length === prevTrip.s.length && candTrip.km > prevTrip.km))
+        ) {
+          out[existingIdx] = row;
+        }
+      }
+    }
+    return out;
+  };
+
+  const cleanDepartures = dedupeBoardRows(departures).sort((a, b) => a.timeMin - b.timeMin);
+  const cleanArrivals = dedupeBoardRows(arrivals).sort((a, b) => a.timeMin - b.timeMin);
+  return { departures: cleanDepartures, arrivals: cleanArrivals };
 }

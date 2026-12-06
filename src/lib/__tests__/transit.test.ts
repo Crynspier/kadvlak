@@ -5,6 +5,7 @@ import {
   buildActiveHzppTrainQuery,
   matchHzppStationToStop,
   parseHzppLivePayload,
+  stabilizeSameStationDelay,
 } from '../realtime/hzppLive';
 import {
   buildSegmentLookupKey,
@@ -862,5 +863,12 @@ describe('RAPTOR multi-hop routing & transfer risk', () => {
     expect(snap522.confirmedLastStopLat).not.toBeNull();
     expect(snap522.timeline[0].delayMin).toBe(0); // Split stays clean 14:10, NOT +25m!
     expect(snap522.timeline[snap522.timeline.length - 1].delayMin).toBe(25); // Zagreb GK gets +25m!
+
+    // 3. Same-station delay reset guard (e.g. 3073 Zabok 21:11 confirmed +8m at 21:19, then HŽPP flips same stop to 0)
+    expect(stabilizeSameStationDelay(8, 0, 21 * 60 + 11, 21 * 60 + 20)).toBe(8);
+    // Genuine updated non-zero delay at the same station is accepted immediately
+    expect(stabilizeSameStationDelay(8, 11, 21 * 60 + 11, 21 * 60 + 22)).toBe(11);
+    // Pre-departure provisional delay cleared BEFORE scheduled departure is accepted as 0
+    expect(stabilizeSameStationDelay(8, 0, 21 * 60 + 11, 21 * 60 + 5)).toBe(0);
   });
 });

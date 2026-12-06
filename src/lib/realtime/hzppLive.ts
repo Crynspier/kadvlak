@@ -29,6 +29,33 @@ export interface MatchedHzppStation {
   tripPos: number;
 }
 
+/**
+ * Guards against a known HŽPP origin/middleware quirk where a train already confirmed late
+ * (e.g. +8 min at Zabok at 21:19 after scheduled 21:11 departure) suddenly flips to `Delay: 0`
+ * at the EXACT SAME station without advancing to any downstream station.
+ *
+ * - Keeps the previously confirmed positive delay while HŽPP remains stuck on the same station
+ *   reporting `0` after the delayed departure window.
+ * - Immediately trusts any non-zero update OR any report from a new downstream station.
+ */
+export function stabilizeSameStationDelay(
+  prevDelayMin: number | null | undefined,
+  newDelayMin: number | null,
+  schedDepMin: number,
+  nowMin: number,
+): number | null {
+  if (newDelayMin === null) return null;
+  if (
+    typeof prevDelayMin === 'number' &&
+    prevDelayMin >= 3 &&
+    newDelayMin === 0 &&
+    nowMin >= schedDepMin + prevDelayMin - 2
+  ) {
+    return prevDelayMin;
+  }
+  return newDelayMin;
+}
+
 function addDaysToDateStr(dateStr: string, days: number): string {
   if (days === 0) return dateStr;
   const [y, m, d] = dateStr.split('-').map(Number);

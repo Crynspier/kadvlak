@@ -4,6 +4,7 @@ import {
   buildActiveHzppTrainQuery,
   fetchHzppLiveDelays,
   matchHzppStationToStop,
+  stabilizeSameStationDelay,
 } from '../lib/realtime/hzppLive';
 import { getDayTypeForDateStr } from '../lib/realtime/learning';
 import { createRealtimeProvider } from '../lib/realtime/provider';
@@ -152,10 +153,19 @@ async function getCachedLiveTelemetry(
             const matched = matchHzppStationToStop(item.confirmedStopName, b, m.trip.s);
             if (matched && matched.tripPos >= 0) {
               const prevRec = existingTrail[matched.stopId];
-              existingTrail[matched.stopId] = {
-                delayMin: item.delayMinutes,
-                observedMin: prevRec?.observedMin ?? clock.minutesOfDay,
-              };
+              const stabilizedDelay = stabilizeSameStationDelay(
+                prevRec?.delayMin,
+                item.delayMinutes,
+                m.trip.d[matched.tripPos],
+                clock.minutesOfDay,
+              );
+              if (stabilizedDelay !== null) {
+                item.delayMinutes = stabilizedDelay;
+                existingTrail[matched.stopId] = {
+                  delayMin: stabilizedDelay,
+                  observedMin: prevRec?.observedMin ?? clock.minutesOfDay,
+                };
+              }
             }
           }
         }

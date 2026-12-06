@@ -1272,84 +1272,182 @@ export function RailMap({
           </button>
         )}
       </div>
-      {showLegend && (
-        <div className="flex flex-col gap-1 text-[11px] text-[var(--fg-subtle)]">
-          <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1">
-            <span className="font-medium text-[var(--fg-muted)]">
-              {lang === 'hr' ? 'Vlak i potvrđene stanice:' : 'Train & confirmed stops:'}
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span className="w-2.5 h-2.5 rounded-full bg-[#38BDF8] inline-block" />
-              {lang === 'hr' ? 'Ranije (<0)' : 'Early (<0)'}
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span className="w-2.5 h-2.5 rounded-full bg-[#2FB36D] inline-block" />
-              {lang === 'hr' ? 'Na vrijeme (0)' : 'On time (0)'}
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span className="inline-flex items-center gap-0.5">
-                <span className="w-2 h-2 rounded-full bg-[#F97316] inline-block" />
-                <span className="w-2 h-2 rounded-full bg-[#EF4444] inline-block" />
-                <span className="w-2 h-2 rounded-full bg-[#E11D48] inline-block" />
-              </span>
-              {lang === 'hr' ? 'Kašnjenje (+1–5 / +6–15 / +15+)' : 'Delay (+1–5 / +6–15 / +15+)'}
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span className="w-2.5 h-2.5 rounded-full bg-[#3B82F6] inline-block" />
-              {lang === 'hr' ? 'Procjena (bez live)' : 'Estimate (no live)'}
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span className="w-2.5 h-2.5 rounded-full bg-[var(--status-warn)] inline-block" />
-              {lang === 'hr' ? 'Zamjenski bus' : 'Replacement bus'}
-            </span>
-          </div>
-          <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1">
-            <span className="inline-flex items-center gap-1.5">
-              <span className="inline-flex items-center -space-x-1">
-                <span className="w-2.5 h-2.5 rounded-full border-2 border-[#2FB36D] inline-block" />
-                <span className="w-2.5 h-2.5 rounded-full border-2 border-[#EF4444] inline-block" />
-              </span>
-              {lang === 'hr'
-                ? 'Zadnja potvrđena (u boji statusa)'
-                : 'Last confirmed (status color)'}
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span className="w-2.5 h-2.5 rounded-full border-2 border-[#94A3B8] inline-block" />
-              {lang === 'hr' ? 'Zadnja procjena' : 'Last estimated'}
-            </span>
-            {stops.length > 0 && (
+      {showLegend && (() => {
+        const pal = getPunctualityPalette(theme === 'dark');
+        const focusedTrain = selectedTrainNumber
+          ? trains.find((tr) => tr.trainNumber === selectedTrainNumber) ?? null
+          : null;
+        const focusedTone = focusedTrain
+          ? classifyPunctuality(
+              focusedTrain.delayMinutes,
+              focusedTrain.isLiveConfirmed,
+              Boolean(focusedTrain.isCurrentlyBus ?? focusedTrain.hasReplacementBus),
+            )
+          : null;
+        const focusedStatusLabel = focusedTrain
+          ? focusedTone === 'bus'
+            ? lang === 'hr'
+              ? 'zamjenski bus'
+              : 'replacement bus'
+            : focusedTone === 'estimated'
+              ? lang === 'hr'
+                ? 'procjena po voznom redu'
+                : 'timetable estimate'
+              : formatPunctualityText(focusedTrain.delayMinutes, focusedTrain.isLiveConfirmed, lang).toLowerCase()
+          : '';
+        const confirmedRingTone = confirmedStopCoord
+          ? classifyPunctuality(confirmedStopCoord.delayMin, true, false)
+          : null;
+        const sameConfirmedAndEst = Boolean(
+          lastStopCoord &&
+            confirmedStopCoord &&
+            (lastStopCoord.name === confirmedStopCoord.name ||
+              approxDistMeters(
+                lastStopCoord.lat,
+                lastStopCoord.lon,
+                confirmedStopCoord.lat,
+                confirmedStopCoord.lon,
+              ) < 25),
+        );
+
+        return (
+          <div className="flex flex-col gap-1 text-[11px] text-[var(--fg-subtle)]">
+            {focusedTrain && focusedTone ? (
               <>
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="w-2 h-2 rounded-full bg-[#64748B] inline-block" />
-                  {lang === 'hr' ? 'Prođena (nepotvrđena)' : 'Passed (unconfirmed)'}
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="w-2 h-2 rounded-full bg-[var(--fg)] border border-[var(--border-strong)] inline-block" />
-                  {lang === 'hr' ? 'Nadolazeća stanica' : 'Upcoming stop'}
-                </span>
+                <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1">
+                  <span className="inline-flex items-center gap-1.5 text-[var(--fg)] font-medium">
+                    <span
+                      className="w-2.5 h-2.5 rounded-full inline-block"
+                      style={{ backgroundColor: pal[focusedTone] }}
+                    />
+                    {lang === 'hr'
+                      ? `Vlak ${focusedTrain.trainNumber} (${focusedStatusLabel})`
+                      : `Train ${focusedTrain.trainNumber} (${focusedStatusLabel})`}
+                  </span>
+                  {confirmedStopCoord && confirmedRingTone && (
+                    <span className="inline-flex items-center gap-1.5">
+                      <span
+                        className="w-2.5 h-2.5 rounded-full border-2 inline-block"
+                        style={{ borderColor: pal[confirmedRingTone] }}
+                      />
+                      {lang === 'hr'
+                        ? `Zadnja potvrđena (${confirmedStopCoord.name})`
+                        : `Last confirmed (${confirmedStopCoord.name})`}
+                    </span>
+                  )}
+                  {lastStopCoord && !sameConfirmedAndEst && (
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="w-2.5 h-2.5 rounded-full border-2 border-[#94A3B8] inline-block" />
+                      {lang === 'hr'
+                        ? `Zadnja procjena (${lastStopCoord.name})`
+                        : `Last estimated (${lastStopCoord.name})`}
+                    </span>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1">
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="inline-flex items-center gap-0.5">
+                      <span className="w-2 h-2 rounded-full bg-[#38BDF8] inline-block" />
+                      <span className="w-2 h-2 rounded-full bg-[#2FB36D] inline-block" />
+                      <span className="w-2 h-2 rounded-full bg-[#F97316] inline-block" />
+                      <span className="w-2 h-2 rounded-full bg-[#EF4444] inline-block" />
+                    </span>
+                    {lang === 'hr'
+                      ? 'Potvrđene stanice (ranije · na vrijeme · kasni)'
+                      : 'Confirmed stops (early · on time · delayed)'}
+                  </span>
+                  {stops.length > 0 && (
+                    <>
+                      <span className="inline-flex items-center gap-1.5">
+                        <span className="w-2 h-2 rounded-full bg-[#64748B] inline-block" />
+                        {lang === 'hr' ? 'Prođena (nepotvrđena)' : 'Passed (unconfirmed)'}
+                      </span>
+                      <span className="inline-flex items-center gap-1.5">
+                        <span className="w-2 h-2 rounded-full bg-[var(--fg)] border border-[var(--border-strong)] inline-block" />
+                        {lang === 'hr' ? 'Nadolazeća stanica' : 'Upcoming stop'}
+                      </span>
+                    </>
+                  )}
+                  {hasBusRouteLegend && (
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="w-4 border-t-2 border-[#E5A00D] inline-block" />
+                      {lang === 'hr' ? 'Ruta zamjenskog autobusa' : 'Replacement bus route'}
+                    </span>
+                  )}
+                  {hasContextLegend && (
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="w-4 border-t-2 border-dashed border-[#94A3B8] inline-block" />
+                      {hasBusRouteLegend
+                        ? lang === 'hr'
+                          ? 'Zatvorena pruga (radovi)'
+                          : 'Closed rail track (works)'
+                        : lang === 'hr'
+                          ? 'Izvan tvoje dionice'
+                          : 'Outside your segment'}
+                    </span>
+                  )}
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1">
+                  <span className="font-medium text-[var(--fg-muted)]">
+                    {lang === 'hr' ? 'Vlakovi i potvrđene stanice:' : 'Trains & confirmed stops:'}
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-2.5 h-2.5 rounded-full bg-[#38BDF8] inline-block" />
+                    {lang === 'hr' ? 'Ranije (<0)' : 'Early (<0)'}
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-2.5 h-2.5 rounded-full bg-[#2FB36D] inline-block" />
+                    {lang === 'hr' ? 'Na vrijeme (0)' : 'On time (0)'}
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="inline-flex items-center gap-0.5">
+                      <span className="w-2 h-2 rounded-full bg-[#F97316] inline-block" />
+                      <span className="w-2 h-2 rounded-full bg-[#EF4444] inline-block" />
+                      <span className="w-2 h-2 rounded-full bg-[#E11D48] inline-block" />
+                    </span>
+                    {lang === 'hr'
+                      ? 'Kašnjenje (+1–5 / +6–15 / +15+)'
+                      : 'Delay (+1–5 / +6–15 / +15+)'}
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-2.5 h-2.5 rounded-full bg-[#3B82F6] inline-block" />
+                    {lang === 'hr' ? 'Procjena (po voznom redu)' : 'Timetable estimate'}
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-2.5 h-2.5 rounded-full bg-[var(--status-warn)] inline-block" />
+                    {lang === 'hr' ? 'Zamjenski bus' : 'Replacement bus'}
+                  </span>
+                </div>
+                {(hasBusRouteLegend || hasContextLegend) && (
+                  <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1">
+                    {hasBusRouteLegend && (
+                      <span className="inline-flex items-center gap-1.5">
+                        <span className="w-4 border-t-2 border-[#E5A00D] inline-block" />
+                        {lang === 'hr' ? 'Ruta zamjenskog autobusa' : 'Replacement bus route'}
+                      </span>
+                    )}
+                    {hasContextLegend && (
+                      <span className="inline-flex items-center gap-1.5">
+                        <span className="w-4 border-t-2 border-dashed border-[#94A3B8] inline-block" />
+                        {hasBusRouteLegend
+                          ? lang === 'hr'
+                            ? 'Zatvorena pruga (radovi)'
+                            : 'Closed rail track (works)'
+                          : lang === 'hr'
+                            ? 'Izvan tvoje dionice'
+                            : 'Outside your segment'}
+                      </span>
+                    )}
+                  </div>
+                )}
               </>
             )}
-            {hasBusRouteLegend && (
-              <span className="inline-flex items-center gap-1.5">
-                <span className="w-4 border-t-2 border-[#E5A00D] inline-block" />
-                {lang === 'hr' ? 'Ruta zamjenskog autobusa' : 'Replacement bus route'}
-              </span>
-            )}
-            {hasContextLegend && (
-              <span className="inline-flex items-center gap-1.5">
-                <span className="w-4 border-t-2 border-dashed border-[#94A3B8] inline-block" />
-                {hasBusRouteLegend
-                  ? lang === 'hr'
-                    ? 'Zatvorena pruga (radovi)'
-                    : 'Closed rail track (works)'
-                  : lang === 'hr'
-                    ? 'Izvan tvoje dionice'
-                    : 'Outside your segment'}
-              </span>
-            )}
           </div>
-        </div>
-      )}
+        );
+      })()}
     </div>
   );
 }

@@ -1,4 +1,4 @@
-import { matchHzppStationToStop } from '../lib/realtime/hzppLive';
+import { matchHzppStationToStop, stabilizeSameStationDelay } from '../lib/realtime/hzppLive';
 import {
   buildSegmentDbKey,
   buildSegmentLookupKey,
@@ -283,11 +283,25 @@ export async function recordLiveTransitionsToD1(
     const currStopId = matchedStop && matchedStop.tripPos >= 0 ? matchedStop.stopId : null;
     const currStopName = item.confirmedStopName ?? matchedStop?.stopName ?? null;
     const currTripPos = matchedStop && matchedStop.tripPos >= 0 ? matchedStop.tripPos : null;
-    const currDelay = item.delayMinutes;
-
     const prev = prevByTrain.get(item.trainNumber);
     const sameDay = prev?.service_date === serviceDate;
     const trail = sameDay ? parseConfirmedStopsJson(prev?.confirmed_stops_json) : {};
+    const nowMinOfDay = getZagrebNow(new Date(nowIso)).minutesOfDay;
+    const prevSameStopDelay =
+      currStopId && trail[currStopId]
+        ? trail[currStopId].delayMin
+        : sameDay && prev && prev.last_stop_id === currStopId
+          ? prev.last_delay_min
+          : null;
+    const currDelay =
+      currTripPos !== null
+        ? stabilizeSameStationDelay(
+            prevSameStopDelay,
+            item.delayMinutes,
+            match.trip.d[currTripPos],
+            nowMinOfDay,
+          )
+        : item.delayMinutes;
     const hadStopInTrail = Boolean(currStopId && trail[currStopId] !== undefined);
 
     // Skip unchanged state completely -> zero wasted D1 writes!

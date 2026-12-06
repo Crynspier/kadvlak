@@ -308,6 +308,7 @@ export function TrainPage() {
             nextStopTimeMin: snapshot.nextStopTimeMin,
             delayMinutes: snapshot.delayMinutes,
             hasReplacementBus: snapshot.hasReplacementBus,
+            isCurrentlyBus: snapshot.isCurrentlyBus,
             hasAlert: snapshot.alerts.length > 0,
             avgSpeedKmh: snapshot.overallAvgSpeedKmh,
             provenance: snapshot.provenance,

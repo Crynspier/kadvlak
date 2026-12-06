@@ -8,7 +8,7 @@ export interface BusRouteCacheEntry {
   durationMin: number;
 }
 
-export type StopAccessMode = 'forecourt' | 'main_road' | 'auto';
+export type StopAccessMode = 'forecourt' | 'main_road' | 'skip_detour' | 'auto';
 
 function haversineKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
   const R = 6371;
@@ -77,12 +77,13 @@ export function buildBusCorridorCacheKey(
     busStopLocations && busStopLocations.length > 0
       ? `|${shortHash(busStopLocations.join('\n'))}`
       : '';
-  return `v2:${corridorStopIds.join('>')}${notesSig}`;
+  return `v3:${corridorStopIds.join('>')}${notesSig}`;
 }
 
 /**
  * Collapses multi-line HŽPP busStopLocations (e.g. "kolodvor KUKAČA:\n➢ za smjer ...")
  * and matches each corridor stop to its clean published pickup description.
+ * Supports dash (" - ", " – "), colon (":"), and comma ("kolodvor VIROVITICA, ispred ...") formats.
  */
 export function matchBusStopNotes(
   corridorStops: StopRecord[],
@@ -91,12 +92,12 @@ export function matchBusStopNotes(
   const result = new Map<string, string>();
   if (!busStopLocations || busStopLocations.length === 0) return result;
 
-  // Merge continuation bullet lines ("➢ ...", "• ...", "- za smjer ...") onto their parent stop line
+  // Merge continuation bullet lines ("➢ ...", "• ...", "smjer ...", "– smjer ...") onto their parent stop line
   const mergedEntries: string[] = [];
   for (const raw of busStopLocations) {
     const line = raw.trim();
     if (!line) continue;
-    if (/^[➢•▪▸➤\-–]/.test(line) && mergedEntries.length > 0) {
+    if (/^(?:[➢•▪▸➤]|[-–]\s*smjer\b|smjer\b)/i.test(line) && mergedEntries.length > 0) {
       const cleanedSub = line.replace(/^[➢•▪▸➤\-–]\s*/, '').trim();
       mergedEntries[mergedEntries.length - 1] =
         `${mergedEntries[mergedEntries.length - 1]} ${cleanedSub}`.trim();
@@ -107,8 +108,10 @@ export function matchBusStopNotes(
 
   const parsedEntries: Array<{ normPrefix: string; note: string }> = [];
   for (const entry of mergedEntries) {
-    // Split at first " - ", " – ", " — ", or ":"
-    const sepMatch = entry.match(/^([^:–—]+?)(?:\s+[-–—]\s+|:\s*)(.+)$/);
+    // Split at first " - ", " – ", " — ", ":", or comma after a station prefix ("kolodvor VIROVITICA, ...")
+    const sepMatch =
+      entry.match(/^([^:–—,]+?)(?:\s+[-–—]\s+|:\s*)(.+)$/) ??
+      entry.match(/^((?:ž\.?\s*k\.?|željeznički\s+kolodvor|kolodvor|stajalište|stajaliste)\s+[^,–—:]+?),\s*(.+)$/i);
     const rawPrefix = sepMatch ? sepMatch[1].trim() : entry;
     const rawNote = sepMatch ? sepMatch[2].trim().replace(/\.$/, '') : entry;
     const strippedPrefix = rawPrefix
@@ -143,32 +146,44 @@ export function matchBusStopNotes(
 
 /**
  * Classifies whether HŽPP's replacement bus actually enters the station forecourt street
- * ('forecourt', e.g. "kod kolodvorske zgrade") or stops on the main highway ('main_road',
- * e.g. "na DC228 kod skretanja prema stajalištu").
+ * ('forecourt', e.g. "kod kolodvorske zgrade"), stops on the main highway ('main_road',
+ * e.g. "na DC228 kod skretanja prema stajalištu"), or does NOT detour off the main road
+ * ('skip_detour', e.g. separate "(kombi)" feeder shuttle or "AUTOBUS SE NE ZAUSTAVLJA").
  */
 export function classifyStopAccessMode(note?: string): StopAccessMode {
   if (!note || !note.trim()) return 'auto';
   const text = note.trim();
 
+  // Separate van feeder ("kombi") or skipped/inaccessible halts must NOT drag the main bus off the highway!
+  if (
+    /\(\s*kombi\s*\)/i.test(text) ||
+    /\bautobus\s+se\s+ne\s+zaustavlja\b/i.test(text) ||
+    /\bnije\s+mogu[cć]\s+prilaz\b/i.test(text)
+  ) {
+    return 'skip_detour';
+  }
+
   // Explicit main-road / highway / turnoff / bus-bay cues take precedence
   if (
     /\bna\s+(?:dc|d|žc|zc|lc)\s*\d+/i.test(text) ||
-    /\bna\s+glavnoj\s+cesti\b/i.test(text) ||
+    /\bna\s+glavnoj\s+(?:cesti|prometnici)\b/i.test(text) ||
     /\bkod\s+skretanja\b/i.test(text) ||
     /\b(?:na|kod)\s+kri[zž]anju\b/i.test(text) ||
     /\bautobusn[ao]\s+(?:ugibali[sš]t|stajali[sš]t)/i.test(text) ||
     /\bugibali[sš]t\w*\s+(?:uz|na)\s+cest/i.test(text) ||
-    /\bna\s+cesti\s+(?:kod|pored|ispred)\b/i.test(text) ||
-    /\bu\s+mjestu\b.*\bautobusn/i.test(text)
+    /\bna\s+cesti\s+(?:kod|pored|ispred|pokraj)\b/i.test(text) ||
+    /\bu\s+mjestu\b.*\bautobusn/i.test(text) ||
+    /\bsmjer\b.*\bna\s+glavnoj\s+cesti\b/i.test(text)
   ) {
     return 'main_road';
   }
 
   // Explicit station-building / forecourt / parking cues
   if (
-    /\b(?:kod|ispred|pored)\s+(?:kolodvorske\s+zgrade|zgrade\s+(?:kolodvora|stajali[sš]ta)|[zž]eljezni[cč]kog\s+kolodvora|kolodvora|stajali[sš]ta)\b/i.test(
+    /\b(?:kod|ispred|pored|iza)\s+(?:kolodvorske\s+zgrade|zgrade\s+(?:kolodvora|stajali[sš]ta)|[zž]eljezni[cč]kog\s+kolodvora|kolodvora|stajali[sš]ta|postavnice)\b/i.test(
       text,
     ) ||
+    /\bunutar\s+kruga\s+kolodvora\b/i.test(text) ||
     /\bparkirali[sš]t/i.test(text) ||
     /\bprilaz\s+stajali[sš]tu\b/i.test(text)
   ) {
@@ -361,7 +376,9 @@ async function resolveStopRoadTarget(
 
   // Auto classification when HŽPP didn't publish an explicit note for this stop
   let resolvedMode: 'forecourt' | 'main_road';
-  if (mode === 'forecourt' || mode === 'main_road') {
+  if (mode === 'skip_detour') {
+    resolvedMode = 'main_road';
+  } else if (mode === 'forecourt' || mode === 'main_road') {
     resolvedMode = mode;
   } else if (isEndpoint) {
     resolvedMode = 'forecourt';
@@ -392,12 +409,13 @@ async function resolveStopRoadTarget(
     return { coord: fallback, resolvedMode };
   }
 
-  // main_road target (used only if Pass 2 needs a via-waypoint to stay on the village's highway)
-  const highwayOrNamed = named.find((w) => (w.distance ?? 9999) <= 950);
+  // main_road target (used only if Pass 2 needs a via-waypoint to stay on the village's paved main road)
+  // Rural Croatian village main roads (e.g. Donji Mihaljevec Čakovečka ulica) can sit 1.1-1.6 km from the rail halt!
+  const highwayOrNamed = named.find((w) => (w.distance ?? 9999) <= 1800);
   if (highwayOrNamed?.location) {
     return { coord: highwayOrNamed.location, resolvedMode };
   }
-  if (closestAny?.location && (closestAny.distance ?? 9999) <= 650) {
+  if (closestAny?.location && (closestAny.distance ?? 9999) <= 950) {
     return { coord: closestAny.location, resolvedMode };
   }
   return { coord: fallback, resolvedMode };
@@ -643,10 +661,11 @@ export async function fetchOsrmPavedBusRoute(
     }
   }
 
-  // Pass 2: Check if Pass 1 highway bypassed any main_road stop by > 0.85 km (e.g. Zorkovac on ŽC3143)
+  // Pass 2: Check if Pass 1 highway bypassed any normal main_road stop by > 0.85 km (e.g. Zorkovac, Donji Mihaljevec).
+  // Never drag the main bus into 'skip_detour' halts (separate kombi shuttle like Gornje Dubrave, or skipped halts like Bijela/Nugla).
   const bypassedMainRoad: number[] = [];
   for (const p of planned) {
-    if (includedIndices.has(p.index)) continue;
+    if (includedIndices.has(p.index) || p.explicitMode === 'skip_detour') continue;
     const proj = projectOntoPolyline(p.stop.lon, p.stop.lat, routed.coords, 0);
     if (proj.distKm > 0.85) {
       bypassedMainRoad.push(p.index);
@@ -777,8 +796,59 @@ export async function enrichAlertsWithCorridorsAndRoads(
       }
     }
 
-    alert.corridorStopIds = fullStopIndices.map((idx) => bundle.stops[idx].id);
-    alert.corridorStopNames = fullStopIndices.map((idx) => bundle.stops[idx].name);
+    let effectiveStopIndices = fullStopIndices;
+
+    // Narrow overly broad heading corridors to the actual published bus-stop span when
+    // HŽPP publishes a wider affected-trains heading (e.g. "Križevci - Koprivnica - Kloštar - Virovitica")
+    // while the actual closed track ("između kolodvora Kloštar i Koprivnica") & published bus stops
+    // only cover a narrower replacement-bus section ("Koprivnica <-> Kloštar")!
+    if (
+      alert.isReplacementBus &&
+      alert.busStopLocations &&
+      alert.busStopLocations.length >= 2 &&
+      fullStopIndices.length >= 4
+    ) {
+      const corridorStopRecords = fullStopIndices.map((idx) => bundle.stops[idx]);
+      const matchedNotes = matchBusStopNotes(corridorStopRecords, alert.busStopLocations);
+      let locLo = fullStopIndices.length;
+      let locHi = -1;
+      for (let i = 0; i < corridorStopRecords.length; i++) {
+        if (matchedNotes.has(corridorStopRecords[i].id)) {
+          if (i < locLo) locLo = i;
+          if (i > locHi) locHi = i;
+        }
+      }
+      if (
+        locHi - locLo >= 1 &&
+        (locLo > 0 || locHi < fullStopIndices.length - 1) &&
+        matchedNotes.size >= 2
+      ) {
+        // Confirm narrowing does not drop either endpoint of an explicitly stated "između kolodvora A i B" closure
+        let coversClosedSection = true;
+        const closedMatch = alert.summary.match(
+          /između\s+kolodvora\s+([^.,]+?)\s+i\s+([^.,]+?)(?:\s+od\b|\s+do\b|\.|,|$)/i,
+        );
+        if (closedMatch) {
+          const normA = normalizeCroatianText(closedMatch[1]);
+          const normB = normalizeCroatianText(closedMatch[2]);
+          const findPos = (target: string) =>
+            corridorStopRecords.findIndex((s) => {
+              const n = normalizeCroatianText(s.name);
+              return n === target || n.startsWith(target) || target.startsWith(n);
+            });
+          const pA = findPos(normA);
+          const pB = findPos(normB);
+          if (pA >= 0 && (pA < locLo || pA > locHi)) coversClosedSection = false;
+          if (pB >= 0 && (pB < locLo || pB > locHi)) coversClosedSection = false;
+        }
+        if (coversClosedSection) {
+          effectiveStopIndices = fullStopIndices.slice(locLo, locHi + 1);
+        }
+      }
+    }
+
+    alert.corridorStopIds = effectiveStopIndices.map((idx) => bundle.stops[idx].id);
+    alert.corridorStopNames = effectiveStopIndices.map((idx) => bundle.stops[idx].name);
 
     if (!alert.isReplacementBus) continue;
 
@@ -786,7 +856,7 @@ export async function enrichAlertsWithCorridorsAndRoads(
     let busGeom = existingBusCache.get(cacheKey);
     if (busGeom === undefined && freshCalls < maxFreshOsrmCalls) {
       freshCalls++;
-      const busWaypoints = fullStopIndices.map((idx) => bundle.stops[idx]);
+      const busWaypoints = effectiveStopIndices.map((idx) => bundle.stops[idx]);
       busGeom = await fetchOsrmPavedBusRoute(busWaypoints, nearestCache, alert.busStopLocations);
       if (!busGeom) {
         busGeom = await fetchOsrmPavedBusRoute(

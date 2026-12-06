@@ -139,14 +139,21 @@ describe('bus routing geometry & station access classification', () => {
       classifyStopAccessMode('na DC3 autobusno ugibalište kod križanja sa ŽC3181'),
     ).toBe('main_road');
     expect(classifyStopAccessMode('autobusno stajalište (kod škole)')).toBe('main_road');
+    expect(classifyStopAccessMode('kod kolodvorske zgrade (kombi)')).toBe('skip_detour');
+    expect(classifyStopAccessMode('AUTOBUS SE NE ZAUSTAVLJA')).toBe('skip_detour');
+    expect(
+      classifyStopAccessMode('nije moguć prilaz minibusom, preporučujemo kolodvor Roč'),
+    ).toBe('skip_detour');
     expect(classifyStopAccessMode(undefined)).toBe('auto');
   });
 
-  it('matches multi-line and single-line busStopLocations to GTFS stops', () => {
+  it('matches multi-line, dash-separated, and comma-separated busStopLocations to GTFS stops', () => {
     const stops: StopRecord[] = [
       { id: 's1', name: 'Zaluka', lat: 45.6246, lon: 15.4632 },
       { id: 's2', name: 'Ozalj', lat: 45.61196, lon: 15.48241 },
       { id: 's3', name: 'Kukača', lat: 45.32, lon: 15.32 },
+      { id: 's4', name: 'Virovitica', lat: 45.83, lon: 17.38 },
+      { id: 's5', name: 'Bijela', lat: 45.58, lon: 17.24 },
     ];
     const notes = matchBusStopNotes(stops, [
       'stajalište Zaluka - na DC228 kod skretanja prema stajalištu',
@@ -154,11 +161,15 @@ describe('bus routing geometry & station access classification', () => {
       'kolodvor KUKAČA:',
       '➢ za smjer Karlovac – Ogulin: ugibalište uz cestu D23',
       '➢ za smjer Ogulin – Karlovac: ugibalište ispred objekta Napoleon',
+      'kolodvor VIROVITICA, ispred kolodvorske zgrade',
+      'stajalište Bijela, AUTOBUS SE NE ZAUSTAVLJA',
     ]);
     expect(notes.get('s1')).toBe('na DC228 kod skretanja prema stajalištu');
     expect(notes.get('s2')).toBe('kod kolodvorske zgrade');
     expect(notes.get('s3')).toContain('ugibalište uz cestu D23');
     expect(notes.get('s3')).toContain('Napoleon');
+    expect(notes.get('s4')).toBe('ispred kolodvorske zgrade');
+    expect(notes.get('s5')).toBe('AUTOBUS SE NE ZAUSTAVLJA');
   });
 
   it('preserves station forecourt turn-in spurs while stripping off-station dead-end artifacts', () => {

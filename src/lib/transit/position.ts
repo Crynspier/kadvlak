@@ -68,6 +68,8 @@ export interface TrainSnapshot {
   amenities: TrainAmenitiesSummary;
   alerts: ServiceAlert[];
   hasReplacementBus: boolean;
+  /** True ONLY when the train is currently running on a bus-replaced section right now */
+  isCurrentlyBus: boolean;
   timeline: StopTimelineEntry[];
   trackCoords: [number, number][];
   nextActiveDates: string[];
@@ -266,6 +268,16 @@ export function computeTrainSnapshot(
   let nextStopTimeMin: number | null = startMin;
   let currentPositionLabel = originStop.name;
   let segmentSpeedKmh: number | null = null;
+  let isCurrentlyBus = false;
+
+  const isEdgeBusReplaced = (stopIdA: string, stopIdB: string): boolean =>
+    matchedAlerts.some((a) => {
+      if (!a.isReplacementBus) return false;
+      if (a.corridorStopIds && a.corridorStopIds.length >= 2) {
+        return a.corridorStopIds.includes(stopIdA) && a.corridorStopIds.includes(stopIdB);
+      }
+      return a.trainNumbers.includes(trip.n);
+    });
 
   if (runState === 'finished') {
     lat = destStop.lat;
@@ -296,6 +308,12 @@ export function computeTrainSnapshot(
         nextStopTimeMin = timeline[i + 1]?.estimatedArrMin ?? null;
         currentPositionLabel = cur.stopName;
         segmentSpeedKmh = timeline[i + 1]?.segmentSpeedKmh ?? cur.segmentSpeedKmh;
+        const nextStop = timeline[i + 1];
+        const prevStop = timeline[i - 1];
+        isCurrentlyBus = Boolean(
+          (nextStop && isEdgeBusReplaced(cur.stopId, nextStop.stopId)) ||
+            (!nextStop && prevStop && isEdgeBusReplaced(prevStop.stopId, cur.stopId)),
+        );
         break;
       }
       if (i < timeline.length - 1) {
@@ -306,6 +324,7 @@ export function computeTrainSnapshot(
             Math.max(1, next.estimatedArrMin - cur.estimatedDepMin);
           // If this segment is covered by an active replacement bus with an OSRM main-road route,
           // glide the estimated marker along the main road instead of the closed rail track!
+          isCurrentlyBus = isEdgeBusReplaced(cur.stopId, next.stopId);
           let segPolyline: [number, number][] | null = null;
           for (const a of matchedAlerts) {
             if (
@@ -391,6 +410,7 @@ export function computeTrainSnapshot(
     amenities: describeTrainAmenities(trip, category),
     alerts: matchedAlerts,
     hasReplacementBus,
+    isCurrentlyBus,
     timeline,
     trackCoords: buildTrainTrackCoords(bundle, railSegments, trip.s),
     nextActiveDates: activeToday ? [] : getNextActiveDates(trip, dateStr, 14, 3),
@@ -415,6 +435,7 @@ export interface ActiveMapTrain {
   nextStopTimeMin: number | null;
   delayMinutes: number | null;
   hasReplacementBus: boolean;
+  isCurrentlyBus?: boolean;
   hasAlert: boolean;
   avgSpeedKmh: number;
   provenance: DataProvenance;
@@ -485,6 +506,7 @@ export function getAllActiveTrains(
         nextStopTimeMin: snap.nextStopTimeMin,
         delayMinutes: snap.delayMinutes,
         hasReplacementBus: snap.hasReplacementBus,
+        isCurrentlyBus: snap.isCurrentlyBus,
         hasAlert: snap.alerts.length > 0,
         avgSpeedKmh: snap.overallAvgSpeedKmh,
         provenance: snap.provenance,

@@ -363,4 +363,99 @@ describe('RAPTOR multi-hop routing & transfer risk', () => {
     const board = getStationBoard(bundle, kcIdx, '2026-12-06', 16 * 60 + 10);
     expect(board.departures.filter((d) => d.trainNumber === '2214')).toHaveLength(1);
   });
+
+  it('keeps train 780 blue on open rail and narrows its replacement bus strictly to Kloštar-Koprivnica', () => {
+    const schedulePath = path.resolve(process.cwd(), 'public/data/schedule.json');
+    const alertsPath = path.resolve(process.cwd(), 'public/data/alerts-snapshot.json');
+    const segsPath = path.resolve(process.cwd(), 'public/data/rail-segments.json');
+    if (!fs.existsSync(schedulePath) || !fs.existsSync(alertsPath)) return;
+
+    const bundle = JSON.parse(fs.readFileSync(schedulePath, 'utf8')) as ScheduleBundle;
+    const alertsSnap = JSON.parse(fs.readFileSync(alertsPath, 'utf8')) as {
+      alerts: ServiceAlert[];
+    };
+    const segs = fs.existsSync(segsPath) ? JSON.parse(fs.readFileSync(segsPath, 'utf8')) : null;
+    const match = findTripForTrainOnDate(bundle, '780', '2026-12-06');
+    expect(match).not.toBeNull();
+
+    // At 16:40 B 780 is on open rail near Bizovac (NOT on the bus yet!)
+    const snapRail = computeTrainSnapshot(
+      bundle,
+      match!.tripIndex,
+      '2026-12-06',
+      16 * 60 + 40,
+      match!.activeToday,
+      alertsSnap.alerts,
+      null,
+      segs,
+    );
+    expect(snapRail.hasReplacementBus).toBe(true);
+    expect(snapRail.isCurrentlyBus).toBe(false);
+
+    // At 20:05 B 780 is between Đurđevac and Virje (INSIDE the closed Kloštar-Koprivnica bus section!)
+    const snapBus = computeTrainSnapshot(
+      bundle,
+      match!.tripIndex,
+      '2026-12-06',
+      20 * 60 + 5,
+      match!.activeToday,
+      alertsSnap.alerts,
+      null,
+      segs,
+    );
+    expect(snapBus.isCurrentlyBus).toBe(true);
+
+    // Only Kloštar..Koprivnica stops should be tagged BUS (not Virovitica, Pitomača, or Križevci!)
+    const split = splitRailAndBusForSlice(bundle, segs, match!.trip.s, snapRail.alerts, false);
+    const busStopNames = [...split.busStopIds].map(
+      (id) => bundle.stops.find((s) => s.id === id)?.name,
+    );
+    expect(busStopNames).toContain('Kloštar');
+    expect(busStopNames).toContain('Koprivnica');
+    expect(busStopNames).not.toContain('Virovitica');
+    expect(busStopNames).not.toContain('Pitomača');
+    expect(busStopNames).not.toContain('Križevci');
+  });
+
+  it('enforces whole-network data invariants across all trips and snapped rail segments', () => {
+    const schedulePath = path.resolve(process.cwd(), 'public/data/schedule.json');
+    const segsPath = path.resolve(process.cwd(), 'public/data/rail-segments.json');
+    if (!fs.existsSync(schedulePath) || !fs.existsSync(segsPath)) return;
+
+    const bundle = JSON.parse(fs.readFileSync(schedulePath, 'utf8')) as ScheduleBundle;
+    const segs = JSON.parse(fs.readFileSync(segsPath, 'utf8')) as Record<string, [number, number][]>;
+
+    // 1. Zero non-monotonic stop times and zero duplicate stops inside any trip
+    for (const trip of bundle.trips) {
+      const seen = new Set<number>();
+      for (let i = 0; i < trip.s.length; i++) {
+        expect(seen.has(trip.s[i])).toBe(false);
+        seen.add(trip.s[i]);
+        if (i > 0) {
+          expect(trip.a[i]).toBeGreaterThanOrEqual(trip.d[i - 1]);
+        }
+      }
+    }
+
+    // 2. Zero duplicate simultaneously-active train numbers on the live map
+    for (const hour of [7, 12, 16, 20]) {
+      const active = getAllActiveTrains(bundle, '2026-12-06', hour * 60 + 30);
+      const uniqueNums = new Set(active.map((t) => t.trainNumber));
+      expect(uniqueNums.size).toBe(active.length);
+    }
+
+    // 3. Every snapped rail segment meets both canonical station endpoints within 5 m
+    for (const [key, coords] of Object.entries(segs)) {
+      const [a, b] = key.split('-').map(Number);
+      const sA = bundle.stops[a];
+      const sB = bundle.stops[b];
+      const gapStartM = Math.hypot((coords[0][0] - sA.lon) * 78000, (coords[0][1] - sA.lat) * 111000);
+      const gapEndM = Math.hypot(
+        (coords[coords.length - 1][0] - sB.lon) * 78000,
+        (coords[coords.length - 1][1] - sB.lat) * 111000,
+      );
+      expect(gapStartM).toBeLessThan(5);
+      expect(gapEndM).toBeLessThan(5);
+    }
+  });
 });

@@ -155,11 +155,11 @@ function buildStructuredChanges(paragraphs: string[], isDaily: boolean): string[
         .map((x) => x.trim())
         .filter((x) => x.length >= 15);
       for (const part of parts) {
-        items.push(part.length > 210 ? `${part.slice(0, 207).trimEnd()}…` : part);
+        items.push(part.length > 360 ? `${part.slice(0, 357).trimEnd()}…` : part);
         if (items.length >= 8) break;
       }
     } else {
-      items.push(cleaned.length > 220 ? `${cleaned.slice(0, 217).trimEnd()}…` : cleaned);
+      items.push(cleaned.length > 420 ? `${cleaned.slice(0, 417).trimEnd()}…` : cleaned);
     }
     if (items.length >= 8) break;
   }
@@ -169,30 +169,34 @@ function buildStructuredChanges(paragraphs: string[], isDaily: boolean): string[
 function extractBusStopLocations(htmlBlock: string): string[] {
   const idx = htmlBlock.search(/mjesta\s+zaustavljanja\s+autobusa/i);
   if (idx < 0) return [];
-  const tail = htmlBlock.slice(idx, idx + 3500);
+  const tail = htmlBlock.slice(idx, idx + 7000);
   const rawLines = tail
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<\/(p|li|div|tr)>/gi, '\n')
     .replace(/<[^>]+>/g, ' ')
     .split('\n')
     .map((l) => decodeHtmlEntities(l))
-    .filter((l) => l.length >= 6 && l.length <= 165);
+    .filter((l) => l.length >= 4 && l.length <= 220);
 
   const stops: string[] = [];
   for (const line of rawLines.slice(1)) {
     if (
-      /^(ispričavamo|zbog posebne|ovdje pogledajte|ovdje možete|putnici|međunarodni promet|detaljnije|više informacija)/i.test(
+      /^(ispričavamo|zbog posebne|ovdje pogledajte|ovdje možete|putnici|međunarodni promet|detaljnije|više informacija|\{\{|"stations)/i.test(
         line,
       )
     ) {
       break;
     }
-    if (
-      /^(kolodvor|stajalište|smjer|➢|[-–•])/i.test(line) ||
-      /\s[–-]\s/.test(line)
-    ) {
+    const isStopEntry =
+      /^(kolodvor|stajalište|stajaliste|smjer|➢|[-–•])/i.test(line) ||
+      /\s[–-]\s/.test(line) ||
+      /^(?:velika\s+mučna|reka)\b/i.test(line);
+    if (isStopEntry) {
       stops.push(line);
-      if (stops.length >= 18) break;
+      if (stops.length >= 35) break;
+    } else if (stops.length > 0 && line.length <= 80 && !/[{}[\]"]/.test(line)) {
+      // Join soft-wrapped continuation words (e.g. "prijelaza", "kućnog broja 46)") onto previous stop line
+      stops[stops.length - 1] = `${stops[stops.length - 1]} ${line}`.trim();
     }
   }
   return stops;

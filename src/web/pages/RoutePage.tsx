@@ -248,6 +248,7 @@ export function RoutePage() {
             nextStopTimeMin: snap.nextStopTimeMin,
             delayMinutes: snap.delayMinutes,
             hasReplacementBus: snap.hasReplacementBus,
+            isCurrentlyBus: snap.isCurrentlyBus,
             hasAlert: snap.alerts.length > 0,
             avgSpeedKmh: snap.overallAvgSpeedKmh,
             provenance: snap.provenance,

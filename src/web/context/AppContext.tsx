@@ -305,15 +305,28 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               if (!match) return a;
               const liveHasV2Bus = Boolean(a.busStopPoints && a.busStopPoints.length > 0);
               const snapHasV2Bus = Boolean(match.busStopPoints && match.busStopPoints.length > 0);
-              const useSnapBus = !liveHasV2Bus && snapHasV2Bus;
+              const snapIsTighterCorridor = Boolean(
+                match.corridorStopIds &&
+                  a.corridorStopIds &&
+                  match.corridorStopIds.length >= 2 &&
+                  match.corridorStopIds.length < a.corridorStopIds.length,
+              );
+              const useSnapBus = (!liveHasV2Bus && snapHasV2Bus) || snapIsTighterCorridor;
               return {
                 ...a,
-                corridorStopIds: a.corridorStopIds ?? match.corridorStopIds,
-                corridorStopNames: a.corridorStopNames ?? match.corridorStopNames,
+                corridorStopIds: useSnapBus
+                  ? match.corridorStopIds ?? a.corridorStopIds
+                  : a.corridorStopIds ?? match.corridorStopIds,
+                corridorStopNames: useSnapBus
+                  ? match.corridorStopNames ?? a.corridorStopNames
+                  : a.corridorStopNames ?? match.corridorStopNames,
                 busStopLocations:
-                  a.busStopLocations && a.busStopLocations.length > 0
-                    ? a.busStopLocations
-                    : match.busStopLocations,
+                  match.busStopLocations &&
+                  match.busStopLocations.length > (a.busStopLocations?.length ?? 0)
+                    ? match.busStopLocations
+                    : a.busStopLocations && a.busStopLocations.length > 0
+                      ? a.busStopLocations
+                      : match.busStopLocations,
                 busRouteCoords: useSnapBus
                   ? match.busRouteCoords
                   : a.busRouteCoords ?? match.busRouteCoords,

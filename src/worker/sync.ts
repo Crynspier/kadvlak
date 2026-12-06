@@ -1,4 +1,5 @@
 import {
+  buildBusCorridorCacheKey,
   enrichAlertsWithCorridorsAndRoads,
   type BusRouteCacheEntry,
 } from '../lib/alerts/enrichAlerts';
@@ -53,6 +54,34 @@ export async function runAlertsAndRealtimeSync(env: WorkerEnv): Promise<SyncResu
         if (schedRes.ok) {
           const bundle = (await schedRes.json()) as ScheduleBundle;
           const existingCache = new Map<string, BusRouteCacheEntry | null>();
+          // Seed cache from static build-time alerts-snapshot.json (0 external OSRM calls!)
+          try {
+            const snapRes = await env.ASSETS.fetch(
+              new Request('https://assets.local/data/alerts-snapshot.json'),
+            );
+            if (snapRes.ok) {
+              const snapData = (await snapRes.json()) as { alerts?: ServiceAlert[] };
+              for (const sa of snapData.alerts ?? []) {
+                if (
+                  sa.isReplacementBus &&
+                  sa.corridorStopIds &&
+                  sa.corridorStopIds.length >= 2 &&
+                  sa.busRouteCoords &&
+                  sa.busRouteCoords.length >= 2
+                ) {
+                  const key = buildBusCorridorCacheKey(sa.corridorStopIds, sa.busStopLocations);
+                  existingCache.set(key, {
+                    coords: sa.busRouteCoords,
+                    ...(sa.busStopPoints ? { stopPoints: sa.busStopPoints } : {}),
+                    distanceKm: sa.busDistanceKm ?? 0,
+                    durationMin: sa.busDurationMin ?? 0,
+                  });
+                }
+              }
+            }
+          } catch {
+            // Optional static seed
+          }
           try {
             const cachedRows = await env.DB.prepare(
               `SELECT corridor_key, bus_route_coords_json, bus_distance_km, bus_duration_min
@@ -60,9 +89,11 @@ export async function runAlertsAndRealtimeSync(env: WorkerEnv): Promise<SyncResu
             ).all();
             for (const row of cachedRows.results ?? []) {
               const r = row as Record<string, unknown>;
+              const k = String(r.corridor_key);
+              if (existingCache.has(k)) continue;
               const decoded = deserializeBusRouteFromStorage(r.bus_route_coords_json);
               if (decoded.coords && decoded.coords.length >= 2) {
-                existingCache.set(String(r.corridor_key), {
+                existingCache.set(k, {
                   coords: decoded.coords,
                   ...(decoded.stopPoints ? { stopPoints: decoded.stopPoints } : {}),
                   distanceKm: Number(r.bus_distance_km ?? 0),

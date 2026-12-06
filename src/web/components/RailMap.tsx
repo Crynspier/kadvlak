@@ -703,7 +703,7 @@ export function RailMap({
           trainNumber: tr.trainNumber,
           label: tr.trainNumber,
           isSelected: tr.trainNumber === curSelected ? 1 : 0,
-          status: tr.hasReplacementBus
+          status: (tr.isCurrentlyBus ?? tr.hasReplacementBus)
             ? 'bus'
             : tr.delayMinutes && tr.delayMinutes > 0
               ? 'delayed'

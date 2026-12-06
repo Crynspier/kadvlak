@@ -798,5 +798,25 @@ describe('RAPTOR multi-hop routing & transfer risk', () => {
     expect(snap.timeline[2].delayMin).toBe(0);
     expect(snap.confirmedLastStopName).toBe('Kloštar');
     expect(snap.confirmedLastStopDelayMin).toBe(0);
+
+    // Regression: +26m confirmed late in the trip (Kloštar) must NOT retroactively smear +26m
+    // onto earlier unconfirmed stops (Varaždin), while propagating +26m forward to Osijek!
+    const liveLateAtKl = {
+      ...parseHzppLivePayload(
+        { '2025': { TrainNumber: 2025, Station: 'Kloštar', Delay: 26, FinishedAt: null, Status: null } },
+        '2026-12-06T14:06:00Z',
+      )['2025'],
+      confirmedStops: {
+        's-kc': { delayMin: 2, observedMin: 782 },
+        's-kl': { delayMin: 26, observedMin: 846 },
+      },
+    };
+    const snapLateKl = computeTrainSnapshot(bundle, tripIdx, '2026-12-06', 850, true, [], liveLateAtKl);
+    expect(snapLateKl.timeline[0].delayMin).toBe(0); // Varaždin unconfirmed -> stays clean 720, NOT +26m!
+    expect(snapLateKl.timeline[0].estimatedDepMin).toBe(720);
+    expect(snapLateKl.timeline[1].delayMin).toBe(2); // Koprivnica keeps its own confirmed +2m!
+    expect(snapLateKl.timeline[2].delayMin).toBe(26); // Kloštar anchored at +26m
+    expect(snapLateKl.timeline[3].delayMin).toBe(26); // Osijek propagates +26m forward
+    expect(snapLateKl.timeline[3].estimatedArrMin).toBe(926);
   });
 });

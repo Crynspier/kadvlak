@@ -334,13 +334,17 @@ export function computeTrainSnapshot(
     learnedBundle,
   );
 
-  let runningDelay = hasPerStopLive
-    ? 0
-    : hasTripLive && live?.delayMinutes !== null && live?.delayMinutes !== undefined
-      ? live.delayMinutes
-      : noticeDelay > 0
-        ? noticeDelay
-        : learnedPriorDelay;
+  // Never smear a later confirmed station's live delay backwards onto earlier unconfirmed stops!
+  // Only seed runningDelay at stop 0 when we have no matched anchor station (e.g. passing-only point like Medak)
+  // or when applying a notice/historical prior with no per-stop anchor.
+  let runningDelay =
+    hasPerStopLive || hzppAnchorPos >= 0
+      ? 0
+      : hasTripLive && live?.delayMinutes !== null && live?.delayMinutes !== undefined
+        ? live.delayMinutes
+        : noticeDelay > 0
+          ? noticeDelay
+          : learnedPriorDelay;
 
   const computedArr: number[] = new Array(trip.s.length);
   const computedDep: number[] = new Array(trip.s.length);
@@ -352,6 +356,7 @@ export function computeTrainSnapshot(
     const upd = updateByStopId.get(stop.id) ?? updateBySeq.get(i) ?? updateBySeq.get(i + 1);
     const trailRec = isOfficialLiveSource ? live?.confirmedStops?.[stop.id] : undefined;
     const isHzppAnchor = i === hzppAnchorPos;
+    const isBeforeHzppAnchor = hzppAnchorPos >= 0 && i < hzppAnchorPos;
     const schedArr = trip.a[i];
     const schedDep = trip.d[i];
     const schedDwell = Math.max(0, schedDep - schedArr);
@@ -366,8 +371,8 @@ export function computeTrainSnapshot(
       runningDelay = upd.arrivalDelayMin;
       estArr = schedArr + runningDelay;
     } else if (isHzppAnchor && live && live.delayMinutes !== null) {
-      // Re-anchor to the official HŽPP delay right at the confirmed station so any upstream
-      // layover dwell recovery cannot distort the officially reported delay at this anchor!
+      // Anchor to the official HŽPP delay right at the confirmed station so upstream stops stay clean
+      // and downstream stops propagate forward with layover recovery & learned drift.
       runningDelay = live.delayMinutes;
       estArr = schedArr + runningDelay;
       // If HŽPP already reports the train at this station earlier than scheduled, reflect early arrival immediately
@@ -375,8 +380,17 @@ export function computeTrainSnapshot(
         estArr = Math.floor(nowMin);
         runningDelay = estArr - schedArr;
       }
-    } else if (trailRec && (hzppAnchorPos < 0 || i <= hzppAnchorPos)) {
-      // Historical confirmed stop from earlier on today's run: preserve its exact observed punctuality!
+    } else if (isBeforeHzppAnchor) {
+      // Strictly before today's confirmed anchor: show ONLY real confirmed historical stops from today's trail,
+      // and leave unconfirmed earlier stops at clean scheduled times (never retroactively smear current delay!)
+      if (trailRec) {
+        estArr = schedArr + trailRec.delayMin;
+        runningDelay = trailRec.delayMin;
+      } else {
+        estArr = schedArr;
+        runningDelay = 0;
+      }
+    } else if (trailRec && hzppAnchorPos < 0) {
       runningDelay = trailRec.delayMin;
       estArr = schedArr + runningDelay;
     } else {
@@ -384,8 +398,8 @@ export function computeTrainSnapshot(
       estArr = schedArr + runningDelay;
     }
 
-    // Keep arrival monotonic relative to previous departure
-    if (i > 0) {
+    // Keep arrival monotonic relative to previous departure (skip pushing a confirmed anchor forward by an unconfirmed stop)
+    if (i > 0 && !isHzppAnchor && !isBeforeHzppAnchor) {
       const minNextArr =
         trip.a[i] > trip.d[i - 1] ? computedDep[i - 1] + 0.5 : computedDep[i - 1];
       if (estArr < minNextArr) {
@@ -403,6 +417,9 @@ export function computeTrainSnapshot(
     } else if (upd && typeof upd.departureDelayMin === 'number') {
       runningDelay = upd.departureDelayMin;
       estDep = Math.max(estArr, schedDep + runningDelay);
+    } else if (isBeforeHzppAnchor) {
+      estDep = trailRec ? Math.max(estArr, schedDep + trailRec.delayMin) : schedDep;
+      runningDelay = 0;
     } else if (i === trip.s.length - 1) {
       // Final destination: preserve early or late arrival directly
       estDep = estArr;
@@ -423,11 +440,15 @@ export function computeTrainSnapshot(
     computedArr[i] = Math.round(estArr * 100) / 100;
     computedDep[i] = Math.round(estDep * 100) / 100;
     stopDelayMin[i] =
-      trailRec && !isHzppAnchor && (hzppAnchorPos < 0 || i <= hzppAnchorPos)
-        ? trailRec.delayMin
-        : i === trip.s.length - 1 || arrDelayHere !== 0
-          ? arrDelayHere
-          : Math.round(runningDelay);
+      isBeforeHzppAnchor
+        ? trailRec
+          ? trailRec.delayMin
+          : 0
+        : trailRec && !isHzppAnchor && hzppAnchorPos < 0
+          ? trailRec.delayMin
+          : i === trip.s.length - 1 || arrDelayHere !== 0
+            ? arrDelayHere
+            : Math.round(runningDelay);
     stopConfirmed[i] = Boolean(
       isLiveConfirmed &&
         (upd ||
@@ -463,7 +484,8 @@ export function computeTrainSnapshot(
     if (runState === 'finished') {
       status = 'passed';
     } else if (runState === 'running') {
-      if (nowMin >= estDep) status = 'passed';
+      if (hzppAnchorPos >= 0 && i < hzppAnchorPos) status = 'passed';
+      else if (nowMin >= estDep) status = 'passed';
       else if (nowMin >= estArr) status = 'current';
       else status = 'upcoming';
     }

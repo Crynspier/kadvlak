@@ -502,6 +502,7 @@ app.get('/api/learned', async (c) => {
 app.get('/api/alerts', async (c) => {
   let alerts: ServiceAlert[] = [];
   let updatedAt: string | null = null;
+  let revalidating = false;
 
   if (c.env.DB) {
     try {
@@ -519,6 +520,7 @@ app.get('/api/alerts', async (c) => {
       // (protects against GitHub Actions free-tier cron delays without slowing down visitors!)
       const ageMs = updatedAt ? Date.now() - new Date(updatedAt).getTime() : Infinity;
       if (ageMs > STALE_REVALIDATE_MS) {
+        revalidating = true;
         const lock = await c.env.DB.prepare(
           "SELECT updated_at FROM sync_meta WHERE key = 'alerts_bg_lock'",
         ).first<{ updated_at: string }>();
@@ -554,6 +556,7 @@ app.get('/api/alerts', async (c) => {
       if (res.ok) {
         updatedAt = new Date().toISOString();
         alerts = parseHzppInfoHtml(await res.text(), url, updatedAt);
+        revalidating = false;
       }
     } catch {
       // Return empty cleanly when upstream is unreachable
@@ -561,9 +564,9 @@ app.get('/api/alerts', async (c) => {
   }
 
   return c.json(
-    { alerts, updatedAt },
+    { alerts, updatedAt, ...(revalidating ? { revalidating: true } : {}) },
     200,
-    { 'Cache-Control': 'public, max-age=60' },
+    { 'Cache-Control': revalidating ? 'no-cache' : 'public, max-age=60' },
   );
 });
 

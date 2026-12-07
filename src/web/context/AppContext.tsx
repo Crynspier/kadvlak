@@ -337,68 +337,97 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
         let liveAlerts: ServiceAlert[] = [];
         let liveUpdatedAt: string | null = null;
+        let alertsRevalidating = false;
         if (apiRes && apiRes.ok) {
           const ct = apiRes.headers.get('content-type') || '';
           if (ct.includes('json')) {
             const apiData = (await apiRes.json()) as {
               alerts?: ServiceAlert[];
               updatedAt?: string | null;
+              revalidating?: boolean;
             };
             liveAlerts = apiData.alerts ?? [];
             liveUpdatedAt = apiData.updatedAt ?? null;
+            alertsRevalidating = Boolean(apiData.revalidating);
           }
         }
 
+        const mergeWithSnap = (incoming: ServiceAlert[]): ServiceAlert[] => {
+          const snapByCorridor = new Map<string, ServiceAlert>();
+          for (const sa of snapAlerts) {
+            if (sa.corridor) snapByCorridor.set(sa.corridor, sa);
+          }
+          return incoming.map((a) => {
+            const match = a.corridor ? snapByCorridor.get(a.corridor) : undefined;
+            if (!match) return a;
+            const liveHasV2Bus = Boolean(a.busStopPoints && a.busStopPoints.length > 0);
+            const snapHasV2Bus = Boolean(match.busStopPoints && match.busStopPoints.length > 0);
+            const snapIsTighterCorridor = Boolean(
+              match.corridorStopIds &&
+                a.corridorStopIds &&
+                match.corridorStopIds.length >= 2 &&
+                match.corridorStopIds.length < a.corridorStopIds.length,
+            );
+            const useSnapBus = (!liveHasV2Bus && snapHasV2Bus) || snapIsTighterCorridor;
+            return {
+              ...a,
+              corridorStopIds: useSnapBus
+                ? match.corridorStopIds ?? a.corridorStopIds
+                : a.corridorStopIds ?? match.corridorStopIds,
+              corridorStopNames: useSnapBus
+                ? match.corridorStopNames ?? a.corridorStopNames
+                : a.corridorStopNames ?? match.corridorStopNames,
+              busStopLocations:
+                match.busStopLocations &&
+                match.busStopLocations.length > (a.busStopLocations?.length ?? 0)
+                  ? match.busStopLocations
+                  : a.busStopLocations && a.busStopLocations.length > 0
+                    ? a.busStopLocations
+                    : match.busStopLocations,
+              busRouteCoords: useSnapBus
+                ? match.busRouteCoords
+                : a.busRouteCoords ?? match.busRouteCoords,
+              busStopPoints: useSnapBus
+                ? match.busStopPoints
+                : a.busStopPoints ?? match.busStopPoints,
+              busDistanceKm: useSnapBus
+                ? match.busDistanceKm ?? a.busDistanceKm
+                : a.busDistanceKm ?? match.busDistanceKm,
+              busDurationMin: useSnapBus
+                ? match.busDurationMin ?? a.busDurationMin
+                : a.busDurationMin ?? match.busDurationMin,
+            };
+          });
+        };
+
         if (active) {
           if (liveAlerts.length > 0) {
-            // Enrich live D1 alerts with precomputed corridor stops & OSRM bus road geometry
-            const snapByCorridor = new Map<string, ServiceAlert>();
-            for (const sa of snapAlerts) {
-              if (sa.corridor) snapByCorridor.set(sa.corridor, sa);
-            }
-            const merged = liveAlerts.map((a) => {
-              const match = a.corridor ? snapByCorridor.get(a.corridor) : undefined;
-              if (!match) return a;
-              const liveHasV2Bus = Boolean(a.busStopPoints && a.busStopPoints.length > 0);
-              const snapHasV2Bus = Boolean(match.busStopPoints && match.busStopPoints.length > 0);
-              const snapIsTighterCorridor = Boolean(
-                match.corridorStopIds &&
-                  a.corridorStopIds &&
-                  match.corridorStopIds.length >= 2 &&
-                  match.corridorStopIds.length < a.corridorStopIds.length,
-              );
-              const useSnapBus = (!liveHasV2Bus && snapHasV2Bus) || snapIsTighterCorridor;
-              return {
-                ...a,
-                corridorStopIds: useSnapBus
-                  ? match.corridorStopIds ?? a.corridorStopIds
-                  : a.corridorStopIds ?? match.corridorStopIds,
-                corridorStopNames: useSnapBus
-                  ? match.corridorStopNames ?? a.corridorStopNames
-                  : a.corridorStopNames ?? match.corridorStopNames,
-                busStopLocations:
-                  match.busStopLocations &&
-                  match.busStopLocations.length > (a.busStopLocations?.length ?? 0)
-                    ? match.busStopLocations
-                    : a.busStopLocations && a.busStopLocations.length > 0
-                      ? a.busStopLocations
-                      : match.busStopLocations,
-                busRouteCoords: useSnapBus
-                  ? match.busRouteCoords
-                  : a.busRouteCoords ?? match.busRouteCoords,
-                busStopPoints: useSnapBus
-                  ? match.busStopPoints
-                  : a.busStopPoints ?? match.busStopPoints,
-                busDistanceKm: useSnapBus
-                  ? match.busDistanceKm ?? a.busDistanceKm
-                  : a.busDistanceKm ?? match.busDistanceKm,
-                busDurationMin: useSnapBus
-                  ? match.busDurationMin ?? a.busDurationMin
-                  : a.busDurationMin ?? match.busDurationMin,
-              };
-            });
-            setAlerts(merged);
+            setAlerts(mergeWithSnap(liveAlerts));
             setAlertsUpdatedAt(liveUpdatedAt ?? new Date().toISOString());
+
+            // If our request just triggered background stale-while-revalidate on the Worker,
+            // silently pick up the freshly synced alerts 4 seconds later!
+            if (alertsRevalidating) {
+              window.setTimeout(async () => {
+                if (!active) return;
+                try {
+                  const freshRes = await fetch('/api/alerts', { cache: 'no-store' });
+                  if (!active || !freshRes.ok) return;
+                  const ct = freshRes.headers.get('content-type') || '';
+                  if (!ct.includes('json')) return;
+                  const freshData = (await freshRes.json()) as {
+                    alerts?: ServiceAlert[];
+                    updatedAt?: string | null;
+                  };
+                  if (active && freshData.alerts && freshData.alerts.length > 0) {
+                    setAlerts(mergeWithSnap(freshData.alerts));
+                    if (freshData.updatedAt) setAlertsUpdatedAt(freshData.updatedAt);
+                  }
+                } catch {
+                  // Keep existing alerts cleanly
+                }
+              }, 4500);
+            }
           } else if (snapAlerts.length > 0) {
             setAlerts(snapAlerts);
             setAlertsUpdatedAt(snapUpdatedAt);

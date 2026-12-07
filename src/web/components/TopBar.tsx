@@ -21,12 +21,27 @@ export function TopBar() {
     toggleTheme,
     alerts,
     alertsUpdatedAt,
+    liveUpdatedAt,
     isOffline,
     refreshing,
     refreshCooldownSec,
     refreshError,
     manualRefresh,
   } = useApp();
+
+  const latestUpdatedAt = (() => {
+    if (!liveUpdatedAt) return alertsUpdatedAt;
+    if (!alertsUpdatedAt) return liveUpdatedAt;
+    return new Date(liveUpdatedAt).getTime() >= new Date(alertsUpdatedAt).getTime()
+      ? liveUpdatedAt
+      : alertsUpdatedAt;
+  })();
+
+  const refreshTooltip = refreshError
+    ? refreshError
+    : lang === 'hr'
+      ? `${t.refresh} · Vlakovi uživo: ${formatRelativeMinutes(liveUpdatedAt, lang)} · Obavijesti: ${formatRelativeMinutes(alertsUpdatedAt, lang)}`
+      : `${t.refresh} · Live trains: ${formatRelativeMinutes(liveUpdatedAt, lang)} · Notices: ${formatRelativeMinutes(alertsUpdatedAt, lang)}`;
 
   const navLinkClass = ({ isActive }: { isActive: boolean }) =>
     `inline-flex items-center justify-center gap-1.5 min-h-[40px] px-2.5 text-sm font-medium border-b-2 transition-colors ${
@@ -93,10 +108,7 @@ export function TopBar() {
             type="button"
             onClick={manualRefresh}
             disabled={refreshing || refreshCooldownSec > 0}
-            title={
-              refreshError ||
-              `${t.refresh} · ${formatRelativeMinutes(alertsUpdatedAt, lang)}`
-            }
+            title={refreshTooltip}
             aria-label={t.refresh}
             className="btn-ghost !min-h-[36px] !px-2.5 text-xs"
           >
@@ -109,7 +121,7 @@ export function TopBar() {
             <span className="hidden md:inline mono">
               {refreshCooldownSec > 0
                 ? `${refreshCooldownSec}s`
-                : formatRelativeMinutes(alertsUpdatedAt, lang)}
+                : formatRelativeMinutes(latestUpdatedAt, lang)}
             </span>
           </button>
 

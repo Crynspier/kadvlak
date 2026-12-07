@@ -21,6 +21,7 @@ import {
   updateWinsorizedEwma,
 } from '../realtime/learning';
 import { parseGtfsRtJsonPayload } from '../realtime/provider';
+import { buildCompensationInfo } from '../transit/tripLog';
 import {
   classifyTrainCategory,
   describeTrainAmenities,
@@ -1126,5 +1127,30 @@ describe('RAPTOR multi-hop routing & transfer risk', () => {
     expect(row3011?.delayMinutes).toBe(9);
     expect(row3011?.estimatedTimeMin).toBe((row3011?.timeMin ?? 0) + 9);
     expect(row3011?.compositionUnit).toBe('6112-109');
+  });
+
+  it('computes EU 2021/782 delay compensation tiers and reklamacije@hzpp.hr draft', () => {
+    const base = {
+      trainNumber: '521',
+      category: 'ICN',
+      originName: 'Zagreb Glavni kolodvor',
+      destinationName: 'Split',
+      dateStr: '2026-12-07',
+      lang: 'hr' as const,
+    };
+    expect(buildCompensationInfo({ ...base, delayMinutes: 59 })).toBeNull();
+
+    const tier25 = buildCompensationInfo({ ...base, delayMinutes: 74 });
+    expect(tier25).not.toBeNull();
+    expect(tier25?.percent).toBe(25);
+    expect(tier25?.thresholdMin).toBe(60);
+    expect(tier25?.mailtoHref).toContain('mailto:reklamacije@hzpp.hr?');
+    expect(tier25?.emailBody).toContain('ICN 521');
+    expect(tier25?.emailBody).toContain('+74 min');
+
+    const tier50 = buildCompensationInfo({ ...base, delayMinutes: 132, lang: 'en' });
+    expect(tier50?.percent).toBe(50);
+    expect(tier50?.thresholdMin).toBe(120);
+    expect(tier50?.emailSubject).toContain('ICN 521');
   });
 });

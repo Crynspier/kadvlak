@@ -5,13 +5,16 @@ import {
   ArrowLeftRight,
   Bike,
   Bus,
+  Check,
   ChevronDown,
   ChevronUp,
   Clock,
   Gauge,
   Map as MapIcon,
   Search,
+  Share2,
   Star,
+  Ticket,
   TrainFront,
 } from 'lucide-react';
 import { formatHumanDate, formatTransfersCount } from '../../lib/i18n';
@@ -81,6 +84,7 @@ export function RoutePage() {
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [mapJourneyId, setMapJourneyId] = useState<string | null>(null);
   const [showPast, setShowPast] = useState(false);
+  const [routeCopied, setRouteCopied] = useState(false);
   const [liveExactMin, setLiveExactMin] = useState<number>(() => getZagrebExactMinutes());
 
   const activeFromIdx = initialFromIdx;
@@ -142,6 +146,34 @@ export function RoutePage() {
 
   const fromStop = activeFromIdx !== null ? stops[activeFromIdx] : null;
   const toStop = activeToIdx !== null ? stops[activeToIdx] : null;
+
+  const handleShareRoute = async () => {
+    const shareUrl = window.location.href;
+    const shareTitle =
+      fromStop && toStop ? `Kadvlak · ${fromStop.name} → ${toStop.name}` : 'Kadvlak';
+    if (navigator.share) {
+      try {
+        await navigator.share({
+          title: shareTitle,
+          text:
+            fromStop && toStop
+              ? `${fromStop.name} → ${toStop.name} (${dateParam})`
+              : undefined,
+          url: shareUrl,
+        });
+        return;
+      } catch {
+        // Fallback to clipboard
+      }
+    }
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      setRouteCopied(true);
+      window.setTimeout(() => setRouteCopied(false), 2000);
+    } catch {
+      // ignore
+    }
+  };
 
   const submitSearch = (e: React.FormEvent) => {
     e.preventDefault();
@@ -741,6 +773,33 @@ export function RoutePage() {
                       : 'Save'}
                 </span>
               </button>
+              <button
+                type="button"
+                onClick={handleShareRoute}
+                className="btn-ghost !min-h-[32px] !px-2 text-xs"
+                title={lang === 'hr' ? 'Podijeli ovu relaciju' : 'Share this route'}
+              >
+                {routeCopied ? (
+                  <Check size={14} strokeWidth={2} className="text-[var(--status-ok)]" aria-hidden="true" />
+                ) : (
+                  <Share2 size={14} strokeWidth={1.75} aria-hidden="true" />
+                )}
+                <span className="hidden sm:inline">
+                  {routeCopied ? t.copiedLink : t.share}
+                </span>
+              </button>
+              <a
+                href="https://prodaja.hzpp.hr/"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="btn-ghost !min-h-[32px] !px-2 text-xs"
+                title={lang === 'hr' ? 'Kupnja karte na službenoj prodaja.hzpp.hr' : 'Buy ticket on official prodaja.hzpp.hr'}
+              >
+                <Ticket size={14} strokeWidth={1.75} aria-hidden="true" />
+                <span className="hidden sm:inline">
+                  {lang === 'hr' ? 'Kupi kartu' : 'Buy ticket'}
+                </span>
+              </a>
             </div>
             <p className="text-xs text-[var(--fg-muted)] mt-0.5">
               {formatHumanDate(dateParam, lang)} ·{' '}

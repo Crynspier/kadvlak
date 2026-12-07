@@ -11,10 +11,17 @@ import {
   ChevronDown,
   ChevronUp,
   Clock,
+  Copy,
+  ExternalLink,
   Gauge,
+  Mail,
+  Navigation,
   Plug,
+  Save,
   Share2,
+  ShieldAlert,
   Star,
+  Ticket,
   TrainFront,
   Wifi,
 } from 'lucide-react';
@@ -34,6 +41,11 @@ import {
   classifyPunctuality,
   getPunctualityHex,
 } from '../../lib/transit/punctuality';
+import { haversineKm } from '../../lib/transit/raptor';
+import {
+  addTripLogEntry,
+  buildCompensationInfo,
+} from '../../lib/transit/tripLog';
 import type {
   BusBoardingPoint,
   LiveTrainTelemetry,
@@ -71,6 +83,7 @@ export function TrainPage() {
   const [trainLiveFallback, setTrainLiveFallback] = useState<LiveTrainTelemetry | null>(null);
   const [history, setHistory] = useState<TrainDelayHistory | null>(null);
   const [copied, setCopied] = useState(false);
+  const [compCopied, setCompCopied] = useState(false);
   const [showFullStops, setShowFullStops] = useState(false);
   const [watching, setWatching] = useState(false);
   const [watchNotice, setWatchNotice] = useState<string | null>(null);
@@ -78,6 +91,16 @@ export function TrainPage() {
     delayMin: number | null;
     confirmedStop: string | null;
   } | null>(null);
+
+  // Local onboard GPS tracking state ("U vlaku sam" — 100% browser-local, zero accounts/server)
+  const [onboardActive, setOnboardActive] = useState(false);
+  const [onboardError, setOnboardError] = useState<string | null>(null);
+  const [onboardSpeedKmh, setOnboardSpeedKmh] = useState<number | null>(null);
+  const [onboardCoords, setOnboardCoords] = useState<{ lat: number; lon: number } | null>(null);
+  const [onboardDistanceKm, setOnboardDistanceKm] = useState(0);
+  const [onboardStartedAt, setOnboardStartedAt] = useState<number | null>(null);
+  const [rideSavedToast, setRideSavedToast] = useState(false);
+  const onboardLastFixRef = useRef<{ lat: number; lon: number; ts: number } | null>(null);
 
   const liveTelemetry: LiveTrainTelemetry | null = isToday
     ? (trainId ? liveByTrain[trainId] : undefined) ?? trainLiveFallback
@@ -191,12 +214,82 @@ export function TrainPage() {
 
   const snapshotAlerts = snapshot?.alerts;
 
-  // Reset local train watch if user navigates to another train or date
+  // Reset local train watch and onboard GPS mode if user navigates to another train or date
   useEffect(() => {
     setWatching(false);
     setWatchNotice(null);
     watchBaselineRef.current = null;
+    setOnboardActive(false);
+    setOnboardError(null);
+    setOnboardSpeedKmh(null);
+    setOnboardCoords(null);
+    setOnboardDistanceKm(0);
+    setOnboardStartedAt(null);
+    setRideSavedToast(false);
+    onboardLastFixRef.current = null;
   }, [trainId, dateStr]);
+
+  // Browser-local geolocation watch while "U vlaku sam" is enabled
+  useEffect(() => {
+    if (!onboardActive) return;
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      setOnboardError(
+        lang === 'hr'
+          ? 'Preglednik ne podržava GPS lokaciju.'
+          : 'This browser does not support GPS geolocation.',
+      );
+      setOnboardActive(false);
+      return;
+    }
+
+    setOnboardError(null);
+    setOnboardStartedAt((cur) => cur ?? Date.now());
+    const watchId = navigator.geolocation.watchPosition(
+      (pos) => {
+        const lat = pos.coords.latitude;
+        const lon = pos.coords.longitude;
+        const now = pos.timestamp || Date.now();
+        setOnboardCoords({ lat, lon });
+
+        let speedKmh: number | null = null;
+        if (typeof pos.coords.speed === 'number' && Number.isFinite(pos.coords.speed) && pos.coords.speed >= 0) {
+          speedKmh = Math.round(pos.coords.speed * 3.6);
+        }
+
+        const prev = onboardLastFixRef.current;
+        if (prev) {
+          const dtHours = (now - prev.ts) / 3600000;
+          const stepKm = haversineKm(prev.lat, prev.lon, lat, lon);
+          // Ignore GPS jitter (< 25 m) and implausible teleport jumps (> 240 km/h)
+          if (stepKm >= 0.025 && dtHours > 0 && stepKm / dtHours <= 240) {
+            setOnboardDistanceKm((d) => Number((d + stepKm).toFixed(2)));
+            if (speedKmh === null) {
+              speedKmh = Math.round(stepKm / dtHours);
+            }
+            onboardLastFixRef.current = { lat, lon, ts: now };
+          }
+        } else {
+          onboardLastFixRef.current = { lat, lon, ts: now };
+        }
+
+        if (speedKmh !== null && speedKmh <= 220) {
+          setOnboardSpeedKmh(speedKmh);
+        }
+      },
+      () => {
+        setOnboardError(
+          lang === 'hr'
+            ? 'Nije moguće očitati GPS lokaciju (provjeri dopuštenje).'
+            : 'Unable to read GPS location (check browser permission).',
+        );
+      },
+      { enableHighAccuracy: true, maximumAge: 5000, timeout: 15000 },
+    );
+
+    return () => {
+      navigator.geolocation.clearWatch(watchId);
+    };
+  }, [onboardActive, lang]);
 
   // Monitor live delay/station changes locally while watch toggle is active (0 extra network calls!)
   useEffect(() => {
@@ -406,10 +499,17 @@ export function TrainPage() {
 
   const handleShare = async () => {
     const shareUrl = window.location.href;
+    const shareTitle = snapshot
+      ? `Kadvlak · ${snapshot.category} ${snapshot.trainNumber}`
+      : `Kadvlak · ${trainId}`;
+    const shareText = snapshot
+      ? `${snapshot.category} ${snapshot.trainNumber} · ${snapshot.originName} → ${snapshot.destinationName} (${dateStr})`
+      : undefined;
     if (navigator.share) {
       try {
         await navigator.share({
-          title: `Kadvlak · ${trainId}`,
+          title: shareTitle,
+          text: shareText,
           url: shareUrl,
         });
         return;
@@ -532,6 +632,59 @@ export function TrainPage() {
     setSearchParams(next);
   };
 
+  const compensationInfo = buildCompensationInfo({
+    trainNumber: snapshot.trainNumber,
+    category: snapshot.category,
+    originName: scopeRange ? scopeRange.fromName : snapshot.originName,
+    destinationName: scopeRange ? scopeRange.toName : snapshot.destinationName,
+    dateStr,
+    delayMinutes: snapshot.delayMinutes ?? 0,
+    lang,
+  });
+
+  const nextStopCoord = snapshot.nextStopName
+    ? snapshot.timeline.find((s) => s.stopName === snapshot.nextStopName) ?? null
+    : null;
+  const onboardDistToNextKm =
+    onboardCoords && nextStopCoord
+      ? Number(haversineKm(onboardCoords.lat, onboardCoords.lon, nextStopCoord.lat, nextStopCoord.lon).toFixed(1))
+      : null;
+
+  const handleSaveRide = () => {
+    const elapsedMin = onboardStartedAt
+      ? Math.max(1, Math.round((Date.now() - onboardStartedAt) / 60000))
+      : Math.max(1, snapshot.arrMin - snapshot.depMin);
+    const loggedKm =
+      onboardDistanceKm >= 1
+        ? Number(onboardDistanceKm.toFixed(1))
+        : snapshot.totalDistanceKm;
+    addTripLogEntry({
+      trainNumber: snapshot.trainNumber,
+      category: snapshot.category,
+      fromName: scopeRange ? scopeRange.fromName : snapshot.originName,
+      toName: scopeRange ? scopeRange.toName : snapshot.destinationName,
+      dateStr,
+      distanceKm: loggedKm,
+      durationMin: elapsedMin,
+      delayMinutes: snapshot.delayMinutes,
+    });
+    setRideSavedToast(true);
+    window.setTimeout(() => setRideSavedToast(false), 3000);
+  };
+
+  const handleCopyCompensation = async () => {
+    if (!compensationInfo) return;
+    try {
+      await navigator.clipboard.writeText(
+        `${compensationInfo.recipient}\n${compensationInfo.emailSubject}\n\n${compensationInfo.emailBody}`,
+      );
+      setCompCopied(true);
+      window.setTimeout(() => setCompCopied(false), 2200);
+    } catch {
+      // ignore
+    }
+  };
+
   return (
     <main className="container-shell py-5 sm:py-6 flex flex-col gap-5">
       {/* Top Back & Share Bar */}
@@ -624,6 +777,48 @@ export function TrainPage() {
                   : 'Save'}
             </span>
           </button>
+          {isToday && (snapshot.runState === 'running' || snapshot.runState === 'upcoming') && (
+            <button
+              type="button"
+              onClick={() => setOnboardActive((v) => !v)}
+              aria-pressed={onboardActive}
+              title={
+                onboardActive
+                  ? lang === 'hr'
+                    ? 'Isključi način „U vlaku sam” (GPS)'
+                    : 'Turn off onboard GPS mode'
+                  : lang === 'hr'
+                    ? 'Uključi lokalnu GPS brzinu i udaljenost do iduće stanice'
+                    : 'Enable local GPS speed & distance to next station'
+              }
+              className={`btn-ghost !min-h-[34px] !px-2.5 text-xs ${
+                onboardActive ? '!border-[var(--status-ok)] !text-[var(--status-ok)] !bg-[var(--status-ok-soft)]' : ''
+              }`}
+            >
+              <Navigation size={14} strokeWidth={onboardActive ? 2 : 1.75} aria-hidden="true" />
+              <span className="hidden sm:inline">
+                {onboardActive
+                  ? lang === 'hr'
+                    ? 'U vlaku (GPS)'
+                    : 'Onboard (GPS)'
+                  : lang === 'hr'
+                    ? 'U vlaku sam'
+                    : 'Onboard'}
+              </span>
+            </button>
+          )}
+          <a
+            href="https://prodaja.hzpp.hr/"
+            target="_blank"
+            rel="noopener noreferrer"
+            title={lang === 'hr' ? 'Kupnja karte na službenoj prodaja.hzpp.hr' : 'Buy ticket on official prodaja.hzpp.hr'}
+            className="btn-ghost !min-h-[34px] !px-2.5 text-xs"
+          >
+            <Ticket size={14} strokeWidth={1.75} aria-hidden="true" />
+            <span className="hidden sm:inline">
+              {lang === 'hr' ? 'Kupi kartu' : 'Buy ticket'}
+            </span>
+          </a>
           <button type="button" onClick={handleShare} className="btn-ghost !min-h-[34px] !px-2.5 text-xs">
             {copied ? <Check size={14} strokeWidth={2} /> : <Share2 size={14} strokeWidth={1.75} />}
             <span>{copied ? t.copiedLink : t.share}</span>
@@ -698,6 +893,60 @@ export function TrainPage() {
             </>
           )}
         </p>
+
+        {onboardActive && (
+          <div className="mt-1 px-3 py-2.5 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--surface)] text-xs flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[var(--fg)]">
+              <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--status-ok)]">
+                <Navigation size={13} strokeWidth={2} aria-hidden="true" />
+                {lang === 'hr' ? 'Način u vlaku (lokalni GPS)' : 'Onboard mode (local GPS)'}
+              </span>
+              <span className="mono">
+                {lang === 'hr' ? 'Brzina:' : 'Speed:'}{' '}
+                <strong>{onboardSpeedKmh !== null ? `${onboardSpeedKmh} km/h` : '—'}</strong>
+              </span>
+              {onboardDistToNextKm !== null && snapshot.nextStopName && (
+                <span className="mono text-[var(--fg-muted)]">
+                  {lang === 'hr' ? 'Do stanice' : 'To'} {snapshot.nextStopName}:{' '}
+                  <strong className="text-[var(--fg)]">{onboardDistToNextKm} km</strong>
+                </span>
+              )}
+              <span className="mono text-[var(--fg-muted)]">
+                {lang === 'hr' ? 'Prijeđeno:' : 'Tracked:'}{' '}
+                <strong className="text-[var(--fg)]">{onboardDistanceKm.toFixed(1)} km</strong>
+              </span>
+              {onboardError && (
+                <span className="text-[var(--status-warn)]">{onboardError}</span>
+              )}
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={handleSaveRide}
+                className="btn-ghost !min-h-[28px] !px-2 text-[11px]"
+              >
+                {rideSavedToast ? (
+                  <>
+                    <Check size={12} strokeWidth={2} className="text-[var(--status-ok)]" aria-hidden="true" />
+                    <span>{lang === 'hr' ? 'Spremljeno u moje vožnje' : 'Saved to my rides'}</span>
+                  </>
+                ) : (
+                  <>
+                    <Save size={12} strokeWidth={1.75} aria-hidden="true" />
+                    <span>{lang === 'hr' ? 'Spremi vožnju' : 'Save ride'}</span>
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => setOnboardActive(false)}
+                className="font-semibold text-[var(--fg-muted)] hover:text-[var(--fg)] cursor-pointer"
+              >
+                {lang === 'hr' ? 'Završi' : 'Stop'}
+              </button>
+            </div>
+          </div>
+        )}
 
         {watching && (
           <div className="mt-1 px-3 py-2 rounded-[var(--radius-sm)] border border-[var(--accent-border)] bg-[var(--accent-soft)] text-xs flex flex-wrap items-center justify-between gap-2">
@@ -899,6 +1148,71 @@ export function TrainPage() {
         </div>
       </section>
 
+      {/* EU 2021/782 Passenger Rights & Delay Compensation Card (auto-shown at >= 60 min delay) */}
+      {compensationInfo && (
+        <section className="rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--surface)] px-3.5 py-3 flex flex-col gap-2">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="flex items-start gap-2 min-w-0">
+              <ShieldAlert
+                size={16}
+                strokeWidth={2}
+                className="text-[var(--status-danger)] shrink-0 mt-0.5"
+                aria-hidden="true"
+              />
+              <div className="flex flex-col gap-0.5 min-w-0">
+                <span className="text-xs sm:text-sm font-bold text-[var(--fg)]">
+                  {lang === 'hr'
+                    ? `Pravo na povrat ${compensationInfo.percent}% cijene karte (EU 2021/782)`
+                    : `Eligible for ${compensationInfo.percent}% ticket refund (EU 2021/782)`}
+                </span>
+                <p className="text-xs text-[var(--fg-muted)] m-0 leading-relaxed">
+                  {lang === 'hr'
+                    ? `Zabilježeno kašnjenje od +${Math.round(snapshot.delayMinutes ?? 0)} min prelazi prag od ${compensationInfo.thresholdMin} min. Za kašnjenje na dolasku možeš zatražiti povrat od ${compensationInfo.percent}% (ako iznos povrata prelazi minimalni prag od 4 €).`
+                    : `Recorded delay of +${Math.round(snapshot.delayMinutes ?? 0)} min exceeds the ${compensationInfo.thresholdMin}-minute threshold. You may claim a ${compensationInfo.percent}% fare refund on arrival (when the refund exceeds the 4 € minimum threshold).`}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+              <a
+                href={compensationInfo.mailtoHref}
+                className="btn-primary !min-h-[32px] !px-2.5 text-xs"
+              >
+                <Mail size={13} strokeWidth={2} aria-hidden="true" />
+                <span>{lang === 'hr' ? 'Pripremi e-mail' : 'Draft email'}</span>
+              </a>
+              <button
+                type="button"
+                onClick={handleCopyCompensation}
+                className="btn-ghost !min-h-[32px] !px-2.5 text-xs"
+              >
+                {compCopied ? (
+                  <>
+                    <Check size={13} strokeWidth={2} className="text-[var(--status-ok)]" aria-hidden="true" />
+                    <span>{lang === 'hr' ? 'Kopirano' : 'Copied'}</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy size={13} strokeWidth={1.75} aria-hidden="true" />
+                    <span>{lang === 'hr' ? 'Kopiraj zahtjev' : 'Copy draft'}</span>
+                  </>
+                )}
+              </button>
+              <a
+                href="https://www.hzpp.hr/prava-putnika"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="btn-ghost !min-h-[32px] !px-2 text-xs"
+                title={lang === 'hr' ? 'Službene informacije HŽPP o pravima putnika' : 'Official HŽPP passenger rights info'}
+              >
+                <ExternalLink size={12} strokeWidth={1.75} aria-hidden="true" />
+                <span className="sr-only">{lang === 'hr' ? 'Prava putnika na hzpp.hr' : 'Passenger rights on hzpp.hr'}</span>
+              </a>
+            </div>
+          </div>
+        </section>
+      )}
+
       {/* Compact Active Notice Bar (never bombards with stacked walls of banners) */}
       {primaryAlert && (
         <section className="rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--status-warn-soft)] px-3.5 py-2.5 flex flex-col gap-2">
@@ -992,12 +1306,18 @@ export function TrainPage() {
                 ? `Stvarni sastav vlaka iz GTFS-RT podataka (${snapshot.composition.rawLabel})`
                 : `Real-time train consist from GTFS-RT (${snapshot.composition.rawLabel})`
             }
-            className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-[var(--accent-soft)] border border-[var(--accent-border)] text-[var(--accent-text)] font-semibold"
+            className="inline-flex flex-wrap items-center gap-1.5 px-2 py-0.5 rounded bg-[var(--accent-soft)] border border-[var(--accent-border)] text-[var(--accent-text)] font-semibold"
           >
             <TrainFront size={13} strokeWidth={2} aria-hidden="true" />
             <span>
               {lang === 'hr' ? snapshot.composition.labelHr : snapshot.composition.labelEn}
             </span>
+            {snapshot.composition.rawLabel &&
+              snapshot.composition.rawLabel !== snapshot.composition.unitCode && (
+                <span className="mono text-[11px] font-normal text-[var(--fg-muted)]">
+                  [{snapshot.composition.rawLabel}]
+                </span>
+              )}
           </span>
         ) : history?.typicalComposition ? (
           <span

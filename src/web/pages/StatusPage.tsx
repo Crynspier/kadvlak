@@ -6,6 +6,7 @@ import {
   ChevronUp,
   Clock,
   ExternalLink,
+  Gauge,
   Map as MapIcon,
   Search,
   Wrench,
@@ -15,6 +16,7 @@ import { normalizeCroatianText } from '../../lib/transit/calendar';
 import { buildTrainTrackCoords } from '../../lib/transit/geometry';
 import { getAllActiveTrains } from '../../lib/transit/position';
 import { classifyPunctuality, getPunctualityHex } from '../../lib/transit/punctuality';
+import { haversineKm } from '../../lib/transit/raptor';
 import type { CorridorStat, ScheduleBundle, ServiceAlert } from '../../lib/transit/types';
 import { RailMap, type MapRouteStop } from '../components/LazyRailMap';
 import { useApp } from '../context/AppContext';
@@ -163,6 +165,67 @@ export function StatusPage() {
     () => resolveCorridorRailAndStops(schedule, railSegments, activeMapAlert),
     [schedule, railSegments, activeMapAlert],
   );
+
+  // Detect chronically slow / delayed rail segments from real D1 observations (minimum 4 confirmed passes, >= +2 min drift)
+  const slowObservedSegments = useMemo(() => {
+    if (!schedule || !learnedProfiles?.segments) return [];
+    const stopById = new Map<string, (typeof schedule.stops)[number]>();
+    for (const s of schedule.stops) stopById.set(s.id, s);
+
+    // Build quick lookup of median scheduled runtime between adjacent stop pairs
+    const pairKeyToBest = new Map<
+      string,
+      { fromName: string; toName: string; deltaMin: number; samples: number; distKm: number; estActualSpeedKmh: number | null }
+    >();
+
+    for (const [key, prof] of Object.entries(learnedProfiles.segments)) {
+      if (prof.samples < 4 || prof.deltaMin < 2.0) continue;
+      const parts = key.split('|');
+      if (parts.length < 2) continue;
+      const [fromId, toId] = parts;
+      const sFrom = stopById.get(fromId);
+      const sTo = stopById.get(toId);
+      if (!sFrom || !sTo) continue;
+      const pairKey = `${fromId}|${toId}`;
+      const existing = pairKeyToBest.get(pairKey);
+      if (existing && existing.samples >= prof.samples) continue;
+
+      const distKm = Number((haversineKm(sFrom.lat, sFrom.lon, sTo.lat, sTo.lon) * 1.15).toFixed(1));
+      // Find a matching scheduled segment runtime in timetable for honest speed estimate
+      let schedMin: number | null = null;
+      for (const tr of schedule.trips) {
+        for (let i = 0; i < tr.s.length - 1; i++) {
+          if (schedule.stops[tr.s[i]]?.id === fromId && schedule.stops[tr.s[i + 1]]?.id === toId) {
+            const dur = tr.a[i + 1] - tr.d[i];
+            if (dur > 0 && dur < 180) {
+              schedMin = dur;
+              break;
+            }
+          }
+        }
+        if (schedMin !== null) break;
+      }
+
+      const actualMin = schedMin !== null ? schedMin + prof.deltaMin : null;
+      const estActualSpeedKmh =
+        actualMin !== null && actualMin > 0 && distKm >= 1.5
+          ? Math.round((distKm / actualMin) * 60)
+          : null;
+
+      pairKeyToBest.set(pairKey, {
+        fromName: sFrom.name,
+        toName: sTo.name,
+        deltaMin: Number(prof.deltaMin.toFixed(1)),
+        samples: prof.samples,
+        distKm,
+        estActualSpeedKmh,
+      });
+    }
+
+    return [...pairKeyToBest.values()]
+      .sort((a, b) => b.deltaMin - a.deltaMin)
+      .slice(0, 6);
+  }, [schedule, learnedProfiles]);
 
   const busLines =
     activeMapAlert?.busRouteCoords && activeMapAlert.busRouteCoords.length >= 2
@@ -668,6 +731,57 @@ export function StatusPage() {
           </aside>
         )}
       </div>
+
+      {/* Observed Slow Segments ("Lagane vožnje") derived automatically from D1 learned passes */}
+      {slowObservedSegments.length > 0 && (
+        <section className="pt-2 flex flex-col gap-3">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <h2 className="text-lg font-bold text-[var(--fg)] inline-flex items-center gap-2">
+                <Gauge size={17} strokeWidth={1.75} className="text-[var(--status-warn)]" aria-hidden="true" />
+                <span>
+                  {lang === 'hr'
+                    ? 'Sporije dionice iz stvarnih prolazaka'
+                    : 'Slower segments from observed passes'}
+                </span>
+              </h2>
+              <p className="text-xs text-[var(--fg-subtle)] mt-0.5">
+                {lang === 'hr'
+                  ? 'Dionice na kojima vlakovi sustavno gube ≥ 2 min u odnosu na vozni red (npr. lagane vožnje ili radovi; min. 4 potvrđena prolaska).'
+                  : 'Segments where trains consistently lose ≥ 2 min vs timetable (e.g. speed restrictions or works; min. 4 confirmed passes).'}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-col">
+            <div className="grid grid-cols-[1fr_88px_88px_72px] gap-3 pb-2 text-xs text-[var(--fg-subtle)]">
+              <span>{lang === 'hr' ? 'Dionica' : 'Segment'}</span>
+              <span className="text-right">{lang === 'hr' ? 'Gubitak' : 'Drift'}</span>
+              <span className="text-right">{lang === 'hr' ? 'Stvarna brzina' : 'Actual speed'}</span>
+              <span className="text-right">{lang === 'hr' ? 'Uzoraka' : 'Passes'}</span>
+            </div>
+            {slowObservedSegments.map((seg) => (
+              <div
+                key={`${seg.fromName}-${seg.toName}`}
+                className="hairline-row py-2.5 grid grid-cols-[1fr_88px_88px_72px] gap-3 items-center text-sm"
+              >
+                <span className="font-medium text-[var(--fg)] truncate">
+                  {seg.fromName} → {seg.toName}
+                </span>
+                <span className="mono text-right font-semibold text-[var(--status-warn)]">
+                  +{seg.deltaMin} min
+                </span>
+                <span className="mono text-right text-[var(--fg-muted)]">
+                  {seg.estActualSpeedKmh !== null ? `~${seg.estActualSpeedKmh} km/h` : '—'}
+                </span>
+                <span className="mono text-right text-[var(--fg-subtle)]">
+                  {seg.samples}
+                </span>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
       {/* 30-Day Corridor Disruption Statistics (from Cloudflare D1) */}
       <section className="pt-2 flex flex-col gap-3">

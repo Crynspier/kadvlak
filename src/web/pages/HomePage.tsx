@@ -5,6 +5,7 @@ import {
   ArrowLeftRight,
   ArrowRight,
   Compass,
+  History,
   MapPin,
   ScanLine,
   Search,
@@ -21,7 +22,12 @@ import {
 import { splitRailAndBusForSlice } from '../../lib/transit/geometry';
 import { computeTrainSnapshot, getAllActiveTrains } from '../../lib/transit/position';
 import { classifyPunctuality, getPunctualityHex } from '../../lib/transit/punctuality';
-import { haversineKm, matchAlertsForTrip } from '../../lib/transit/raptor';
+import { findJourneys, haversineKm, matchAlertsForTrip } from '../../lib/transit/raptor';
+import {
+  loadTripLog,
+  removeTripLogEntry,
+  type SavedRide,
+} from '../../lib/transit/tripLog';
 import type { BusBoardingPoint } from '../../lib/transit/types';
 import { RailMap, type MapRouteStop } from '../components/LazyRailMap';
 import { StationAutocomplete } from '../components/StationAutocomplete';
@@ -64,6 +70,7 @@ export function HomePage() {
   const [selectedMapTrainNum, setSelectedMapTrainNum] = useState<string | null>(null);
   const [validationMsg, setValidationMsg] = useState<string | null>(null);
   const [scannerOpen, setScannerOpen] = useState(false);
+  const [tripLog, setTripLog] = useState<SavedRide[]>(() => loadTripLog());
   const [liveExactMin, setLiveExactMin] = useState<number>(() => getZagrebExactMinutes());
 
   useEffect(() => {
@@ -82,6 +89,61 @@ export function HomePage() {
 
   const stops = schedule?.stops ?? [];
   const effectiveNowMin = selectedMapTrainNum ? liveExactMin : clock.minutesOfDay;
+
+  // Next 2 live departures for each saved favorite route (zero extra API calls; inspired by quick-commuter boards)
+  const favoriteRouteNextMap = useMemo(() => {
+    const map = new Map<string, Array<{ depLabel: string; delayMin: number | null; trainNumber: string }>>();
+    if (!schedule || favorites.length === 0) return map;
+    const stopIdxById = new Map<string, number>();
+    schedule.stops.forEach((s, i) => stopIdxById.set(s.id, i));
+
+    let computed = 0;
+    for (const fav of favorites) {
+      if (fav.type !== 'route' || computed >= 4) continue;
+      const qIdx = fav.url.indexOf('?');
+      if (qIdx < 0) continue;
+      const params = new URLSearchParams(fav.url.slice(qIdx + 1));
+      const fromId = params.get('from');
+      const toId = params.get('to');
+      if (!fromId || !toId) continue;
+      const fIdx = stopIdxById.get(fromId);
+      const tIdx = stopIdxById.get(toId);
+      if (fIdx === undefined || tIdx === undefined || fIdx === tIdx) continue;
+
+      computed++;
+      const upcoming = findJourneys(schedule, {
+        fromStopIdx: fIdx,
+        toStopIdx: tIdx,
+        dateStr: clock.dateStr,
+        departureMin: Math.max(0, clock.minutesOfDay - 5),
+        minTransferMin: 0,
+        maxTransfers: 1,
+        maxResults: 3,
+        alerts,
+      }).slice(0, 2);
+
+      map.set(
+        fav.id,
+        upcoming.map((j) => {
+          const firstLeg = j.legs[0];
+          const live = firstLeg ? liveByTrain[firstLeg.trainNumber] : undefined;
+          const liveDelay =
+            live && typeof live.delayMinutes === 'number' ? live.delayMinutes : null;
+          return {
+            depLabel: formatMinutesHHMM(j.depMin),
+            delayMin: liveDelay,
+            trainNumber: firstLeg?.trainNumber ?? '',
+          };
+        }),
+      );
+    }
+    return map;
+  }, [schedule, favorites, clock.dateStr, clock.minutesOfDay, alerts, liveByTrain]);
+
+  const tripLogTotalKm = useMemo(
+    () => Math.round(tripLog.reduce((sum, r) => sum + (Number.isFinite(r.distanceKm) ? r.distanceKm : 0), 0)),
+    [tripLog],
+  );
 
   const activeTrains = useMemo(() => {
     if (!schedule) return [];
@@ -570,34 +632,106 @@ export function HomePage() {
               <Star size={12} strokeWidth={2} className="text-[var(--status-warn)] fill-current" aria-hidden="true" />
               {lang === 'hr' ? 'Spremljeno:' : 'Saved:'}
             </span>
-            {favorites.map((fav) => (
-              <span
-                key={fav.id}
-                className="inline-flex items-center rounded-[var(--radius-sm)] border border-[var(--accent-border)] bg-[var(--accent-soft)] text-xs text-[var(--fg)] overflow-hidden"
-              >
-                <Link
-                  to={fav.url}
-                  className="px-2.5 py-1 hover:underline inline-flex items-center gap-1.5 font-medium"
+            {favorites.map((fav) => {
+              const nextDeps = fav.type === 'route' ? favoriteRouteNextMap.get(fav.id) : undefined;
+              return (
+                <span
+                  key={fav.id}
+                  className="inline-flex items-stretch rounded-[var(--radius-sm)] border border-[var(--accent-border)] bg-[var(--accent-soft)] text-xs text-[var(--fg)] overflow-hidden"
                 >
-                  {fav.type === 'station' && (
-                    <MapPin size={11} strokeWidth={2} className="text-[var(--accent-text)] shrink-0" aria-hidden="true" />
-                  )}
-                  {fav.type === 'train' && (
-                    <TrainFront size={11} strokeWidth={2} className="text-[var(--accent-text)] shrink-0" aria-hidden="true" />
-                  )}
-                  <span>{fav.label}</span>
-                </Link>
-                <button
-                  type="button"
-                  onClick={() => removeFavorite(fav.id)}
-                  aria-label={lang === 'hr' ? `Ukloni ${fav.label}` : `Remove ${fav.label}`}
-                  title={lang === 'hr' ? 'Ukloni iz spremljenih' : 'Remove from saved'}
-                  className="px-1.5 py-1 text-[var(--fg-subtle)] hover:text-[var(--fg)] cursor-pointer border-l border-[var(--accent-border)]"
-                >
-                  <X size={11} strokeWidth={2} aria-hidden="true" />
-                </button>
+                  <Link
+                    to={fav.url}
+                    className="px-2.5 py-1 hover:underline inline-flex flex-wrap items-center gap-x-1.5 gap-y-0.5 font-medium"
+                  >
+                    {fav.type === 'station' && (
+                      <MapPin size={11} strokeWidth={2} className="text-[var(--accent-text)] shrink-0" aria-hidden="true" />
+                    )}
+                    {fav.type === 'train' && (
+                      <TrainFront size={11} strokeWidth={2} className="text-[var(--accent-text)] shrink-0" aria-hidden="true" />
+                    )}
+                    <span>{fav.label}</span>
+                    {nextDeps && nextDeps.length > 0 && (
+                      <span className="mono text-[11px] font-normal text-[var(--fg-muted)] inline-flex items-center gap-1">
+                        <span>·</span>
+                        {nextDeps.map((dep, idx) => (
+                          <span key={`${dep.trainNumber}-${idx}`} className="inline-flex items-center gap-0.5">
+                            {idx > 0 && <span>,</span>}
+                            <span className="text-[var(--fg)] font-semibold">{dep.depLabel}</span>
+                            {dep.delayMin !== null && dep.delayMin > 0 && (
+                              <span className="text-[var(--status-danger)] font-semibold">
+                                (+{dep.delayMin}m)
+                              </span>
+                            )}
+                          </span>
+                        ))}
+                      </span>
+                    )}
+                  </Link>
+                  <button
+                    type="button"
+                    onClick={() => removeFavorite(fav.id)}
+                    aria-label={lang === 'hr' ? `Ukloni ${fav.label}` : `Remove ${fav.label}`}
+                    title={lang === 'hr' ? 'Ukloni iz spremljenih' : 'Remove from saved'}
+                    className="px-1.5 py-1 text-[var(--fg-subtle)] hover:text-[var(--fg)] cursor-pointer border-l border-[var(--accent-border)]"
+                  >
+                    <X size={11} strokeWidth={2} aria-hidden="true" />
+                  </button>
+                </span>
+              );
+            })}
+          </div>
+        )}
+
+        {tripLog.length > 0 && (
+          <div className="mt-3 pt-3 border-t border-[var(--border)] flex flex-col gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="inline-flex items-center gap-1.5 font-medium text-[var(--fg-muted)]">
+                <History size={12} strokeWidth={2} className="text-[var(--accent-text)]" aria-hidden="true" />
+                {lang === 'hr' ? 'Moje vožnje (lokalno):' : 'My rides (local):'}
               </span>
-            ))}
+              <span className="mono text-[11px] text-[var(--fg-subtle)]">
+                {tripLog.length}{' '}
+                {lang === 'hr'
+                  ? tripLog.length === 1
+                    ? 'vožnja'
+                    : 'vožnji'
+                  : tripLog.length === 1
+                    ? 'ride'
+                    : 'rides'}{' '}
+                · {tripLogTotalKm} km
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {tripLog.slice(0, 3).map((ride) => (
+                <span
+                  key={ride.id}
+                  className="inline-flex items-center rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)] text-xs text-[var(--fg)] overflow-hidden"
+                >
+                  <Link
+                    to={`/vlak/${encodeURIComponent(ride.trainNumber)}`}
+                    className="px-2.5 py-1 hover:underline inline-flex items-center gap-1.5"
+                  >
+                    <span className="mono font-semibold text-[var(--accent-text)]">
+                      {ride.category} {ride.trainNumber}
+                    </span>
+                    <span className="text-[var(--fg-muted)]">
+                      {ride.fromName} → {ride.toName}
+                    </span>
+                    <span className="mono text-[11px] text-[var(--fg-subtle)]">
+                      ({ride.distanceKm} km)
+                    </span>
+                  </Link>
+                  <button
+                    type="button"
+                    onClick={() => setTripLog(removeTripLogEntry(ride.id))}
+                    aria-label={lang === 'hr' ? 'Ukloni vožnju' : 'Remove ride'}
+                    className="px-1.5 py-1 text-[var(--fg-subtle)] hover:text-[var(--fg)] cursor-pointer border-l border-[var(--border)]"
+                  >
+                    <X size={11} strokeWidth={2} aria-hidden="true" />
+                  </button>
+                </span>
+              ))}
+            </div>
           </div>
         )}
 

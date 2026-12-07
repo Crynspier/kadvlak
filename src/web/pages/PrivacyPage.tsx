@@ -22,6 +22,7 @@ export function PrivacyPage() {
     try {
       localStorage.removeItem('kadvlak-recent-v1');
       localStorage.removeItem('kadvlak-favorites-v1');
+      localStorage.removeItem('kadvlak-triplog-v1');
       localStorage.removeItem('kadvlak-theme');
       localStorage.removeItem('kadvlak-lang');
       setCleared(true);
@@ -127,6 +128,10 @@ export function PrivacyPage() {
             {isHr ? 'zadnjih 6 nedavnih pretraga radi bržeg pristupa.' : 'your last 6 recent searches for quick access.'}
           </li>
           <li>
+            <code className="mono text-[var(--fg)]">kadvlak-triplog-v1</code> —{' '}
+            {isHr ? 'tvoj osobni dnevnik spremljenih vožnji i kilometraže (ako koristiš način „U vlaku sam”).' : 'your personal saved rides and mileage log (if you use Onboard mode).'}
+          </li>
+          <li>
             <strong className="text-[var(--fg)]">PWA Cache (Service Worker):</strong>{' '}
             {isHr
               ? 'statični vozni red i geometrija pruga keširaju se lokalno kako bi aplikacija radila i bez internetske veze.'
@@ -173,8 +178,8 @@ export function PrivacyPage() {
             <p className="m-0">
               <strong className="text-[var(--fg)]">{isHr ? 'GPS lokacija:' : 'GPS location:'}</strong>{' '}
               {isHr
-                ? 'zatraži se samo kad izričito klikneš „Najbliži kolodvor” ili gumb GPS na karti. Koordinate se obrađuju isključivo u memoriji preglednika za pronalazak najbližeg kolodvora i ne šalju se na poslužitelj.'
-                : 'requested only when you tap "Nearest station" or the map GPS button. Coordinates stay strictly in browser memory and are never transmitted to any server.'}
+                ? 'zatraži se samo kad izričito klikneš „Najbliži kolodvor”, gumb GPS na karti ili uključiš način „U vlaku sam”. Koordinate i brzina obrađuju se isključivo u memoriji preglednika i nikada se ne šalju na poslužitelj.'
+                : 'requested only when you tap "Nearest station", the map GPS button, or enable "Onboard" mode. Coordinates and speed stay strictly in browser memory and are never transmitted to any server.'}
             </p>
           </div>
           <div className="flex items-start gap-2">

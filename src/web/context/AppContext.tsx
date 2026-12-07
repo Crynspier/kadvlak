@@ -475,10 +475,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
-  // Poll edge-cached /api/live every 60s ONLY while tab is visible and online
+  // Poll edge-cached /api/live every 60s ONLY while tab is visible and online,
+  // and refresh /api/alerts when returning to a tab after >10 min in background.
   useEffect(() => {
     let active = true;
-    let lastFetchMs = Date.now();
+    let lastLiveFetchMs = Date.now();
+    let lastAlertsFetchMs = Date.now();
+
     const fetchLive = async () => {
       if (document.hidden || (typeof navigator !== 'undefined' && !navigator.onLine)) return;
       try {
@@ -492,7 +495,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           realtimeEnabled?: boolean;
         };
         if (!active) return;
-        lastFetchMs = Date.now();
+        lastLiveFetchMs = Date.now();
         if (ld.live) setLiveByTrain(ld.live);
         if (ld.updatedAt) setLiveUpdatedAt(ld.updatedAt);
         if (ld.realtimeEnabled) setRealtimeEnabled(true);
@@ -501,10 +504,47 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
     };
 
-    const id = window.setInterval(fetchLive, 60_000);
+    const fetchAlertsFresh = async () => {
+      if (document.hidden || (typeof navigator !== 'undefined' && !navigator.onLine)) return;
+      try {
+        const res = await fetch('/api/alerts', { cache: 'no-store' });
+        if (!active || !res.ok) return;
+        const ct = res.headers.get('content-type') || '';
+        if (!ct.includes('json')) return;
+        const ad = (await res.json()) as {
+          alerts?: ServiceAlert[];
+          updatedAt?: string | null;
+          revalidating?: boolean;
+        };
+        if (!active) return;
+        lastAlertsFetchMs = Date.now();
+        if (ad.alerts && ad.alerts.length > 0) setAlerts(ad.alerts);
+        if (ad.updatedAt) setAlertsUpdatedAt(ad.updatedAt);
+        if (ad.revalidating) {
+          window.setTimeout(() => {
+            if (active) fetchAlertsFresh();
+          }, 4500);
+        }
+      } catch {
+        // Keep previous alerts cleanly
+      }
+    };
+
+    const id = window.setInterval(() => {
+      fetchLive();
+      if (Date.now() - lastAlertsFetchMs > 15 * 60_000) {
+        fetchAlertsFresh();
+      }
+    }, 60_000);
+
     const onVis = () => {
-      if (!document.hidden && Date.now() - lastFetchMs > 45_000) {
+      if (document.hidden) return;
+      setClock(getZagrebNow());
+      if (Date.now() - lastLiveFetchMs > 45_000) {
         fetchLive();
+      }
+      if (Date.now() - lastAlertsFetchMs > 10 * 60_000) {
+        fetchAlertsFresh();
       }
     };
     document.addEventListener('visibilitychange', onVis);

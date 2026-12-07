@@ -17,7 +17,7 @@ export function AboutPage() {
 
   return (
     <main className="container-shell py-5 sm:py-6 flex flex-col gap-6 max-w-3xl">
-      <div>
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <Link
           to="/"
           className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--fg-muted)] hover:text-[var(--fg)]"
@@ -25,105 +25,74 @@ export function AboutPage() {
           <ArrowLeft size={14} strokeWidth={1.75} aria-hidden="true" />
           <span>{isHr ? 'Natrag na pretragu' : 'Back to search'}</span>
         </Link>
+
+        <nav aria-label={isHr ? 'Informacije i pravni dokumenti' : 'Info & legal pages'} className="flex items-center gap-1 text-xs">
+          <span className="px-2.5 py-1 rounded-[var(--radius-sm)] bg-[var(--surface)] border border-[var(--border-strong)] font-semibold text-[var(--fg)]">
+            {isHr ? 'O aplikaciji' : 'About'}
+          </span>
+          <Link
+            to="/pravna-napomena"
+            className="px-2.5 py-1 rounded-[var(--radius-sm)] text-[var(--fg-muted)] hover:text-[var(--fg)] hover:bg-[var(--surface)]"
+          >
+            {isHr ? 'Pravna napomena' : 'Legal notice'}
+          </Link>
+          <Link
+            to="/privatnost"
+            className="px-2.5 py-1 rounded-[var(--radius-sm)] text-[var(--fg-muted)] hover:text-[var(--fg)] hover:bg-[var(--surface)]"
+          >
+            {isHr ? 'Privatnost' : 'Privacy'}
+          </Link>
+        </nav>
       </div>
 
       <header className="pb-4 border-b border-[var(--border)] flex flex-col gap-1.5">
         <h1 className="text-2xl font-bold text-[var(--fg)]">
-          {isHr ? 'O aplikaciji Kadvlak i pravna napomena' : 'About Kadvlak & Legal Disclaimer'}
+          {isHr ? 'O aplikaciji Kadvlak' : 'About Kadvlak'}
         </h1>
         <p className="text-sm text-[var(--fg-muted)] leading-relaxed m-0">
           {isHr
-            ? 'Kadvlak je nezavisna, neprofitna web-aplikacija otvorenog koda za brz pregled voznog reda, presjedanja, karte pruga i obavijesti za željeznički promet u Republici Hrvatskoj.'
-            : 'Kadvlak is an independent, non-profit, open-source web application for fast timetable lookup, multi-hop transfers, rail map visualization, and traffic notices in Croatia.'}
+            ? 'Kadvlak je nezavisna, neprofitna web i PWA aplikacija otvorenog koda za brz pregled voznog reda, pametnih presjedanja, karte vlakova i obavijesti za željeznički promet u Republici Hrvatskoj.'
+            : 'Kadvlak is an independent, non-profit, open-source web & PWA application for fast timetable lookup, multi-hop transfers, live rail maps, and disruption notices in Croatia.'}
         </p>
       </header>
 
-      {/* Primary Legal Disclaimer */}
-      <section className="p-4 rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--status-warn-soft)] flex items-start gap-3">
+      {/* Compact Non-Affiliation Summary pointing to full Legal Notice */}
+      <section className="p-3.5 rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--status-warn-soft)] flex items-start gap-3">
         <ShieldAlert
-          size={18}
+          size={17}
           strokeWidth={2}
           className="text-[var(--status-warn)] shrink-0 mt-0.5"
           aria-hidden="true"
         />
-        <div className="flex flex-col gap-2 text-xs sm:text-sm text-[var(--fg)] leading-relaxed">
-          <h2 className="text-sm sm:text-base font-bold text-[var(--status-warn)] m-0">
-            {isHr
-              ? 'Važna napomena i odricanje od odgovornosti'
-              : 'Important Notice & Disclaimer of Liability'}
-          </h2>
-          {isHr ? (
-            <>
-              <p className="m-0">
-                <strong>Kadvlak nije službena aplikacija</strong> niti je na bilo koji način
-                povezan, financiran ili odobren od strane društava{' '}
-                <strong>HŽ Putnički prijevoz d.o.o. (HŽPP)</strong> ili{' '}
-                <strong>HŽ Infrastruktura d.o.o.</strong>
-              </p>
-              <p className="m-0 text-[var(--fg-muted)]">
-                Isključivo je <strong>HŽ Putnički prijevoz d.o.o.</strong> nadležni prijevoznik
-                koji upravlja voznim redom, prometovanjem vlakova, organizacijom zamjenskih
-                autobusa, kašnjenjima, otkazivanjima, prodajom karata i pravima putnika. Sve
-                službene upite, reklamacije i prigovore zbog kašnjenja ili zamjenskog prijevoza
-                potrebno je uputiti izravno HŽPP-u.
-              </p>
-              <p className="m-0 text-[var(--fg-muted)]">
-                Svi podaci u ovoj aplikaciji prikazuju se <strong>isključivo informativno („kakvi jesu”)</strong>,
-                bez ikakvog jamstva točnosti, potpunosti ili pravovremenosti. Autor aplikacije ne
-                snosi nikakvu odgovornost za eventualne netočnosti, propuštene vlakove, propuštena
-                presjedanja, izmjene ruta zamjenskih autobusa, kašnjenja ili bilo kakvu izravnu ili
-                neizravnu štetu nastalu korištenjem aplikacije. Prije polaska uvijek provjeri
-                službene obavijesti na <strong>hzpp.hr</strong> i informacije na kolodvoru.
-              </p>
-            </>
-          ) : (
-            <>
-              <p className="m-0">
-                <strong>Kadvlak is not an official application</strong> and is not affiliated with,
-                endorsed by, or operated by <strong>HŽ Putnički prijevoz d.o.o. (HŽPP)</strong> or{' '}
-                <strong>HŽ Infrastruktura d.o.o.</strong>
-              </p>
-              <p className="m-0 text-[var(--fg-muted)]">
-                <strong>HŽ Putnički prijevoz d.o.o.</strong> is solely responsible for train
-                operations, timetables, replacement bus services, delays, cancellations, ticketing,
-                and passenger rights. All official complaints or delay claims must be directed to
-                HŽPP.
-              </p>
-              <p className="m-0 text-[var(--fg-muted)]">
-                All information in Kadvlak is provided strictly for informational purposes{' '}
-                <strong>(&ldquo;as is&rdquo;)</strong> without warranty of any kind. The author
-                accepts no liability for missed trains, missed transfers, inaccurate schedules, bus
-                detours, delays, or any direct or indirect damages arising from use of this tool.
-                Always verify critical travel details at <strong>hzpp.hr</strong> and station boards.
-              </p>
-            </>
-          )}
-
-          <div className="pt-1 flex flex-wrap items-center gap-3 text-xs">
-            <a
-              href="https://www.hzpp.hr"
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-1 font-semibold text-[var(--accent-text)] hover:underline"
+        <div className="flex flex-col gap-1.5 text-xs sm:text-sm text-[var(--fg)] leading-relaxed">
+          <p className="m-0">
+            {isHr ? (
+              <>
+                <strong>Kadvlak nije službena aplikacija HŽ Putničkog prijevoza d.o.o.</strong>{' '}
+                Svi podaci prikazuju se isključivo informativno; za prodaju karata, prometovanje i
+                službene obavijesti nadležan je isključivo HŽPP.
+              </>
+            ) : (
+              <>
+                <strong>Kadvlak is not affiliated with HŽ Putnički prijevoz d.o.o.</strong> All data
+                is informational only; HŽPP is solely responsible for tickets, operations, and
+                official notices.
+              </>
+            )}
+          </p>
+          <div className="flex flex-wrap items-center gap-4 text-xs">
+            <Link
+              to="/pravna-napomena"
+              className="font-semibold text-[var(--status-warn)] hover:underline"
             >
-              <span>hzpp.hr</span>
-              <ExternalLink size={12} strokeWidth={1.75} aria-hidden="true" />
-            </a>
-            <a
-              href="https://www.hzpp.hr/hr/informacije?type=info"
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-1 font-semibold text-[var(--accent-text)] hover:underline"
-            >
-              <span>{isHr ? 'Službeno stanje u prometu (HŽPP)' : 'Official HŽPP traffic status'}</span>
-              <ExternalLink size={12} strokeWidth={1.75} aria-hidden="true" />
-            </a>
-            <a
-              href="mailto:informacije@hzpp.hr"
+              {isHr ? 'Pročitaj cijelu pravnu napomenu →' : 'Read full legal notice →'}
+            </Link>
+            <Link
+              to="/privatnost"
               className="text-[var(--fg-muted)] hover:text-[var(--fg)] hover:underline"
             >
-              informacije@hzpp.hr
-            </a>
+              {isHr ? 'Politika privatnosti' : 'Privacy policy'}
+            </Link>
           </div>
         </div>
       </section>
@@ -133,7 +102,7 @@ export function AboutPage() {
         <div className="flex items-center gap-2">
           <TrainFront size={16} strokeWidth={1.75} className="text-[var(--accent-text)]" aria-hidden="true" />
           <h2 className="text-base font-bold text-[var(--fg)] m-0">
-            {isHr ? 'Kako funkcioniraju podaci i procjene' : 'How data & estimates work'}
+            {isHr ? 'Kako funkcioniraju podaci, karta i procjene' : 'How data, maps & estimates work'}
           </h2>
         </div>
 
@@ -141,76 +110,82 @@ export function AboutPage() {
           {isHr ? (
             <>
               <li>
-                <strong className="text-[var(--fg)]">Vozni red (GTFS):</strong> automatski se
-                preuzima iz službenog javnog HŽPP GTFS paketa (
+                <strong className="text-[var(--fg)]">Vozni red i offline pretraga (GTFS):</strong>{' '}
+                automatski se gradi svake noći iz službenog javnog HŽPP GTFS paketa (
                 {schedule?.version ? `zadnja verzija: ${formatShortHumanDate(schedule.version, 'hr')}` : 'dnevno osvježavanje'}
-                ). Oznake niskopodnog vlaka i prijevoza bicikala dolaze izravno iz GTFS polja.
+                ). Rutiranje s 0–3 presjedanja (RAPTOR) i ploče svih 460 kolodvora rade izravno na
+                uređaju, uključujući i bez internetskog signala.
+              </li>
+              <li>
+                <strong className="text-[var(--fg)]">Statusi uživo i pozicija na karti:</strong>{' '}
+                kašnjenja i zadnji potvrđeni kolodvor dolaze izravno iz javnog HŽPP sustava
+                (osvježavano svakih 45 s). Između potvrđenih kolodvora točka se glatko interpolira
+                po stvarnim OpenStreetMap tračnicama, a zadnja potvrđena stanica i procijenjena
+                pozicija jasno su vizualno razdvojene. Kad bude dostupan javni GPS feed, sustav je
+                spreman odmah prikazati <em>GPS uživo</em> poravnat na prugu.
+              </li>
+              <li>
+                <strong className="text-[var(--fg)]">Sastav garnitura uživo i povijest:</strong>{' '}
+                sekundarni javni GTFS-RT izvor obogaćuje prikaz stvarnom oznakom garniture
+                (npr. Končar 6112, Macosa 7121, lokomotiva + vagoni) bez prepisivanja primarnih
+                HŽPP kašnjenja.
+              </li>
+              <li>
+                <strong className="text-[var(--fg)]">Višetjedno učenje dionica:</strong>{' '}
+                iz stvarnih prijelaza između kolodvora sustav uči tipično odstupanje i stvarnu
+                prosječnu brzinu po dionici (odvojeno za radne dane i vikende). Službeni vozni red
+                nikad se ne prepisuje; naučeni prosjek prikazuje se tek nakon dovoljno dana kao
+                sekundarna napomena (<em>obično ~HH:MM</em> i <em>~km/h</em>).
               </li>
               <li>
                 <strong className="text-[var(--fg)]">Stanje u prometu i zamjenski autobusi:</strong>{' '}
-                automatski se čitaju sa službene stranice HŽPP obavijesti svakih 15 minuta. Cestovne
-                rute zamjenskih autobusa automatski se računaju po javnim cestama (OSRM /
-                OpenStreetMap) i služe za orijentaciju, a stvarno kretanje autobusa i stajališta
-                uvijek ovise o uputi vozača i HŽPP obavijesti.
-              </li>
-              <li>
-                <strong className="text-[var(--fg)]">Pozicija vlaka na karti:</strong> budući da
-                HŽPP trenutačno nema javno dostupan GPS feed, točka na karti prikazuje{' '}
-                <em>predviđenu poziciju po voznom redu</em> (i ažurira se službenim zabilježenim
-                kašnjenjem kad je dostupno), što je na svakom ekranu jasno označeno.
-              </li>
-              <li>
-                <strong className="text-[var(--fg)]">Wi-Fi i utičnice:</strong> prikazane su
-                isključivo informativne napomene temeljene na tipu garniture (niskopodni / brzi
-                vlak) i nisu zajamčene na svakoj pojedinoj garnituri.
+                službene HŽPP obavijesti parsiraju se automatski, a cestovne dionice zamjenskih
+                autobusa crtaju se po javnim cestama (OSRM / OpenStreetMap) uz izdvojena mjesta
+                ukrcaja.
               </li>
             </>
           ) : (
             <>
               <li>
-                <strong className="text-[var(--fg)]">Timetable (GTFS):</strong> automatically built
-                daily from HŽPP&apos;s official public GTFS feed (
+                <strong className="text-[var(--fg)]">Timetable &amp; offline routing (GTFS):</strong>{' '}
+                rebuilt nightly from HŽPP&apos;s official public GTFS feed (
                 {schedule?.version ? `latest build: ${formatShortHumanDate(schedule.version, 'en')}` : 'daily sync'}
-                ). Low-floor and bicycle flags come directly from GTFS fields.
+                ). 0–3 transfer RAPTOR routing and all 460 station boards run locally on your device,
+                even offline.
+              </li>
+              <li>
+                <strong className="text-[var(--fg)]">Live statuses &amp; map positions:</strong>{' '}
+                delays and last confirmed stations are pulled directly from HŽPP&apos;s public feed
+                (45s edge cache). Between confirmed stations, markers glide along OSM rail tracks
+                with clear separation between confirmed and estimated stops.
+              </li>
+              <li>
+                <strong className="text-[var(--fg)]">Rolling-stock consists:</strong> a secondary
+                public GTFS-RT feed enriches active trains with real consist info (e.g. Končar 6112,
+                Macosa 7121, locomotive + coaches) without overriding primary HŽPP delays.
+              </li>
+              <li>
+                <strong className="text-[var(--fg)]">Multi-day segment learning:</strong> tracks
+                real station-to-station travel drift and learned segment speeds separately for
+                weekdays and weekends. Official timetable times are never overwritten; learned
+                averages appear strictly as secondary hints once enough samples accumulate.
               </li>
               <li>
                 <strong className="text-[var(--fg)]">Disruptions &amp; replacement buses:</strong>{' '}
-                automatically synced from HŽPP&apos;s official info page every 15 minutes. Bus road
-                paths are routed along paved streets via OSRM / OpenStreetMap for visual reference;
-                actual boarding points always follow official HŽPP notices and driver guidance.
-              </li>
-              <li>
-                <strong className="text-[var(--fg)]">Train position on map:</strong> because HŽPP
-                does not publish a public real-time GPS API, the moving marker represents a{' '}
-                <em>schedule-estimated position</em> (adjusted by reported delays when available)
-                and is always labeled transparently.
+                official HŽPP notices are structured automatically with OSRM road routes and
+                extracted bus pickup points.
               </li>
             </>
           )}
         </ul>
       </section>
 
-      {/* Privacy */}
-      <section className="flex flex-col gap-2 pb-5 border-b border-[var(--border)]">
-        <div className="flex items-center gap-2">
-          <ShieldCheck size={16} strokeWidth={1.75} className="text-[var(--status-ok)]" aria-hidden="true" />
-          <h2 className="text-base font-bold text-[var(--fg)] m-0">
-            {isHr ? 'Privatnost' : 'Privacy'}
-          </h2>
-        </div>
-        <p className="text-xs sm:text-sm text-[var(--fg-muted)] leading-relaxed m-0">
-          {isHr
-            ? 'Aplikacija ne koristi korisničke račune, kolačiće za praćenje ni vanjsku analitiku. Nedavne pretrage, odabir teme i jezika spremaju se isključivo lokalno u tvom pregledniku (localStorage). Ako klikneš „Najbliži kolodvor”, tvoja GPS lokacija koristi se samo lokalno na uređaju za izračun udaljenosti i nikada se ne šalje na poslužitelj.'
-            : 'This app has no user accounts, tracking cookies, or third-party analytics. Recent searches, theme, and language preferences stay strictly in your browser (localStorage). If you tap "Nearest station", your GPS coordinates stay on-device and are never sent to any server.'}
-        </p>
-      </section>
-
-      {/* Author & Open Source Repository */}
+      {/* Author, Open API & Source */}
       <section className="flex flex-col gap-2.5 pb-5 border-b border-[var(--border)]">
         <div className="flex items-center gap-2">
           <Code2 size={16} strokeWidth={1.75} className="text-[var(--accent-text)]" aria-hidden="true" />
           <h2 className="text-base font-bold text-[var(--fg)] m-0">
-            {isHr ? 'Autor i izvorni kod' : 'Author & source code'}
+            {isHr ? 'Autor, izvorni kod i otvoreni API' : 'Author, source code & open API'}
           </h2>
         </div>
         <p className="text-xs sm:text-sm text-[var(--fg-muted)] leading-relaxed m-0">
@@ -225,8 +200,8 @@ export function AboutPage() {
               >
                 Crynspier
               </a>{' '}
-              kao nezavisni projekt otvorenog koda pod MIT licencom. Prijedlozi, prijave grešaka i
-              doprinosi dobrodošli su na GitHubu.
+              kao nezavisni projekt otvorenog koda pod MIT licencom. Read-only JSON podaci dostupni
+              su bez registracije za otvorene i zajedničke projekte.
             </>
           ) : (
             <>
@@ -239,8 +214,8 @@ export function AboutPage() {
               >
                 Crynspier
               </a>{' '}
-              as an independent open-source project under the MIT License. Bug reports, suggestions,
-              and pull requests are welcome on GitHub.
+              as an independent open-source project under the MIT License. Read-only JSON endpoints
+              are open for community reuse without registration.
             </>
           )}
         </p>
@@ -255,54 +230,70 @@ export function AboutPage() {
             <ExternalLink size={12} strokeWidth={1.75} aria-hidden="true" />
           </a>
           <a
+            href="/api"
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center gap-1 text-[var(--fg-muted)] hover:text-[var(--fg)] hover:underline mono"
+          >
+            <span>/api</span>
+            <ExternalLink size={12} strokeWidth={1.75} aria-hidden="true" />
+          </a>
+          <a
+            href="/llms.txt"
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center gap-1 text-[var(--fg-muted)] hover:text-[var(--fg)] hover:underline mono"
+          >
+            <span>/llms.txt</span>
+            <ExternalLink size={12} strokeWidth={1.75} aria-hidden="true" />
+          </a>
+          <a
             href="https://github.com/Crynspier/kadvlak/issues"
             target="_blank"
             rel="noreferrer"
             className="inline-flex items-center gap-1 text-[var(--fg-muted)] hover:text-[var(--fg)] hover:underline"
           >
-            <span>{isHr ? 'Prijavi grešku ili prijedlog' : 'Report an issue'}</span>
+            <span>{isHr ? 'Prijavi grešku' : 'Report an issue'}</span>
             <ExternalLink size={12} strokeWidth={1.75} aria-hidden="true" />
           </a>
         </div>
       </section>
 
-      {/* Sources & Open Source License */}
-      <section className="flex flex-col gap-2">
-        <div className="flex items-center gap-2">
-          <Scale size={16} strokeWidth={1.75} className="text-[var(--fg-muted)]" aria-hidden="true" />
-          <h2 className="text-base font-bold text-[var(--fg)] m-0">
-            {isHr ? 'Izvori podataka i licenca' : 'Data sources & license'}
-          </h2>
-        </div>
-        <ul className="m-0 pl-5 flex flex-col gap-1.5 text-xs sm:text-sm text-[var(--fg-muted)] leading-relaxed">
-          <li>
-            {isHr ? 'Vozni red i prometne obavijesti:' : 'Timetable & service notices:'}{' '}
-            <a href="https://www.hzpp.hr" target="_blank" rel="noreferrer" className="text-[var(--accent-text)] hover:underline">
-              HŽ Putnički prijevoz (hzpp.hr)
-            </a>
-          </li>
-          <li>
-            {isHr ? 'Podloga karte i geometrija pruga:' : 'Map tiles & rail geometry:'}{' '}
-            <a href="https://openfreemap.org" target="_blank" rel="noreferrer" className="text-[var(--accent-text)] hover:underline">
-              OpenFreeMap
-            </a>{' '}
-            &amp;{' '}
-            <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer" className="text-[var(--accent-text)] hover:underline">
-              © OpenStreetMap contributors (ODbL)
-            </a>
-          </li>
-          <li>
-            {isHr ? 'Cestovne rute zamjenskih autobusa:' : 'Replacement bus road routing:'}{' '}
-            <a href="https://project-osrm.org" target="_blank" rel="noreferrer" className="text-[var(--accent-text)] hover:underline">
-              Project OSRM
-            </a>
-          </li>
-          <li>
-            {isHr
-              ? 'Izvorni kod aplikacije Kadvlak objavljen je pod MIT licencom (besplatno i otvoreno).'
-              : 'Kadvlak source code is released under the MIT License (free and open source).'}
-          </li>
-        </ul>
+      {/* Quick cards to Legal & Privacy sub-routes */}
+      <section className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <Link
+          to="/pravna-napomena"
+          className="p-3.5 rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface)] hover:border-[var(--border-strong)] flex items-start gap-2.5 transition-colors"
+        >
+          <Scale size={16} strokeWidth={1.75} className="text-[var(--accent-text)] shrink-0 mt-0.5" aria-hidden="true" />
+          <div className="flex flex-col gap-0.5">
+            <span className="text-xs sm:text-sm font-bold text-[var(--fg)]">
+              {isHr ? 'Pravna napomena' : 'Legal notice'}
+            </span>
+            <span className="text-xs text-[var(--fg-muted)]">
+              {isHr
+                ? 'Odricanje odgovornosti, zaštitni znakovi, prava putnika i atribucije.'
+                : 'Liability disclaimer, trademarks, passenger rights & attributions.'}
+            </span>
+          </div>
+        </Link>
+
+        <Link
+          to="/privatnost"
+          className="p-3.5 rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface)] hover:border-[var(--border-strong)] flex items-start gap-2.5 transition-colors"
+        >
+          <ShieldCheck size={16} strokeWidth={1.75} className="text-[var(--status-ok)] shrink-0 mt-0.5" aria-hidden="true" />
+          <div className="flex flex-col gap-0.5">
+            <span className="text-xs sm:text-sm font-bold text-[var(--fg)]">
+              {isHr ? 'Politika privatnosti' : 'Privacy policy'}
+            </span>
+            <span className="text-xs text-[var(--fg-muted)]">
+              {isHr
+                ? 'Bez kolačića i analitike, lokalna pohrana, GPS, skener karata i brisanje podataka.'
+                : 'No cookies/analytics, local storage details, GPS, ticket reader & data erasure.'}
+            </span>
+          </div>
+        </Link>
       </section>
     </main>
   );

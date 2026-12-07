@@ -4,7 +4,9 @@ import { TopBar } from './components/TopBar';
 import { AppProvider } from './context/AppContext';
 import { AboutPage } from './pages/AboutPage';
 import { HomePage } from './pages/HomePage';
+import { LegalPage } from './pages/LegalPage';
 import { MapPage } from './pages/MapPage';
+import { PrivacyPage } from './pages/PrivacyPage';
 import { RoutePage } from './pages/RoutePage';
 import { StationPage } from './pages/StationPage';
 import { StatusPage } from './pages/StatusPage';
@@ -25,6 +27,8 @@ export function App() {
               <Route path="/karta" element={<MapPage />} />
               <Route path="/stanje" element={<StatusPage />} />
               <Route path="/o-aplikaciji" element={<AboutPage />} />
+              <Route path="/pravna-napomena" element={<LegalPage />} />
+              <Route path="/privatnost" element={<PrivacyPage />} />
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
           </div>

@@ -1,5 +1,5 @@
 import { Link } from 'react-router-dom';
-import { ExternalLink, Info } from 'lucide-react';
+import { ExternalLink } from 'lucide-react';
 import { formatShortHumanDate } from '../../lib/i18n';
 import { useApp } from '../context/AppContext';
 
@@ -12,8 +12,8 @@ export function Footer() {
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
           <span>
             {lang === 'hr'
-              ? 'Nezavisna neslužbena aplikacija (MIT). Podaci su informativni; za promet, kašnjenja i zamjenske buseve nadležan je isključivo HŽPP.'
-              : 'Independent unofficial app (MIT). Informational only; HŽPP is solely responsible for train & bus operations and delays.'}
+              ? 'Nezavisna neslužbena aplikacija (MIT). Podaci su informativni; za promet i karte nadležan je isključivo HŽPP.'
+              : 'Independent unofficial app (MIT). Informational only; HŽPP is solely responsible for operations and tickets.'}
           </span>
           {schedule?.version && (
             <span className="mono">
@@ -22,14 +22,36 @@ export function Footer() {
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-4 shrink-0">
+        <nav
+          aria-label={lang === 'hr' ? 'Podnožje i pravne poveznice' : 'Footer and legal links'}
+          className="flex flex-wrap items-center gap-x-3.5 gap-y-1.5 shrink-0"
+        >
           <Link
             to="/o-aplikaciji"
-            className="inline-flex items-center gap-1 text-[var(--fg-muted)] hover:text-[var(--fg)] hover:underline"
+            className="text-[var(--fg-muted)] hover:text-[var(--fg)] hover:underline"
           >
-            <Info size={12} strokeWidth={1.75} aria-hidden="true" />
-            <span>{lang === 'hr' ? 'O aplikaciji i napomena' : 'About & disclaimer'}</span>
+            {lang === 'hr' ? 'O aplikaciji' : 'About'}
           </Link>
+          <Link
+            to="/pravna-napomena"
+            className="text-[var(--fg-muted)] hover:text-[var(--fg)] hover:underline"
+          >
+            {lang === 'hr' ? 'Pravna napomena' : 'Legal notice'}
+          </Link>
+          <Link
+            to="/privatnost"
+            className="text-[var(--fg-muted)] hover:text-[var(--fg)] hover:underline"
+          >
+            {lang === 'hr' ? 'Privatnost' : 'Privacy'}
+          </Link>
+          <a
+            href="/api"
+            target="_blank"
+            rel="noreferrer"
+            className="mono text-[var(--fg-muted)] hover:text-[var(--fg)] hover:underline"
+          >
+            API
+          </a>
           <a
             href="https://github.com/Crynspier/kadvlak"
             target="_blank"
@@ -37,7 +59,7 @@ export function Footer() {
             className="inline-flex items-center gap-1 text-[var(--fg-muted)] hover:text-[var(--fg)] hover:underline"
           >
             <span>GitHub</span>
-            <ExternalLink size={12} strokeWidth={1.75} aria-hidden="true" />
+            <ExternalLink size={11} strokeWidth={1.75} aria-hidden="true" />
           </a>
           <a
             href="https://www.hzpp.hr"
@@ -46,9 +68,9 @@ export function Footer() {
             className="inline-flex items-center gap-1 text-[var(--fg-muted)] hover:text-[var(--fg)] hover:underline"
           >
             <span>{t.officialLink}</span>
-            <ExternalLink size={12} strokeWidth={1.75} aria-hidden="true" />
+            <ExternalLink size={11} strokeWidth={1.75} aria-hidden="true" />
           </a>
-        </div>
+        </nav>
       </div>
     </footer>
   );

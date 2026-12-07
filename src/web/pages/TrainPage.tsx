@@ -890,9 +890,11 @@ export function TrainPage() {
           </div>
           <div className="mono text-xs text-[var(--fg-muted)] mt-0.5">
             {snapshot.totalDistanceKm} km
-            {snapshot.segmentSpeedKmh
-              ? ` · ${lang === 'hr' ? 'dionica' : 'segment'} ${snapshot.segmentSpeedKmh} km/h`
-              : ''}
+            {snapshot.learnedOverallAvgSpeedKmh !== null
+              ? ` · ${lang === 'hr' ? 'stvarno' : 'actual'} ~${snapshot.learnedOverallAvgSpeedKmh} km/h`
+              : snapshot.segmentSpeedKmh
+                ? ` · ${lang === 'hr' ? 'dionica' : 'segment'} ${snapshot.segmentSpeedKmh} km/h`
+                : ''}
           </div>
         </div>
       </section>
@@ -1223,17 +1225,19 @@ export function TrainPage() {
                             {shownDelayMin > 0 ? `+${shownDelayMin}m` : `${shownDelayMin}m`}
                           </span>
                         </div>
-                      ) : shownDelayMin === 0 &&
-                        stop.typicalTimeMin !== null &&
+                      ) : stop.typicalTimeMin !== null &&
                         stop.typicalTimeMin !== undefined &&
                         stop.typicalDeltaMin !== undefined &&
-                        Math.abs(stop.typicalDeltaMin) >= 2 ? (
+                        ((shownDelayMin === 0 && Math.abs(stop.typicalDeltaMin) >= 2) ||
+                          (shownDelayMin !== 0 &&
+                            snapshot.learnedSamples >= 10 &&
+                            Math.abs(stop.typicalDeltaMin) >= 3)) ? (
                         <div
                           className="text-[10px] text-[var(--fg-subtle)]"
                           title={
                             lang === 'hr'
-                              ? 'Povijesni prosjek prethodnih vožnji — uvijek dođi na stanicu po službenom vremenu gore.'
-                              : 'Historical average from prior runs — always arrive by the official time above.'
+                              ? 'Višetjedni povijesni prosjek prethodnih vožnji — uvijek dođi na stanicu po službenom vremenu gore.'
+                              : 'Multi-week historical average from prior runs — always arrive by the official time above.'
                           }
                         >
                           {lang === 'hr' ? 'obično ~' : 'typ. ~'}
@@ -1346,8 +1350,22 @@ export function TrainPage() {
                       )}
                     </div>
 
-                    <div className="py-2 border-b border-[var(--border)] text-right mono text-xs text-[var(--fg-subtle)]">
-                      {stop.segmentSpeedKmh ? `${stop.segmentSpeedKmh} km/h` : '—'}
+                    <div
+                      className="py-2 border-b border-[var(--border)] text-right mono text-xs text-[var(--fg-subtle)]"
+                      title={
+                        stop.learnedSegmentSpeedKmh && stop.segmentSpeedKmh
+                          ? lang === 'hr'
+                            ? `Po voznom redu: ${stop.segmentSpeedKmh} km/h · Stvarni prosjek dionice: ~${stop.learnedSegmentSpeedKmh} km/h`
+                            : `Scheduled: ${stop.segmentSpeedKmh} km/h · Learned actual average: ~${stop.learnedSegmentSpeedKmh} km/h`
+                          : undefined
+                      }
+                    >
+                      <div>{stop.segmentSpeedKmh ? `${stop.segmentSpeedKmh} km/h` : '—'}</div>
+                      {stop.learnedSegmentSpeedKmh ? (
+                        <div className="text-[10px] text-[var(--fg-muted)]">
+                          ~{stop.learnedSegmentSpeedKmh} km/h
+                        </div>
+                      ) : null}
                     </div>
                   </div>
                 );

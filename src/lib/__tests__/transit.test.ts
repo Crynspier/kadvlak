@@ -751,6 +751,10 @@ describe('RAPTOR multi-hop routing & transfer risk', () => {
     expect(snapLiveLearned.timeline[3].estimatedArrMin).toBe(900); // Official time stays 900 so passenger never misses train!
     expect(snapLiveLearned.timeline[3].typicalDeltaMin).toBe(4);
     expect(snapLiveLearned.timeline[3].typicalTimeMin).toBe(904); // Dual informational "obično ~15:04"
+    expect(snapLiveLearned.timeline[3].segmentSpeedKmh).not.toBeNull();
+    expect(snapLiveLearned.timeline[3].learnedSegmentSpeedKmh).toBeLessThan(
+      snapLiveLearned.timeline[3].segmentSpeedKmh!,
+    );
     expect(snapLiveLearned.learnedAdjustmentMin).toBe(4);
     expect(snapLiveLearned.learnedSamples).toBe(10);
 

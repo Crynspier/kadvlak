@@ -53,7 +53,10 @@ export interface StopTimelineEntry {
   /** True ONLY when backed by an official live feed arrival/departure report */
   confirmed: boolean;
   status: 'passed' | 'current' | 'upcoming';
+  /** Official scheduled segment average speed (km/h) from timetable */
   segmentSpeedKmh: number | null;
+  /** Multi-day learned real-world average speed on this segment (km/h), only when meaningfully different */
+  learnedSegmentSpeedKmh?: number | null;
 }
 
 export interface TrainSnapshot {
@@ -93,6 +96,8 @@ export interface TrainSnapshot {
   nextStopTimeMin: number | null;
   segmentSpeedKmh: number | null;
   overallAvgSpeedKmh: number;
+  /** Learned multi-day real-world average speed across the route (km/h), null until enough samples */
+  learnedOverallAvgSpeedKmh: number | null;
   totalDistanceKm: number;
   depMin: number;
   arrMin: number;
@@ -433,6 +438,10 @@ export function computeTrainSnapshot(
     learningAnchorPos,
     learnedBundle,
   );
+  const fullRouteLearned =
+    learningAnchorPos === 0
+      ? learnedEdges
+      : computeLearnedEdgeAdjustments(bundle, trip, category, 0, learnedBundle);
 
   // Never smear a later confirmed station's live delay backwards onto earlier unconfirmed stops,
   // and NEVER overwrite official timetable times with historical learned habits (passenger safety!).
@@ -609,10 +618,19 @@ export function computeTrainSnapshot(
     }
 
     let segmentSpeedKmh: number | null = null;
+    let learnedSegmentSpeedKmh: number | null = null;
     if (i > 0) {
       const segKm = computeSliceDistanceKm(bundle, [trip.s[i - 1], trip.s[i]]);
       const segMin = Math.max(1, trip.a[i] - trip.d[i - 1]);
       segmentSpeedKmh = Math.round((segKm / (segMin / 60)) * 10) / 10;
+      const learnedSegDelta = fullRouteLearned.edgeDeltaMin[i] ?? 0;
+      if (Math.abs(learnedSegDelta) >= 0.4) {
+        const actualSegMin = Math.max(1, segMin + learnedSegDelta);
+        const candSpeed = Math.round((segKm / (actualSegMin / 60)) * 10) / 10;
+        if (Math.abs(candSpeed - segmentSpeedKmh) >= 2) {
+          learnedSegmentSpeedKmh = candSpeed;
+        }
+      }
     }
 
     const typDelta = stopTypicalDelta[i];
@@ -637,6 +655,7 @@ export function computeTrainSnapshot(
       confirmed: stopConfirmed[i],
       status,
       segmentSpeedKmh,
+      ...(learnedSegmentSpeedKmh !== null ? { learnedSegmentSpeedKmh } : {}),
     });
   }
 
@@ -843,6 +862,15 @@ export function computeTrainSnapshot(
   const overallAvgSpeedKmh =
     Math.round((trip.km / (totalDurationMin / 60)) * 10) / 10;
 
+  let learnedOverallAvgSpeedKmh: number | null = null;
+  if (fullRouteLearned.matchedSpans > 0 && Math.abs(fullRouteLearned.totalAppliedDeltaMin) >= 1) {
+    const learnedTotalMin = Math.max(1, totalDurationMin + fullRouteLearned.totalAppliedDeltaMin);
+    const candAvg = Math.round((trip.km / (learnedTotalMin / 60)) * 10) / 10;
+    if (Math.abs(candAvg - overallAvgSpeedKmh) >= 1.5) {
+      learnedOverallAvgSpeedKmh = candAvg;
+    }
+  }
+
   const baseAmenities = describeTrainAmenities(trip, category);
   const composition = live?.composition ?? null;
   let amenities: TrainAmenitiesSummary = baseAmenities;
@@ -897,6 +925,7 @@ export function computeTrainSnapshot(
     nextStopTimeMin,
     segmentSpeedKmh,
     overallAvgSpeedKmh,
+    learnedOverallAvgSpeedKmh,
     totalDistanceKm: trip.km,
     depMin: trip.d[0],
     arrMin: trip.a[trip.a.length - 1],

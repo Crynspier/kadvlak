@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   AlertTriangle,
@@ -6,6 +6,7 @@ import {
   ArrowRight,
   Compass,
   MapPin,
+  ScanLine,
   Search,
   Star,
   TrainFront,
@@ -25,6 +26,8 @@ import type { BusBoardingPoint } from '../../lib/transit/types';
 import { RailMap, type MapRouteStop } from '../components/LazyRailMap';
 import { StationAutocomplete } from '../components/StationAutocomplete';
 import { useApp } from '../context/AppContext';
+
+const TicketScannerModal = lazy(() => import('../components/TicketScannerModal'));
 
 export function HomePage() {
   const {
@@ -60,6 +63,7 @@ export function HomePage() {
   const [dateStr, setDateStr] = useState(clock.dateStr);
   const [selectedMapTrainNum, setSelectedMapTrainNum] = useState<string | null>(null);
   const [validationMsg, setValidationMsg] = useState<string | null>(null);
+  const [scannerOpen, setScannerOpen] = useState(false);
   const [liveExactMin, setLiveExactMin] = useState<number>(() => getZagrebExactMinutes());
 
   useEffect(() => {
@@ -346,15 +350,26 @@ export function HomePage() {
             </button>
           </div>
 
-          <button
-            type="button"
-            onClick={requestLocation}
-            disabled={locating}
-            className="btn-ghost !min-h-[36px] !px-2.5 text-xs"
-          >
-            <Compass size={14} strokeWidth={1.75} aria-hidden="true" />
-            <span>{locating ? t.locating : t.nearestStation}</span>
-          </button>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setScannerOpen(true)}
+              className="btn-ghost !min-h-[36px] !px-2.5 text-xs"
+              title={lang === 'hr' ? 'Očitaj HŽPP kartu (PDF ili barkod)' : 'Read HŽPP ticket (PDF or barcode)'}
+            >
+              <ScanLine size={14} strokeWidth={1.75} aria-hidden="true" />
+              <span>{lang === 'hr' ? 'Očitaj kartu' : 'Scan ticket'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={requestLocation}
+              disabled={locating}
+              className="btn-ghost !min-h-[36px] !px-2.5 text-xs"
+            >
+              <Compass size={14} strokeWidth={1.75} aria-hidden="true" />
+              <span>{locating ? t.locating : t.nearestStation}</span>
+            </button>
+          </div>
         </div>
 
         <form onSubmit={handleSubmit} className="pt-4 flex flex-col gap-3">
@@ -882,6 +897,16 @@ export function HomePage() {
           )}
         </div>
       </section>
+
+      {scannerOpen && (
+        <Suspense fallback={null}>
+          <TicketScannerModal
+            lang={lang}
+            schedule={schedule}
+            onClose={() => setScannerOpen(false)}
+          />
+        </Suspense>
+      )}
     </main>
   );
 }

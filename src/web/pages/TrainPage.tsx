@@ -1,8 +1,10 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import {
   AlertTriangle,
   ArrowLeft,
+  Bell,
+  BellRing,
   Bike,
   Bus,
   Check,
@@ -70,6 +72,12 @@ export function TrainPage() {
   const [history, setHistory] = useState<TrainDelayHistory | null>(null);
   const [copied, setCopied] = useState(false);
   const [showFullStops, setShowFullStops] = useState(false);
+  const [watching, setWatching] = useState(false);
+  const [watchNotice, setWatchNotice] = useState<string | null>(null);
+  const watchBaselineRef = useRef<{
+    delayMin: number | null;
+    confirmedStop: string | null;
+  } | null>(null);
 
   const liveTelemetry: LiveTrainTelemetry | null = isToday
     ? (trainId ? liveByTrain[trainId] : undefined) ?? trainLiveFallback
@@ -182,6 +190,85 @@ export function TrainPage() {
   }, [schedule, match, scopeFromId, scopeToId]);
 
   const snapshotAlerts = snapshot?.alerts;
+
+  // Reset local train watch if user navigates to another train or date
+  useEffect(() => {
+    setWatching(false);
+    setWatchNotice(null);
+    watchBaselineRef.current = null;
+  }, [trainId, dateStr]);
+
+  // Monitor live delay/station changes locally while watch toggle is active (0 extra network calls!)
+  useEffect(() => {
+    if (!watching || !snapshot) return;
+    const prev = watchBaselineRef.current;
+    const curDelay = snapshot.delayMinutes;
+    const curStop = snapshot.confirmedLastStopName;
+    if (!prev) {
+      watchBaselineRef.current = { delayMin: curDelay, confirmedStop: curStop };
+      return;
+    }
+
+    const delayJumped =
+      curDelay !== null &&
+      (prev.delayMin === null || Math.abs(curDelay - prev.delayMin) >= 3);
+    const stopAdvanced = Boolean(curStop && curStop !== prev.confirmedStop);
+
+    if (!delayJumped && !stopAdvanced) return;
+
+    watchBaselineRef.current = { delayMin: curDelay, confirmedStop: curStop };
+    const delayTxt =
+      curDelay === null
+        ? ''
+        : curDelay === 0
+          ? lang === 'hr'
+            ? 'na vrijeme'
+            : 'on time'
+          : curDelay > 0
+            ? `+${curDelay} min`
+            : `${curDelay} min`;
+    const msg = stopAdvanced
+      ? lang === 'hr'
+        ? `Potvrđen kolodvor ${curStop}${delayTxt ? ` (${delayTxt})` : ''}`
+        : `Confirmed at ${curStop}${delayTxt ? ` (${delayTxt})` : ''}`
+      : lang === 'hr'
+        ? `Promjena kašnjenja: ${delayTxt}`
+        : `Delay updated: ${delayTxt}`;
+
+    setWatchNotice(msg);
+
+    if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+      try {
+        new Notification(`Kadvlak · ${snapshot.category} ${snapshot.trainNumber}`, {
+          body: msg,
+          tag: `kadvlak-watch-${snapshot.trainNumber}`,
+        });
+      } catch {
+        // Ignore browsers blocking direct Notification constructor
+      }
+    }
+  }, [watching, snapshot?.delayMinutes, snapshot?.confirmedLastStopName, snapshot?.category, snapshot?.trainNumber, lang]);
+
+  const toggleWatch = async () => {
+    if (watching) {
+      setWatching(false);
+      setWatchNotice(null);
+      watchBaselineRef.current = null;
+      return;
+    }
+    if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
+      try {
+        await Notification.requestPermission();
+      } catch {
+        // Continue with in-page watch strip even if Notification API is blocked
+      }
+    }
+    watchBaselineRef.current = snapshot
+      ? { delayMin: snapshot.delayMinutes, confirmedStop: snapshot.confirmedLastStopName }
+      : null;
+    setWatchNotice(null);
+    setWatching(true);
+  };
 
   // Memoize rail/bus/context polylines so 1-second motion ticks never re-compute or re-upload lines!
   const routeOverlay = useMemo(() => {
@@ -457,10 +544,44 @@ export function TrainPage() {
           <span>{t.navSearch}</span>
         </Link>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <span className="text-xs text-[var(--fg-muted)]">
             {formatHumanDate(dateStr, lang)}
           </span>
+          {isToday && (snapshot.runState === 'running' || snapshot.runState === 'upcoming') && (
+            <button
+              type="button"
+              onClick={toggleWatch}
+              aria-pressed={watching}
+              title={
+                watching
+                  ? lang === 'hr'
+                    ? 'Zaustavi praćenje promjena kašnjenja'
+                    : 'Stop watching delay changes'
+                  : lang === 'hr'
+                    ? 'Obavijesti me ako se promijeni kašnjenje ili kolodvor (lokalno)'
+                    : 'Notify me when delay or station changes (local)'
+              }
+              className={`btn-ghost !min-h-[34px] !px-2.5 text-xs ${
+                watching ? '!border-[var(--accent)] !text-[var(--accent-text)] !bg-[var(--accent-soft)]' : ''
+              }`}
+            >
+              {watching ? (
+                <BellRing size={14} strokeWidth={2} aria-hidden="true" />
+              ) : (
+                <Bell size={14} strokeWidth={1.75} aria-hidden="true" />
+              )}
+              <span className="hidden sm:inline">
+                {watching
+                  ? lang === 'hr'
+                    ? 'Pratim'
+                    : 'Watching'
+                  : lang === 'hr'
+                    ? 'Prati'
+                    : 'Watch'}
+              </span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() =>
@@ -577,6 +698,28 @@ export function TrainPage() {
             </>
           )}
         </p>
+
+        {watching && (
+          <div className="mt-1 px-3 py-2 rounded-[var(--radius-sm)] border border-[var(--accent-border)] bg-[var(--accent-soft)] text-xs flex flex-wrap items-center justify-between gap-2">
+            <div className="inline-flex items-center gap-2 text-[var(--fg)]">
+              <BellRing size={13} strokeWidth={2} className="text-[var(--accent-text)] shrink-0" aria-hidden="true" />
+              <span>
+                {watchNotice
+                  ? watchNotice
+                  : lang === 'hr'
+                    ? `Pratim promjene kašnjenja (±3 min) i potvrđene kolodvore za vlak ${snapshot.trainNumber} dok je stranica otvorena.`
+                    : `Watching delay changes (±3 min) and confirmed stations for train ${snapshot.trainNumber} while this tab stays open.`}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={toggleWatch}
+              className="font-semibold text-[var(--accent-text)] hover:underline cursor-pointer shrink-0"
+            >
+              {lang === 'hr' ? 'Isključi' : 'Stop'}
+            </button>
+          </div>
+        )}
 
         {snapshot.runState === 'not_running_today' && (
           <div className="mt-2 px-3.5 py-2.5 rounded-[var(--radius-sm)] bg-[var(--status-warn-soft)] text-[var(--status-warn)] text-sm flex flex-wrap items-center justify-between gap-2">

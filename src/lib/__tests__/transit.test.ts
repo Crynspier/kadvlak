@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { decodeHzppComposition } from '../realtime/composition';
 import {
@@ -43,6 +44,7 @@ import {
 } from '../transit/position';
 import { classifyPunctuality } from '../transit/punctuality';
 import { evaluateTransferRisk, findJourneys } from '../transit/raptor';
+import { parseHzppTicketPayload, parseHzppTicketText } from '../transit/ticketParser';
 import type { ScheduleBundle, ServiceAlert } from '../transit/types';
 
 function createSyntheticBundle(): ScheduleBundle {
@@ -1072,5 +1074,53 @@ describe('RAPTOR multi-hop routing & transfer risk', () => {
     );
     expect(interp.bearingDeg).toBe(90);
     expect(snapKoncar.bearingDeg).not.toBeNull();
+  });
+
+  it('parses HŽPP tickets (UIC #UT zlib Aztec & text) and wires live delays into station boards', async () => {
+    const bundle = createSyntheticBundle();
+
+    // 1. Plain Croatian HŽPP ticket text
+    const parsedText = parseHzppTicketText(
+      'HŽPP KARTA Broj vlaka: 3011 Polazak: Varaždin Odredište: Koprivnica Datum: 07.12.2026',
+      bundle,
+    );
+    expect(parsedText.trainNumber).toBe('3011');
+    expect(parsedText.dateStr).toBe('2026-12-07');
+    expect(parsedText.fromStopId).toBe('s-vz');
+    expect(parsedText.toStopId).toBe('s-kc');
+    expect(parsedText.targetUrl).toBe('/vlak/3011?date=2026-12-07&from=s-vz&to=s-kc');
+
+    // 2. Synthetic UIC 918.3 #UT Aztec payload with real zlib-compressed U_TLAY block
+    const inner = Buffer.from(
+      'U_HEAD011178U_TLAY01Vlak 3011 Varaždin -> Koprivnica 08.12.2026',
+      'utf8',
+    );
+    const compressed = zlib.deflateSync(inner);
+    const uicBytes = new Uint8Array([
+      ...Buffer.from('#UT01117800000000000000', 'ascii'),
+      ...compressed,
+    ]);
+    const parsedUic = await parseHzppTicketPayload(uicBytes, bundle);
+    expect(parsedUic.sourceFormat).toBe('uic_aztec');
+    expect(parsedUic.trainNumber).toBe('3011');
+    expect(parsedUic.dateStr).toBe('2026-12-08');
+    expect(parsedUic.fromStopId).toBe('s-vz');
+    expect(parsedUic.toStopId).toBe('s-kc');
+
+    // 3. Live station board propagates live HŽPP delay + rolling stock onto departures/arrivals
+    const live3011 = {
+      ...parseHzppLivePayload(
+        { '3011': { TrainNumber: 3011, Station: 'Varaždin', Delay: 9, FinishedAt: null, Status: null } },
+        '2026-12-07T12:24:00Z',
+      )['3011'],
+      composition: decodeHzppComposition('6112-109'),
+    };
+    const board = getStationBoard(bundle, 0, '2026-12-07', 12 * 60 + 26, [], { '3011': live3011 });
+    const row3011 = board.departures.find((r) => r.trainNumber === '3011');
+    expect(row3011).toBeDefined();
+    expect(row3011?.isLiveConfirmed).toBe(true);
+    expect(row3011?.delayMinutes).toBe(9);
+    expect(row3011?.estimatedTimeMin).toBe((row3011?.timeMin ?? 0) + 9);
+    expect(row3011?.compositionUnit).toBe('6112-109');
   });
 });

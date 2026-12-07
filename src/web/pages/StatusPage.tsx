@@ -12,6 +12,8 @@ import {
 import { formatRelativeMinutes } from '../../lib/i18n';
 import { normalizeCroatianText } from '../../lib/transit/calendar';
 import { buildTrainTrackCoords } from '../../lib/transit/geometry';
+import { getAllActiveTrains } from '../../lib/transit/position';
+import { classifyPunctuality, getPunctualityHex } from '../../lib/transit/punctuality';
 import type { CorridorStat, ScheduleBundle, ServiceAlert } from '../../lib/transit/types';
 import { RailMap, type MapRouteStop } from '../components/LazyRailMap';
 import { useApp } from '../context/AppContext';
@@ -86,6 +88,9 @@ export function StatusPage() {
     railSegments,
     alerts,
     alertsUpdatedAt,
+    liveByTrain,
+    learnedProfiles,
+    clock,
   } = useApp();
 
   const [filter, setFilter] = useState<'all' | 'works' | 'daily'>('all');
@@ -142,6 +147,45 @@ export function StatusPage() {
       ? [selectedAlert.busRouteCoords]
       : [];
 
+  const networkPulse = useMemo(() => {
+    if (!schedule) return null;
+    const active = getAllActiveTrains(
+      schedule,
+      clock.dateStr,
+      clock.minutesOfDay,
+      alerts,
+      liveByTrain,
+      null,
+      learnedProfiles,
+    );
+    if (active.length === 0) return null;
+    const confirmed = active.filter((tr) => tr.isLiveConfirmed);
+    const delayed = confirmed.filter((tr) => (tr.delayMinutes ?? 0) > 0);
+    const onTime = confirmed.filter((tr) => (tr.delayMinutes ?? 0) <= 0);
+    const avgDelay =
+      delayed.length > 0
+        ? Math.round(
+            (delayed.reduce((s, tr) => s + (tr.delayMinutes ?? 0), 0) / delayed.length) * 10,
+          ) / 10
+        : 0;
+    const worst = delayed.reduce<(typeof delayed)[0] | null>(
+      (best, cur) =>
+        !best || (cur.delayMinutes ?? 0) > (best.delayMinutes ?? 0) ? cur : best,
+      null,
+    );
+    const onTimePct =
+      confirmed.length > 0 ? Math.round((onTime.length / confirmed.length) * 100) : null;
+    return {
+      activeCount: active.length,
+      confirmedCount: confirmed.length,
+      onTimeCount: onTime.length,
+      onTimePct,
+      delayedCount: delayed.length,
+      avgDelay,
+      worst,
+    };
+  }, [schedule, clock.dateStr, clock.minutesOfDay, alerts, liveByTrain, learnedProfiles]);
+
   return (
     <main className="container-shell py-5 sm:py-6 flex flex-col gap-6">
       <div className="flex flex-wrap items-end justify-between gap-3 pb-4 border-b border-[var(--border)]">
@@ -169,6 +213,121 @@ export function StatusPage() {
           <ExternalLink size={13} strokeWidth={1.75} aria-hidden="true" />
         </a>
       </div>
+
+      {/* Compact Live Network Pulse (zero extra requests, derived from /api/live) */}
+      {networkPulse && (
+        <section
+          aria-label={lang === 'hr' ? 'Trenutni pregled mreže' : 'Live network pulse'}
+          className="grid grid-cols-2 lg:grid-cols-4 gap-4 pb-4 border-b border-[var(--border)]"
+        >
+          <div>
+            <div className="text-xs text-[var(--fg-subtle)] mb-0.5">
+              {lang === 'hr' ? 'Aktivnih vlakova sada' : 'Active trains now'}
+            </div>
+            <div className="mono text-lg font-bold text-[var(--fg)]">
+              {networkPulse.activeCount}
+            </div>
+            <div className="text-xs text-[var(--fg-muted)]">
+              <span className="mono">{networkPulse.confirmedCount}</span>{' '}
+              {lang === 'hr' ? 'potvrđeno uživo' : 'confirmed live'}
+            </div>
+          </div>
+
+          <div>
+            <div className="text-xs text-[var(--fg-subtle)] mb-0.5">
+              {lang === 'hr' ? 'Na vrijeme / ranije' : 'On time / early'}
+            </div>
+            <div
+              className="mono text-lg font-bold"
+              style={{ color: getPunctualityHex('on_time', theme === 'dark') }}
+            >
+              {networkPulse.onTimePct !== null ? `${networkPulse.onTimePct}%` : '—'}
+            </div>
+            <div className="text-xs text-[var(--fg-muted)]">
+              <span className="mono">{networkPulse.onTimeCount}</span>{' '}
+              {lang === 'hr' ? 'od potvrđenih' : 'of confirmed'}
+            </div>
+          </div>
+
+          <div>
+            <div className="text-xs text-[var(--fg-subtle)] mb-0.5">
+              {lang === 'hr' ? 'Kasni sada' : 'Delayed now'}
+            </div>
+            <div
+              className="mono text-lg font-bold"
+              style={{
+                color:
+                  networkPulse.delayedCount > 0
+                    ? getPunctualityHex(
+                        classifyPunctuality(networkPulse.avgDelay, true, false),
+                        theme === 'dark',
+                      )
+                    : 'var(--fg)',
+              }}
+            >
+              {networkPulse.confirmedCount > 0 ? networkPulse.delayedCount : '—'}
+            </div>
+            <div className="text-xs text-[var(--fg-muted)]">
+              {networkPulse.confirmedCount === 0
+                ? lang === 'hr'
+                  ? 'čeka podatke uživo'
+                  : 'awaiting live reports'
+                : networkPulse.avgDelay > 0
+                  ? `${lang === 'hr' ? 'prosj.' : 'avg'} +${networkPulse.avgDelay} min`
+                  : lang === 'hr'
+                    ? 'bez zabilježenih kašnjenja'
+                    : 'no recorded delays'}
+            </div>
+          </div>
+
+          <div className="min-w-0">
+            <div className="text-xs text-[var(--fg-subtle)] mb-0.5">
+              {lang === 'hr' ? 'Najveće kašnjenje' : 'Largest delay'}
+            </div>
+            {networkPulse.worst ? (
+              <>
+                <Link
+                  to={`/vlak/${encodeURIComponent(networkPulse.worst.trainNumber)}`}
+                  className="mono text-lg font-bold hover:underline inline-block"
+                  style={{
+                    color: getPunctualityHex(
+                      classifyPunctuality(networkPulse.worst.delayMinutes, true, false),
+                      theme === 'dark',
+                    ),
+                  }}
+                >
+                  {networkPulse.worst.category} {networkPulse.worst.trainNumber} · +
+                  {networkPulse.worst.delayMinutes} min
+                </Link>
+                <div className="text-xs text-[var(--fg-muted)] truncate">
+                  {networkPulse.worst.originName} → {networkPulse.worst.destinationName}
+                </div>
+              </>
+            ) : networkPulse.confirmedCount > 0 ? (
+              <>
+                <div
+                  className="text-sm font-semibold pt-1"
+                  style={{ color: getPunctualityHex('on_time', theme === 'dark') }}
+                >
+                  {lang === 'hr' ? 'Sve na vrijeme' : 'All on time'}
+                </div>
+                <div className="text-xs text-[var(--fg-muted)]">
+                  {lang === 'hr' ? 'među potvrđenim vlakovima' : 'among confirmed trains'}
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="text-sm font-medium text-[var(--fg-muted)] pt-1">
+                  {lang === 'hr' ? 'Nema potvrda' : 'No confirmations'}
+                </div>
+                <div className="text-xs text-[var(--fg-subtle)]">
+                  {lang === 'hr' ? 'prikaz prema voznom redu' : 'timetable estimate only'}
+                </div>
+              </>
+            )}
+          </div>
+        </section>
+      )}
 
       {/* Filter & Search Bar */}
       <div className="flex flex-wrap items-center gap-2">

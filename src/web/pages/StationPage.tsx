@@ -1,18 +1,49 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { ArrowLeft, Bike, Bus, Route as RouteIcon, Star, TrainFront } from 'lucide-react';
+import {
+  ArrowLeft,
+  Bike,
+  Bus,
+  Monitor,
+  Route as RouteIcon,
+  Star,
+  TrainFront,
+  X,
+} from 'lucide-react';
 import { formatHumanDate } from '../../lib/i18n';
 import { addDaysToDateStr, formatMinutesHHMM } from '../../lib/transit/calendar';
 import { getStationBoard } from '../../lib/transit/position';
+import { classifyPunctuality, getPunctualityHex } from '../../lib/transit/punctuality';
 import { useApp } from '../context/AppContext';
 
 export function StationPage() {
   const { stopId = '' } = useParams();
-  const { lang, t, schedule, scheduleLoading, alerts, clock, isFavorite, toggleFavorite } = useApp();
+  const {
+    lang,
+    t,
+    theme,
+    schedule,
+    scheduleLoading,
+    alerts,
+    liveByTrain,
+    clock,
+    isFavorite,
+    toggleFavorite,
+  } = useApp();
 
   const [tab, setTab] = useState<'departures' | 'arrivals'>('departures');
   const [dateStr, setDateStr] = useState(clock.dateStr);
   const [showPast, setShowPast] = useState(false);
+  const [boardMode, setBoardMode] = useState(false);
+
+  useEffect(() => {
+    if (!boardMode) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setBoardMode(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [boardMode]);
 
   const stopIdx = useMemo(() => {
     if (!schedule) return -1;
@@ -28,15 +59,29 @@ export function StationPage() {
 
   const board = useMemo(() => {
     if (!schedule || stopIdx < 0) return { departures: [], arrivals: [] };
-    return getStationBoard(schedule, stopIdx, dateStr, effectiveNowMin, alerts);
-  }, [schedule, stopIdx, dateStr, effectiveNowMin, alerts]);
+    return getStationBoard(
+      schedule,
+      stopIdx,
+      dateStr,
+      effectiveNowMin,
+      alerts,
+      isToday ? liveByTrain : undefined,
+    );
+  }, [schedule, stopIdx, dateStr, effectiveNowMin, alerts, isToday, liveByTrain]);
 
   const rows = tab === 'departures' ? board.departures : board.arrivals;
   const visibleRows = useMemo(() => {
     if (!isToday || showPast) return rows;
-    const upcoming = rows.filter((r) => r.timeMin >= clock.minutesOfDay - 10);
+    const upcoming = rows.filter(
+      (r) => Math.max(r.timeMin, r.estimatedTimeMin) >= clock.minutesOfDay - 10,
+    );
     return upcoming.length > 0 ? upcoming : rows;
   }, [rows, isToday, showPast, clock.minutesOfDay]);
+
+  const liveCount = useMemo(
+    () => rows.filter((r) => r.isLiveConfirmed).length,
+    [rows],
+  );
 
   if (scheduleLoading) {
     return (
@@ -61,6 +106,155 @@ export function StationPage() {
   }
 
   const tomorrowStr = addDaysToDateStr(clock.dateStr, 1);
+  const isDark = theme === 'dark';
+
+  if (boardMode) {
+    const boardRows = rows
+      .filter((r) => !isToday || Math.max(r.timeMin, r.estimatedTimeMin) >= clock.minutesOfDay - 5)
+      .slice(0, 14);
+    return (
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={`${stop.name} — ${lang === 'hr' ? 'Zaslon perona' : 'Platform display'}`}
+        className="fixed inset-0 z-50 bg-[#0B0E14] text-[#F3F2EE] flex flex-col overflow-hidden"
+      >
+        <header className="px-4 sm:px-8 py-4 border-b border-white/15 flex flex-wrap items-center justify-between gap-3 bg-[#101520]">
+          <div className="min-w-0">
+            <div className="text-[11px] uppercase tracking-widest text-[#94A3B8] font-semibold">
+              {tab === 'departures'
+                ? lang === 'hr'
+                  ? 'Odlasci vlakova'
+                  : 'Train departures'
+                : lang === 'hr'
+                  ? 'Dolasci vlakova'
+                  : 'Train arrivals'}
+            </div>
+            <h1 className="text-xl sm:text-3xl font-bold truncate">{stop.name}</h1>
+          </div>
+
+          <div className="flex items-center gap-2 sm:gap-3">
+            <div className="inline-flex rounded border border-white/15 overflow-hidden text-xs">
+              <button
+                type="button"
+                onClick={() => setTab('departures')}
+                className={`px-3 py-1.5 font-semibold cursor-pointer ${
+                  tab === 'departures' ? 'bg-[#3B82F6] text-white' : 'text-[#94A3B8] hover:text-white'
+                }`}
+              >
+                {t.departures}
+              </button>
+              <button
+                type="button"
+                onClick={() => setTab('arrivals')}
+                className={`px-3 py-1.5 font-semibold cursor-pointer ${
+                  tab === 'arrivals' ? 'bg-[#3B82F6] text-white' : 'text-[#94A3B8] hover:text-white'
+                }`}
+              >
+                {t.arrivals}
+              </button>
+            </div>
+
+            <span className="mono text-xl sm:text-2xl font-bold text-[#F8FAFC] px-2.5 py-1 rounded bg-white/5 border border-white/10">
+              {formatMinutesHHMM(clock.minutesOfDay)}
+            </span>
+
+            <button
+              type="button"
+              onClick={() => setBoardMode(false)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded border border-white/20 text-xs font-semibold text-[#E2E8F0] hover:bg-white/10 cursor-pointer"
+            >
+              <X size={14} strokeWidth={2} aria-hidden="true" />
+              <span>{lang === 'hr' ? 'Izlaz' : 'Exit'}</span>
+            </button>
+          </div>
+        </header>
+
+        <div className="flex-1 overflow-y-auto px-4 sm:px-8 py-3">
+          <div className="grid grid-cols-[72px_78px_1fr_auto] sm:grid-cols-[92px_96px_1fr_140px] gap-3 pb-2 border-b border-white/15 text-[11px] uppercase tracking-wider text-[#94A3B8]">
+            <span>{lang === 'hr' ? 'Vrijeme' : 'Time'}</span>
+            <span>{lang === 'hr' ? 'Vlak' : 'Train'}</span>
+            <span>{tab === 'departures' ? (lang === 'hr' ? 'Odredište' : 'Destination') : (lang === 'hr' ? 'Polazak iz' : 'Origin')}</span>
+            <span className="text-right">{lang === 'hr' ? 'Status' : 'Status'}</span>
+          </div>
+
+          {boardRows.length === 0 ? (
+            <div className="py-12 text-center text-sm text-[#94A3B8]">
+              {lang === 'hr'
+                ? 'Nema nadolazećih vlakova na današnji datum.'
+                : 'No upcoming trains remaining today.'}
+            </div>
+          ) : (
+            <div className="divide-y divide-white/10">
+              {boardRows.map((row) => {
+                const hasDelta = row.delayMinutes !== null && row.delayMinutes !== 0;
+                const tone = classifyPunctuality(
+                  row.delayMinutes,
+                  row.isLiveConfirmed,
+                  row.hasReplacementBus,
+                );
+                const statusColor = getPunctualityHex(tone, true);
+                return (
+                  <Link
+                    key={`board-${row.trainNumber}-${row.timeMin}`}
+                    to={`/vlak/${encodeURIComponent(row.trainNumber)}?date=${encodeURIComponent(dateStr)}`}
+                    onClick={() => setBoardMode(false)}
+                    className="py-3 sm:py-3.5 grid grid-cols-[72px_78px_1fr_auto] sm:grid-cols-[92px_96px_1fr_140px] gap-3 items-center hover:bg-white/5 transition-colors"
+                  >
+                    <div className="flex flex-col leading-tight">
+                      <span className="mono text-lg sm:text-xl font-bold text-[#F8FAFC]">
+                        {formatMinutesHHMM(hasDelta ? row.estimatedTimeMin : row.timeMin)}
+                      </span>
+                      {hasDelta && (
+                        <span className="mono text-[11px] line-through text-[#64748B]">
+                          {formatMinutesHHMM(row.timeMin)}
+                        </span>
+                      )}
+                    </div>
+
+                    <span className="mono text-xs sm:text-sm font-bold px-2 py-0.5 rounded bg-white/10 text-[#F8FAFC] text-center">
+                      {row.category} {row.trainNumber}
+                    </span>
+
+                    <div className="min-w-0">
+                      <div className="text-base sm:text-lg font-semibold text-[#F8FAFC] truncate">
+                        {row.counterpartStopName}
+                      </div>
+                      {(row.confirmedStopName || row.compositionUnit) && (
+                        <div className="text-xs text-[#94A3B8] truncate">
+                          {row.confirmedStopName
+                            ? `${lang === 'hr' ? 'Potvrđeno:' : 'Confirmed:'} ${row.confirmedStopName}`
+                            : ''}
+                          {row.confirmedStopName && row.compositionUnit ? ' · ' : ''}
+                          {row.compositionUnit ? `HŽ ${row.compositionUnit}` : ''}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="text-right mono text-xs sm:text-sm font-bold" style={{ color: statusColor }}>
+                      {row.hasReplacementBus
+                        ? 'BUS'
+                        : row.isLiveConfirmed && row.delayMinutes !== null
+                          ? row.delayMinutes === 0
+                            ? lang === 'hr'
+                              ? 'Na vrijeme'
+                              : 'On time'
+                            : row.delayMinutes > 0
+                              ? `+${row.delayMinutes} min`
+                              : `${row.delayMinutes} min`
+                          : row.delayMinutes
+                            ? `+${row.delayMinutes} min`
+                            : <span className="text-[#64748B] font-normal">{t.scheduled}</span>}
+                    </div>
+                  </Link>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <main className="container-shell py-5 sm:py-6 flex flex-col gap-5">
@@ -73,7 +267,16 @@ export function StationPage() {
           <span>{t.navSearch}</span>
         </Link>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setBoardMode(true)}
+            className="btn-ghost !min-h-[34px] !px-2.5 text-xs"
+            title={lang === 'hr' ? 'Otvori pregledni zaslon perona' : 'Open platform display board'}
+          >
+            <Monitor size={14} strokeWidth={1.75} aria-hidden="true" />
+            <span>{lang === 'hr' ? 'Zaslon perona' : 'Board view'}</span>
+          </button>
           <button
             type="button"
             onClick={() =>
@@ -95,14 +298,14 @@ export function StationPage() {
               }
               aria-hidden="true"
             />
-            <span>
+            <span className="hidden sm:inline">
               {isFavorite(`station:${stop.id}`)
                 ? lang === 'hr'
                   ? 'Spremljeno'
                   : 'Saved'
                 : lang === 'hr'
-                  ? 'Spremi kolodvor'
-                  : 'Save station'}
+                  ? 'Spremi'
+                  : 'Save'}
             </span>
           </button>
           <Link
@@ -110,7 +313,7 @@ export function StationPage() {
             className="btn-ghost !min-h-[34px] !px-2.5 text-xs"
           >
             <RouteIcon size={14} strokeWidth={1.75} aria-hidden="true" />
-            <span>{lang === 'hr' ? 'Planiraj put odavde' : 'Plan trip from here'}</span>
+            <span>{lang === 'hr' ? 'Planiraj put' : 'Plan trip'}</span>
           </Link>
         </div>
       </div>
@@ -123,6 +326,15 @@ export function StationPage() {
             {formatHumanDate(dateStr, lang)} ·{' '}
             <span className="mono">{board.departures.length}</span> {t.departures.toLowerCase()} ·{' '}
             <span className="mono">{board.arrivals.length}</span> {t.arrivals.toLowerCase()}
+            {isToday && liveCount > 0 && (
+              <>
+                {' · '}
+                <span className="text-[var(--status-ok)] font-medium">
+                  <span className="mono">{liveCount}</span>{' '}
+                  {lang === 'hr' ? 'uživo potvrđeno' : 'confirmed live'}
+                </span>
+              </>
+            )}
           </p>
         </div>
 
@@ -226,20 +438,36 @@ export function StationPage() {
       ) : (
         <div className="flex flex-col">
           {visibleRows.map((row) => {
-            const passed = isPastDate || (isToday && row.timeMin < clock.minutesOfDay);
+            const effectiveMin = Math.max(row.timeMin, row.estimatedTimeMin);
+            const passed = isPastDate || (isToday && effectiveMin < clock.minutesOfDay);
+            const hasDelta = row.delayMinutes !== null && row.delayMinutes !== 0;
+            const tone = classifyPunctuality(
+              row.delayMinutes,
+              row.isLiveConfirmed,
+              row.hasReplacementBus,
+            );
+            const toneColor = getPunctualityHex(tone, isDark);
+
             return (
               <Link
                 key={`${row.trainNumber}-${row.timeMin}`}
                 to={`/vlak/${encodeURIComponent(row.trainNumber)}?date=${encodeURIComponent(dateStr)}`}
-                className="hairline-row py-3 px-1.5 grid grid-cols-[62px_74px_1fr_auto] gap-3 items-center hover:bg-[var(--surface-subtle)] transition-colors"
+                className="hairline-row py-3 px-1.5 grid grid-cols-[58px_72px_1fr_auto] gap-2.5 sm:gap-3 items-center hover:bg-[var(--surface-subtle)] transition-colors"
               >
-                <span
-                  className={`mono text-base font-bold ${
-                    passed ? 'text-[var(--fg-subtle)]' : 'text-[var(--fg)]'
-                  }`}
-                >
-                  {formatMinutesHHMM(row.timeMin)}
-                </span>
+                <div className="flex flex-col leading-tight">
+                  <span
+                    className={`mono text-base font-bold ${
+                      passed ? 'text-[var(--fg-subtle)]' : 'text-[var(--fg)]'
+                    }`}
+                  >
+                    {formatMinutesHHMM(hasDelta ? row.estimatedTimeMin : row.timeMin)}
+                  </span>
+                  {hasDelta && (
+                    <span className="mono text-[11px] line-through text-[var(--fg-subtle)]">
+                      {formatMinutesHHMM(row.timeMin)}
+                    </span>
+                  )}
+                </div>
 
                 <span className="mono text-xs font-semibold px-1.5 py-0.5 rounded bg-[var(--surface)] border border-[var(--border)] text-center text-[var(--fg)]">
                   {row.category} {row.trainNumber}
@@ -253,18 +481,24 @@ export function StationPage() {
                   >
                     {tab === 'departures' ? `→ ${row.counterpartStopName}` : `← ${row.counterpartStopName}`}
                   </div>
-                  <div className="flex items-center gap-2 text-xs text-[var(--fg-subtle)] mt-0.5">
+                  <div className="flex items-center gap-2 text-xs text-[var(--fg-subtle)] mt-0.5 min-w-0">
                     {row.lowFloor && (
-                      <span title={t.lowFloorYes} className="inline-flex text-[var(--status-ok)]">
+                      <span title={t.lowFloorYes} className="inline-flex text-[var(--status-ok)] shrink-0">
                         <TrainFront size={12} strokeWidth={1.75} aria-label={t.lowFloorYes} />
                       </span>
                     )}
                     {row.bikesAllowed && (
-                      <span title={t.bikesYes} className="inline-flex">
+                      <span title={t.bikesYes} className="inline-flex shrink-0">
                         <Bike size={12} strokeWidth={1.75} aria-label={t.bikesYes} />
                       </span>
                     )}
-                    <span className="truncate">{row.routeName}</span>
+                    <span className="truncate">
+                      {row.confirmedStopName
+                        ? `${lang === 'hr' ? 'Potvrđeno:' : 'Confirmed:'} ${row.confirmedStopName}${row.compositionUnit ? ` · HŽ ${row.compositionUnit}` : ''}`
+                        : row.compositionUnit
+                          ? `HŽ ${row.compositionUnit} · ${row.routeName}`
+                          : row.routeName}
+                    </span>
                   </div>
                 </div>
 
@@ -274,9 +508,23 @@ export function StationPage() {
                       <Bus size={13} strokeWidth={2} aria-hidden="true" />
                       BUS
                     </span>
+                  ) : row.isLiveConfirmed && row.delayMinutes !== null ? (
+                    <span
+                      className="mono text-xs font-semibold px-1.5 py-0.5 rounded"
+                      style={{
+                        color: toneColor,
+                        backgroundColor: `${toneColor}1F`,
+                      }}
+                    >
+                      {row.delayMinutes === 0
+                        ? '✓ 0m'
+                        : row.delayMinutes > 0
+                          ? `+${row.delayMinutes}m`
+                          : `${row.delayMinutes}m`}
+                    </span>
                   ) : row.delayMinutes ? (
                     <span className="mono text-xs font-semibold text-[var(--status-danger)]">
-                      +{row.delayMinutes} min
+                      +{row.delayMinutes}m
                     </span>
                   ) : (
                     <span className="text-xs text-[var(--fg-subtle)]">{t.scheduled}</span>

@@ -1065,6 +1065,7 @@ export interface StationBoardRow {
   trainNumber: string;
   category: TrainCategory;
   timeMin: number;
+  estimatedTimeMin: number;
   counterpartStopName: string;
   routeName: string;
   lowFloor: boolean;
@@ -1072,6 +1073,9 @@ export interface StationBoardRow {
   hasReplacementBus: boolean;
   hasAlert: boolean;
   delayMinutes: number | null;
+  isLiveConfirmed: boolean;
+  confirmedStopName: string | null;
+  compositionUnit: string | null;
   runState: TrainRunState;
 }
 
@@ -1081,6 +1085,7 @@ export function getStationBoard(
   dateStr: string,
   nowMin: number,
   alerts: ServiceAlert[] = [],
+  liveByTrain?: Record<string, LiveTrainTelemetry>,
 ): { departures: StationBoardRow[]; arrivals: StationBoardRow[] } {
   const { dateNum, weekdayBit } = parseDateStr(dateStr);
   const departures: StationBoardRow[] = [];
@@ -1105,11 +1110,57 @@ export function getStationBoard(
       (max, a) => Math.max(max, a.delayMinutes ?? 0),
       0,
     );
-    const delayMinutes = noticeDelay > 0 ? noticeDelay : null;
-    const startMin = trip.d[0];
-    const endMin = trip.a[trip.a.length - 1] + noticeDelay;
-    const runState: TrainRunState =
-      nowMin < startMin ? 'upcoming' : nowMin > endMin ? 'finished' : 'running';
+
+    const live = liveByTrain?.[trip.n] ?? null;
+    let depEstMin = trip.d[pos] + noticeDelay;
+    let arrEstMin = trip.a[pos] + noticeDelay;
+    let depDelay: number | null = noticeDelay > 0 ? noticeDelay : null;
+    let arrDelay: number | null = noticeDelay > 0 ? noticeDelay : null;
+    let isLiveConfirmed = false;
+    let confirmedStopName: string | null = null;
+    let compositionUnit: string | null = live?.composition?.unitCode ?? null;
+    let lowFloor = trip.w === 1;
+    let runState: TrainRunState;
+
+    if (live) {
+      const snap = computeTrainSnapshot(
+        bundle,
+        i,
+        dateStr,
+        nowMin,
+        true,
+        alerts,
+        live,
+        null,
+        { includeTrackCoords: false },
+      );
+      const entry = snap.timeline[pos];
+      if (entry) {
+        depEstMin = Math.round(entry.estimatedDepMin);
+        arrEstMin = Math.round(entry.estimatedArrMin);
+        const computedDepDelay = Math.round(entry.estimatedDepMin - entry.scheduledDepMin);
+        const computedArrDelay = Math.round(entry.estimatedArrMin - entry.scheduledArrMin);
+        depDelay = snap.isLiveConfirmed
+          ? computedDepDelay
+          : noticeDelay > 0
+            ? noticeDelay
+            : null;
+        arrDelay = snap.isLiveConfirmed
+          ? computedArrDelay
+          : noticeDelay > 0
+            ? noticeDelay
+            : null;
+      }
+      isLiveConfirmed = snap.isLiveConfirmed;
+      confirmedStopName = snap.confirmedLastStopName;
+      compositionUnit = snap.composition?.unitCode ?? compositionUnit;
+      lowFloor = snap.amenities.lowFloorConfirmed;
+      runState = snap.runState;
+    } else {
+      const startMin = trip.d[0];
+      const endMin = trip.a[trip.a.length - 1] + noticeDelay;
+      runState = nowMin < startMin ? 'upcoming' : nowMin > endMin ? 'finished' : 'running';
+    }
 
     if (pos < trip.s.length - 1) {
       departures.push({
@@ -1117,13 +1168,17 @@ export function getStationBoard(
         trainNumber: trip.n,
         category,
         timeMin: trip.d[pos],
+        estimatedTimeMin: depEstMin,
         counterpartStopName: bundle.stops[trip.s[trip.s.length - 1]]?.name ?? '',
         routeName: bundle.routes[trip.r]?.name ?? '',
-        lowFloor: trip.w === 1,
+        lowFloor,
         bikesAllowed: trip.b === 1,
         hasReplacementBus,
         hasAlert: matchedAlerts.length > 0,
-        delayMinutes,
+        delayMinutes: depDelay,
+        isLiveConfirmed,
+        confirmedStopName,
+        compositionUnit,
         runState,
       });
     }
@@ -1133,13 +1188,17 @@ export function getStationBoard(
         trainNumber: trip.n,
         category,
         timeMin: trip.a[pos],
+        estimatedTimeMin: arrEstMin,
         counterpartStopName: bundle.stops[trip.s[0]]?.name ?? '',
         routeName: bundle.routes[trip.r]?.name ?? '',
-        lowFloor: trip.w === 1,
+        lowFloor,
         bikesAllowed: trip.b === 1,
         hasReplacementBus,
         hasAlert: matchedAlerts.length > 0,
-        delayMinutes,
+        delayMinutes: arrDelay,
+        isLiveConfirmed,
+        confirmedStopName,
+        compositionUnit,
         runState,
       });
     }

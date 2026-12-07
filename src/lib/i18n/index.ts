@@ -58,6 +58,19 @@ export function formatRelativeMinutes(iso: string | null, lang: Lang): string {
   return lang === 'hr' ? `Prije ${diffMin} min` : `${diffMin} min ago`;
 }
 
+export function formatRelativeAge(iso: string | null, lang: Lang, nowMs = Date.now()): string {
+  if (!iso) return lang === 'hr' ? 'Nije osvježeno' : 'Not refreshed';
+  const diffSec = Math.max(0, Math.floor((nowMs - new Date(iso).getTime()) / 1000));
+  if (diffSec < 5) return lang === 'hr' ? 'Upravo sada' : 'Just now';
+  if (diffSec < 60) return lang === 'hr' ? `Prije ${diffSec} s` : `${diffSec}s ago`;
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin >= 60) {
+    const h = Math.floor(diffMin / 60);
+    return lang === 'hr' ? `Prije ${h} h` : `${h}h ago`;
+  }
+  return lang === 'hr' ? `Prije ${diffMin} min` : `${diffMin} min ago`;
+}
+
 export const COPY = {
   hr: {
     navSearch: 'Pretraga',

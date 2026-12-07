@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import { Link, NavLink } from 'react-router-dom';
 import {
   AlertTriangle,
@@ -9,7 +10,7 @@ import {
   Sun,
   WifiOff,
 } from 'lucide-react';
-import { formatRelativeMinutes } from '../../lib/i18n';
+import { formatRelativeAge, formatRelativeMinutes } from '../../lib/i18n';
 import { useApp } from '../context/AppContext';
 
 export function TopBar() {
@@ -29,6 +30,27 @@ export function TopBar() {
     manualRefresh,
   } = useApp();
 
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    const tick = () => setNowMs(Date.now());
+    const id = window.setInterval(() => {
+      if (document.visibilityState === 'visible') tick();
+    }, 5000);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') tick();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, []);
+
+  useEffect(() => {
+    setNowMs(Date.now());
+  }, [liveUpdatedAt, alertsUpdatedAt]);
+
   const latestUpdatedAt = (() => {
     if (!liveUpdatedAt) return alertsUpdatedAt;
     if (!alertsUpdatedAt) return liveUpdatedAt;
@@ -40,8 +62,8 @@ export function TopBar() {
   const refreshTooltip = refreshError
     ? refreshError
     : lang === 'hr'
-      ? `${t.refresh} · Vlakovi uživo: ${formatRelativeMinutes(liveUpdatedAt, lang)} · Obavijesti: ${formatRelativeMinutes(alertsUpdatedAt, lang)}`
-      : `${t.refresh} · Live trains: ${formatRelativeMinutes(liveUpdatedAt, lang)} · Notices: ${formatRelativeMinutes(alertsUpdatedAt, lang)}`;
+      ? `${t.refresh} · Vlakovi uživo: ${formatRelativeAge(liveUpdatedAt, lang, nowMs)} · Obavijesti: ${formatRelativeMinutes(alertsUpdatedAt, lang)}`
+      : `${t.refresh} · Live trains: ${formatRelativeAge(liveUpdatedAt, lang, nowMs)} · Notices: ${formatRelativeMinutes(alertsUpdatedAt, lang)}`;
 
   const navLinkClass = ({ isActive }: { isActive: boolean }) =>
     `inline-flex items-center justify-center gap-1.5 min-h-[40px] px-2.5 text-sm font-medium border-b-2 transition-colors ${
@@ -121,7 +143,7 @@ export function TopBar() {
             <span className="hidden md:inline mono">
               {refreshCooldownSec > 0
                 ? `${refreshCooldownSec}s`
-                : formatRelativeMinutes(latestUpdatedAt, lang)}
+                : formatRelativeAge(latestUpdatedAt, lang, nowMs)}
             </span>
           </button>
 

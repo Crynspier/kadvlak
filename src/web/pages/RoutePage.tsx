@@ -22,6 +22,7 @@ import {
   addDaysToDateStr,
   formatDuration,
   formatMinutesHHMM,
+  getScheduleDateBounds,
   getZagrebExactMinutes,
 } from '../../lib/transit/calendar';
 import { splitRailAndBusForSlice } from '../../lib/transit/geometry';
@@ -146,6 +147,10 @@ export function RoutePage() {
 
   const fromStop = activeFromIdx !== null ? stops[activeFromIdx] : null;
   const toStop = activeToIdx !== null ? stops[activeToIdx] : null;
+
+  const scheduleBounds = useMemo(() => getScheduleDateBounds(schedule), [schedule]);
+  const isAfterScheduleEnd = Boolean(scheduleBounds && dateParam > scheduleBounds.maxDateStr);
+  const isBeforeScheduleStart = Boolean(scheduleBounds && dateParam < scheduleBounds.minDateStr);
 
   const handleShareRoute = async () => {
     const shareUrl = window.location.href;
@@ -850,22 +855,91 @@ export function RoutePage() {
       {scheduleLoading ? (
         <div className="py-10 text-sm text-[var(--fg-muted)]">{t.loadingSchedule}</div>
       ) : allJourneys.length === 0 ? (
-        <div className="py-10 border-t border-b border-[var(--border)] flex flex-col gap-3">
-          <p className="text-sm font-medium text-[var(--fg)]">{t.noResultsRoute}</p>
-          {fromStop && toStop && (
-            <button
-              type="button"
-              onClick={() => {
-                const nextDay = addDaysToDateStr(dateParam, 1);
-                setDraftDate(nextDay);
-                setSearchParams(
-                  new URLSearchParams({ from: fromStop.id, to: toStop.id, date: nextDay }),
-                );
-              }}
-              className="btn-ghost text-xs self-start"
-            >
-              {lang === 'hr' ? 'Provjeri sljedeći dan' : 'Check next day'}
-            </button>
+        <div className="py-8 border-t border-b border-[var(--border)] flex flex-col gap-3">
+          {isAfterScheduleEnd && scheduleBounds ? (
+            <>
+              <p className="text-sm font-semibold text-[var(--fg)] m-0">
+                {lang === 'hr'
+                  ? `Službeni HŽPP GTFS vozni red trenutačno pokriva razdoblje zaključno s ${formatHumanDate(scheduleBounds.maxDateStr, 'hr')}.`
+                  : `The official HŽPP GTFS timetable currently covers dates through ${formatHumanDate(scheduleBounds.maxDateStr, 'en')}.`}
+              </p>
+              <p className="text-xs text-[var(--fg-muted)] leading-relaxed m-0 max-w-2xl">
+                {lang === 'hr'
+                  ? 'Nakon tog datuma stupa na snagu novi godišnji vozni red. Čim HŽPP objavi ažurirani GTFS paket, Kadvlak ga automatski preuzima bez potrebe za ručnim ažuriranjem.'
+                  : 'A new annual timetable takes effect after that date. As soon as HŽPP publishes the updated GTFS feed, Kadvlak imports it automatically.'}
+              </p>
+              {fromStop && toStop && (
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDraftDate(scheduleBounds.maxDateStr);
+                      setSearchParams(
+                        new URLSearchParams({
+                          from: fromStop.id,
+                          to: toStop.id,
+                          date: scheduleBounds.maxDateStr,
+                        }),
+                      );
+                    }}
+                    className="btn-primary !min-h-[36px] text-xs"
+                  >
+                    {lang === 'hr'
+                      ? `Prikaži zadnji dostupni dan (${scheduleBounds.maxDateStr.slice(8, 10)}.${scheduleBounds.maxDateStr.slice(5, 7)}.)`
+                      : `Show last available day (${scheduleBounds.maxDateStr})`}
+                  </button>
+                  <a
+                    href="https://prodaja.hzpp.hr/"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="btn-ghost !min-h-[36px] text-xs"
+                  >
+                    {lang === 'hr' ? 'Provjeri na prodaja.hzpp.hr' : 'Check prodaja.hzpp.hr'}
+                  </a>
+                </div>
+              )}
+            </>
+          ) : isBeforeScheduleStart && scheduleBounds ? (
+            <>
+              <p className="text-sm font-medium text-[var(--fg)] m-0">
+                {lang === 'hr'
+                  ? `Odabrani datum je prije početka aktivnog HŽPP GTFS voznog reda (${scheduleBounds.minDateStr}).`
+                  : `Selected date is earlier than the active HŽPP GTFS timetable (${scheduleBounds.minDateStr}).`}
+              </p>
+              {fromStop && toStop && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDraftDate(clock.dateStr);
+                    setSearchParams(
+                      new URLSearchParams({ from: fromStop.id, to: toStop.id, date: clock.dateStr }),
+                    );
+                  }}
+                  className="btn-ghost text-xs self-start"
+                >
+                  {lang === 'hr' ? 'Vrati na današnji datum' : 'Back to today'}
+                </button>
+              )}
+            </>
+          ) : (
+            <>
+              <p className="text-sm font-medium text-[var(--fg)] m-0">{t.noResultsRoute}</p>
+              {fromStop && toStop && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextDay = addDaysToDateStr(dateParam, 1);
+                    setDraftDate(nextDay);
+                    setSearchParams(
+                      new URLSearchParams({ from: fromStop.id, to: toStop.id, date: nextDay }),
+                    );
+                  }}
+                  className="btn-ghost text-xs self-start"
+                >
+                  {lang === 'hr' ? 'Provjeri sljedeći dan' : 'Check next day'}
+                </button>
+              )}
+            </>
           )}
         </div>
       ) : (

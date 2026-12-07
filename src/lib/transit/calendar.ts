@@ -1,4 +1,4 @@
-import type { CompactTrip, TrainCategory } from './types';
+import type { CompactTrip, ScheduleBundle, TrainCategory } from './types';
 
 export interface ZagrebClock {
   dateStr: string;      // YYYY-MM-DD
@@ -111,6 +111,52 @@ export function getNextActiveDates(
     }
   }
   return out;
+}
+
+function dateNumToDateStr(n: number): string {
+  const s = String(n).padStart(8, '0');
+  return `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}`;
+}
+
+/**
+ * Computes the actual first and last active calendar dates present in the loaded GTFS bundle
+ * (accounting for weekday bitmasks so e.g. end=20261213 with Mon-Sat mask resolves accurately to 2026-12-12).
+ */
+export function getScheduleDateBounds(
+  bundle: ScheduleBundle | null,
+): { minDateStr: string; maxDateStr: string } | null {
+  if (!bundle || bundle.trips.length === 0) return null;
+  let minNum = Infinity;
+  let maxNum = 0;
+  for (const trip of bundle.trips) {
+    for (const [start, end] of trip.c) {
+      if (start < minNum) minNum = start;
+      if (end > maxNum) maxNum = end;
+    }
+  }
+  if (!Number.isFinite(minNum) || maxNum <= 0) return null;
+
+  let maxDateStr = dateNumToDateStr(maxNum);
+  for (let back = 0; back < 7; back++) {
+    const candidate = addDaysToDateStr(maxDateStr, -back);
+    const { dateNum, weekdayBit } = parseDateStr(candidate);
+    if (bundle.trips.some((t) => isTripActiveOnDate(t, dateNum, weekdayBit))) {
+      maxDateStr = candidate;
+      break;
+    }
+  }
+
+  let minDateStr = dateNumToDateStr(minNum);
+  for (let fwd = 0; fwd < 7; fwd++) {
+    const candidate = addDaysToDateStr(minDateStr, fwd);
+    const { dateNum, weekdayBit } = parseDateStr(candidate);
+    if (bundle.trips.some((t) => isTripActiveOnDate(t, dateNum, weekdayBit))) {
+      minDateStr = candidate;
+      break;
+    }
+  }
+
+  return { minDateStr, maxDateStr };
 }
 
 export function formatMinutesHHMM(totalMin: number): string {

@@ -834,6 +834,7 @@ export function HomePage() {
             onSelectTrain={(tr) => setSelectedMapTrainNum(tr.trainNumber)}
             onClearSelection={() => setSelectedMapTrainNum(null)}
             lang={lang}
+            deferUntilVisible={typeof window !== 'undefined' && window.innerWidth < 1024}
           />
 
           {selectedMapTrain && (

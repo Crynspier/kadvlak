@@ -1,0 +1,46 @@
+{
+  "entries": [
+    {
+      "identifier": "urn:air:kadvlak.pages.dev:api:catalog",
+      "displayName": "Kadvlak Open Croatian Rail API",
+      "type": "application/json",
+      "url": "https://kadvlak.pages.dev/api",
+      "representativeQueries": [
+        "what Croatian trains are currently running and delayed",
+        "check live HŽPP train delays and replacement buses",
+        "get Croatian railway corridor disruption statistics"
+      ]
+    },
+    {
+      "identifier": "urn:air:kadvlak.pages.dev:api:live-trains",
+      "displayName": "HŽPP Live Train Delays & Rolling Stock",
+      "type": "application/json",
+      "url": "https://kadvlak.pages.dev/api/live",
+      "representativeQueries": [
+        "live status and delay of Croatian passenger trains",
+        "which rolling stock consist is operating on HŽPP train today",
+        "last confirmed station for active Croatian trains"
+      ]
+    },
+    {
+      "identifier": "urn:air:kadvlak.pages.dev:api:alerts",
+      "displayName": "HŽPP Traffic Notices & Replacement Buses",
+      "type": "application/json",
+      "url": "https://kadvlak.pages.dev/api/alerts",
+      "representativeQueries": [
+        "active railway track works and replacement buses in Croatia",
+        "which HŽPP lines have bus replacement today"
+      ]
+    },
+    {
+      "identifier": "urn:air:kadvlak.pages.dev:docs:llms",
+      "displayName": "Kadvlak Agent Documentation (llms.txt)",
+      "type": "text/markdown",
+      "url": "https://kadvlak.pages.dev/llms.txt",
+      "representativeQueries": [
+        "documentation for Kadvlak Croatian railway API and datasets",
+        "data provenance rules for Kadvlak live train telemetry"
+      ]
+    }
+  ]
+}

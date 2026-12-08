@@ -10,10 +10,12 @@ import {
 } from 'lucide-react';
 import { formatShortHumanDate } from '../../lib/i18n';
 import { useApp } from '../context/AppContext';
+import { useDocumentTitle } from '../hooks/useDocumentTitle';
 
 export function AboutPage() {
   const { lang, schedule } = useApp();
   const isHr = lang === 'hr';
+  useDocumentTitle(isHr ? 'O aplikaciji' : 'About');
 
   return (
     <main className="container-shell py-5 sm:py-6 flex flex-col gap-6 max-w-3xl">

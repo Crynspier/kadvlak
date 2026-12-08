@@ -181,14 +181,6 @@ export function TopBar() {
         </div>
       </div>
 
-      {/* Mobile dedicated navigation strip — zero overlap at 320px..639px */}
-      <nav
-        aria-label="Mobilna navigacija"
-        className="sm:hidden border-t border-[var(--border)] grid grid-cols-3"
-      >
-        {navItems}
-      </nav>
-
       {isOffline && (
         <div className="border-t border-[var(--border)] bg-[var(--status-warn-soft)] text-[var(--status-warn)]">
           <div className="container-shell py-1.5 flex items-center gap-2 text-xs font-medium">

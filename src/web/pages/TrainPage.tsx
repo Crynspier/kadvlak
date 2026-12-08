@@ -52,7 +52,9 @@ import type {
   TrainDelayHistory,
 } from '../../lib/transit/types';
 import { RailMap, type MapRouteStop } from '../components/LazyRailMap';
+import { PageSkeleton } from '../components/PageSkeleton';
 import { useApp } from '../context/AppContext';
+import { useDocumentTitle } from '../hooks/useDocumentTitle';
 
 export function TrainPage() {
   const { trainId = '' } = useParams();
@@ -110,6 +112,16 @@ export function TrainPage() {
     if (!schedule || !trainId) return null;
     return findTripForTrainOnDate(schedule, trainId, dateStr);
   }, [schedule, trainId, dateStr]);
+
+  const pageTitle = useMemo(() => {
+    if (!schedule || !match) return trainId ? `${lang === 'hr' ? 'Vlak' : 'Train'} ${trainId}` : null;
+    const tr = schedule.trips[match.tripIndex];
+    if (!tr) return trainId;
+    const orig = schedule.stops[tr.s[0]]?.name ?? '';
+    const dest = schedule.stops[tr.s[tr.s.length - 1]]?.name ?? '';
+    return `${tr.n} · ${orig} → ${dest}`;
+  }, [schedule, match, trainId, lang]);
+  useDocumentTitle(pageTitle);
 
   // Only run the 1-second kinematic motion ticker while this train is actually active today
   // (pauses automatically in background tabs and stays 0% CPU for upcoming/finished trains!)
@@ -527,11 +539,7 @@ export function TrainPage() {
   };
 
   if (scheduleLoading) {
-    return (
-      <main className="container-shell py-8 text-sm text-[var(--fg-muted)]">
-        {t.loadingSchedule}
-      </main>
-    );
+    return <PageSkeleton label={t.loadingSchedule} />;
   }
 
   if (!snapshot || !schedule || !match) {
@@ -687,7 +695,7 @@ export function TrainPage() {
 
   return (
     <main className="container-shell py-5 sm:py-6 flex flex-col gap-5">
-      {/* Top Back & Share Bar */}
+      {/* Top Breadcrumb & Utility Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <Link
           to="/"
@@ -697,44 +705,10 @@ export function TrainPage() {
           <span>{t.navSearch}</span>
         </Link>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex items-center gap-2">
           <span className="text-xs text-[var(--fg-muted)]">
             {formatHumanDate(dateStr, lang)}
           </span>
-          {isToday && (snapshot.runState === 'running' || snapshot.runState === 'upcoming') && (
-            <button
-              type="button"
-              onClick={toggleWatch}
-              aria-pressed={watching}
-              title={
-                watching
-                  ? lang === 'hr'
-                    ? 'Zaustavi praćenje promjena kašnjenja'
-                    : 'Stop watching delay changes'
-                  : lang === 'hr'
-                    ? 'Obavijesti me ako se promijeni kašnjenje ili kolodvor (lokalno)'
-                    : 'Notify me when delay or station changes (local)'
-              }
-              className={`btn-ghost !min-h-[34px] !px-2.5 text-xs ${
-                watching ? '!border-[var(--accent)] !text-[var(--accent-text)] !bg-[var(--accent-soft)]' : ''
-              }`}
-            >
-              {watching ? (
-                <BellRing size={14} strokeWidth={2} aria-hidden="true" />
-              ) : (
-                <Bell size={14} strokeWidth={1.75} aria-hidden="true" />
-              )}
-              <span className="hidden sm:inline">
-                {watching
-                  ? lang === 'hr'
-                    ? 'Pratim'
-                    : 'Watching'
-                  : lang === 'hr'
-                    ? 'Prati'
-                    : 'Watch'}
-              </span>
-            </button>
-          )}
           <button
             type="button"
             onClick={() =>
@@ -777,51 +751,9 @@ export function TrainPage() {
                   : 'Save'}
             </span>
           </button>
-          {isToday && (snapshot.runState === 'running' || snapshot.runState === 'upcoming') && (
-            <button
-              type="button"
-              onClick={() => setOnboardActive((v) => !v)}
-              aria-pressed={onboardActive}
-              title={
-                onboardActive
-                  ? lang === 'hr'
-                    ? 'Isključi način „U vlaku sam” (GPS)'
-                    : 'Turn off onboard GPS mode'
-                  : lang === 'hr'
-                    ? 'Uključi lokalnu GPS brzinu i udaljenost do iduće stanice'
-                    : 'Enable local GPS speed & distance to next station'
-              }
-              className={`btn-ghost !min-h-[34px] !px-2.5 text-xs ${
-                onboardActive ? '!border-[var(--status-ok)] !text-[var(--status-ok)] !bg-[var(--status-ok-soft)]' : ''
-              }`}
-            >
-              <Navigation size={14} strokeWidth={onboardActive ? 2 : 1.75} aria-hidden="true" />
-              <span className="hidden sm:inline">
-                {onboardActive
-                  ? lang === 'hr'
-                    ? 'U vlaku (GPS)'
-                    : 'Onboard (GPS)'
-                  : lang === 'hr'
-                    ? 'U vlaku sam'
-                    : 'Onboard'}
-              </span>
-            </button>
-          )}
-          <a
-            href="https://prodaja.hzpp.hr/"
-            target="_blank"
-            rel="noopener noreferrer"
-            title={lang === 'hr' ? 'Kupnja karte na službenoj prodaja.hzpp.hr' : 'Buy ticket on official prodaja.hzpp.hr'}
-            className="btn-ghost !min-h-[34px] !px-2.5 text-xs"
-          >
-            <Ticket size={14} strokeWidth={1.75} aria-hidden="true" />
-            <span className="hidden sm:inline">
-              {lang === 'hr' ? 'Kupi kartu' : 'Buy ticket'}
-            </span>
-          </a>
           <button type="button" onClick={handleShare} className="btn-ghost !min-h-[34px] !px-2.5 text-xs">
-            {copied ? <Check size={14} strokeWidth={2} /> : <Share2 size={14} strokeWidth={1.75} />}
-            <span>{copied ? t.copiedLink : t.share}</span>
+            {copied ? <Check size={14} strokeWidth={2} className="text-[var(--status-ok)]" /> : <Share2 size={14} strokeWidth={1.75} />}
+            <span className="hidden sm:inline">{copied ? t.copiedLink : t.share}</span>
           </button>
         </div>
       </div>
@@ -893,6 +825,85 @@ export function TrainPage() {
             </>
           )}
         </p>
+
+        <div className="flex flex-wrap items-center gap-2 pt-1">
+          {isToday && (snapshot.runState === 'running' || snapshot.runState === 'upcoming') && (
+            <>
+              <button
+                type="button"
+                onClick={toggleWatch}
+                aria-pressed={watching}
+                title={
+                  watching
+                    ? lang === 'hr'
+                      ? 'Zaustavi praćenje promjena kašnjenja'
+                      : 'Stop watching delay changes'
+                    : lang === 'hr'
+                      ? 'Obavijesti me ako se promijeni kašnjenje ili kolodvor (lokalno)'
+                      : 'Notify me when delay or station changes (local)'
+                }
+                className={`btn-ghost !min-h-[36px] !px-3 text-xs ${
+                  watching ? '!border-[var(--accent)] !text-[var(--accent-text)] !bg-[var(--accent-soft)]' : ''
+                }`}
+              >
+                {watching ? (
+                  <BellRing size={14} strokeWidth={2} aria-hidden="true" />
+                ) : (
+                  <Bell size={14} strokeWidth={1.75} aria-hidden="true" />
+                )}
+                <span>
+                  {watching
+                    ? lang === 'hr'
+                      ? 'Pratim promjene'
+                      : 'Watching'
+                    : lang === 'hr'
+                      ? 'Prati kašnjenje'
+                      : 'Watch delay'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setOnboardActive((v) => !v)}
+                aria-pressed={onboardActive}
+                title={
+                  onboardActive
+                    ? lang === 'hr'
+                      ? 'Isključi način „U vlaku sam” (GPS)'
+                      : 'Turn off onboard GPS mode'
+                    : lang === 'hr'
+                      ? 'Uključi lokalnu GPS brzinu i udaljenost do iduće stanice'
+                      : 'Enable local GPS speed & distance to next station'
+                }
+                className={`btn-ghost !min-h-[36px] !px-3 text-xs ${
+                  onboardActive ? '!border-[var(--status-ok)] !text-[var(--status-ok)] !bg-[var(--status-ok-soft)]' : ''
+                }`}
+              >
+                <Navigation size={14} strokeWidth={onboardActive ? 2 : 1.75} aria-hidden="true" />
+                <span>
+                  {onboardActive
+                    ? lang === 'hr'
+                      ? 'U vlaku (GPS)'
+                      : 'Onboard (GPS)'
+                    : lang === 'hr'
+                      ? 'U vlaku sam'
+                      : 'Onboard'}
+                </span>
+              </button>
+            </>
+          )}
+
+          <a
+            href="https://prodaja.hzpp.hr/"
+            target="_blank"
+            rel="noopener noreferrer"
+            title={lang === 'hr' ? 'Kupnja karte na službenoj prodaja.hzpp.hr' : 'Buy ticket on official prodaja.hzpp.hr'}
+            className="btn-ghost !min-h-[36px] !px-3 text-xs"
+          >
+            <Ticket size={14} strokeWidth={1.75} aria-hidden="true" />
+            <span>{lang === 'hr' ? 'Kupi kartu' : 'Buy ticket'}</span>
+          </a>
+        </div>
 
         {onboardActive && (
           <div className="mt-1 px-3 py-2.5 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--surface)] text-xs flex flex-wrap items-center justify-between gap-2.5">

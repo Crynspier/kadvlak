@@ -9,6 +9,7 @@ import { matchAlertsForTrip } from '../../lib/transit/raptor';
 import type { BusBoardingPoint } from '../../lib/transit/types';
 import { RailMap, type MapRouteStop } from '../components/LazyRailMap';
 import { useApp } from '../context/AppContext';
+import { useDocumentTitle } from '../hooks/useDocumentTitle';
 
 export function MapPage() {
   const {
@@ -30,6 +31,8 @@ export function MapPage() {
   const [filter, setFilter] = useState<'all' | 'fast' | 'alerts'>('all');
   const [selectedTrainNum, setSelectedTrainNum] = useState<string | null>(null);
   const [liveExactMin, setLiveExactMin] = useState<number>(() => getZagrebExactMinutes());
+
+  useDocumentTitle(lang === 'hr' ? 'Karta vlakova uživo' : 'Live train map');
 
   // Smooth 1-second real-time motion along curved tracks while inspecting a train (pauses in background tabs)
   useEffect(() => {

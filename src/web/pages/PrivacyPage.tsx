@@ -12,10 +12,12 @@ import {
   Trash2,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { useDocumentTitle } from '../hooks/useDocumentTitle';
 
 export function PrivacyPage() {
   const { lang } = useApp();
   const isHr = lang === 'hr';
+  useDocumentTitle(isHr ? 'Politika privatnosti' : 'Privacy Policy');
   const [cleared, setCleared] = useState(false);
 
   const handleClearLocalData = () => {

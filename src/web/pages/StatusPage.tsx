@@ -20,6 +20,7 @@ import { haversineKm } from '../../lib/transit/raptor';
 import type { CorridorStat, ScheduleBundle, ServiceAlert } from '../../lib/transit/types';
 import { RailMap, type MapRouteStop } from '../components/LazyRailMap';
 import { useApp } from '../context/AppContext';
+import { useDocumentTitle } from '../hooks/useDocumentTitle';
 
 function resolveCorridorRailAndStops(
   bundle: ScheduleBundle | null,
@@ -98,6 +99,8 @@ export function StatusPage() {
 
   const [filter, setFilter] = useState<'all' | 'works' | 'daily'>('all');
   const [query, setQuery] = useState('');
+
+  useDocumentTitle(lang === 'hr' ? 'Stanje u prometu' : 'Service status');
   const [selectedAlertId, setSelectedAlertId] = useState<string | null>(null);
   const [mobileMapAlertId, setMobileMapAlertId] = useState<string | null>(null);
   const [isDesktop, setIsDesktop] = useState<boolean>(() =>

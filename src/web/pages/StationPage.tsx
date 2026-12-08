@@ -15,6 +15,8 @@ import { addDaysToDateStr, formatMinutesHHMM } from '../../lib/transit/calendar'
 import { getStationBoard } from '../../lib/transit/position';
 import { classifyPunctuality, getPunctualityHex } from '../../lib/transit/punctuality';
 import { useApp } from '../context/AppContext';
+import { PageSkeleton } from '../components/PageSkeleton';
+import { useDocumentTitle } from '../hooks/useDocumentTitle';
 
 export function StationPage() {
   const { stopId = '' } = useParams();
@@ -52,6 +54,10 @@ export function StationPage() {
 
   const stop = stopIdx >= 0 && schedule ? schedule.stops[stopIdx] : null;
 
+  useDocumentTitle(
+    stop ? `${stop.name} · ${t.stationBoardLink}` : t.stationBoardLink,
+  );
+
   const isToday = dateStr === clock.dateStr;
   const isPastDate = dateStr < clock.dateStr;
   const effectiveNowMin =
@@ -84,11 +90,7 @@ export function StationPage() {
   );
 
   if (scheduleLoading) {
-    return (
-      <main className="container-shell py-8 text-sm text-[var(--fg-muted)]">
-        {t.loadingSchedule}
-      </main>
-    );
+    return <PageSkeleton label={t.loadingSchedule} />;
   }
 
   if (!stop) {

@@ -55,7 +55,7 @@ export function getPunctualityPalette(isDark: boolean): PunctualityPalette {
         on_time: '#2FB36D',
         minor_delay: '#F97316',
         moderate_delay: '#EF4444',
-        severe_delay: '#E11D48',
+        severe_delay: '#F43F5E',
         estimated: '#3B82F6',
         unconfirmedPassed: '#64748B',
       }

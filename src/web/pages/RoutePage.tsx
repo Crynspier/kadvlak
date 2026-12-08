@@ -30,9 +30,11 @@ import { computeTrainSnapshot, type ActiveMapTrain } from '../../lib/transit/pos
 import { findJourneys } from '../../lib/transit/raptor';
 import type { BusBoardingPoint, JourneyOption } from '../../lib/transit/types';
 import { RailMap, type MapRouteStop, type MapTransferStop } from '../components/LazyRailMap';
+import { PageSkeleton } from '../components/PageSkeleton';
 import { StationAutocomplete } from '../components/StationAutocomplete';
 import { TransferGauge } from '../components/TransferGauge';
 import { useApp } from '../context/AppContext';
+import { useDocumentTitle } from '../hooks/useDocumentTitle';
 
 type JourneyTemporalState = 'past' | 'active' | 'upcoming';
 
@@ -147,6 +149,10 @@ export function RoutePage() {
 
   const fromStop = activeFromIdx !== null ? stops[activeFromIdx] : null;
   const toStop = activeToIdx !== null ? stops[activeToIdx] : null;
+
+  useDocumentTitle(
+    fromStop && toStop ? `${fromStop.name} → ${toStop.name}` : lang === 'hr' ? 'Relacija' : 'Route',
+  );
 
   const scheduleBounds = useMemo(() => getScheduleDateBounds(schedule), [schedule]);
   const isAfterScheduleEnd = Boolean(scheduleBounds && dateParam > scheduleBounds.maxDateStr);
@@ -853,7 +859,7 @@ export function RoutePage() {
 
       {/* Full-Day Results Ledger */}
       {scheduleLoading ? (
-        <div className="py-10 text-sm text-[var(--fg-muted)]">{t.loadingSchedule}</div>
+        <PageSkeleton label={t.loadingSchedule} />
       ) : allJourneys.length === 0 ? (
         <div className="py-8 border-t border-b border-[var(--border)] flex flex-col gap-3">
           {isAfterScheduleEnd && scheduleBounds ? (

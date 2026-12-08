@@ -1368,7 +1368,7 @@ export function RailMap({
         );
 
         return (
-          <div className="flex flex-col gap-1 text-[11px] text-[var(--fg-subtle)]">
+          <div className="flex flex-col gap-1 text-xs text-[var(--fg-subtle)]">
             {focusedTrain && focusedTone ? (
               <>
                 <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1">
@@ -1463,7 +1463,7 @@ export function RailMap({
                     <span className="inline-flex items-center gap-0.5">
                       <span className="w-2 h-2 rounded-full bg-[#F97316] inline-block" />
                       <span className="w-2 h-2 rounded-full bg-[#EF4444] inline-block" />
-                      <span className="w-2 h-2 rounded-full bg-[#E11D48] inline-block" />
+                      <span className="w-2 h-2 rounded-full bg-[#F43F5E] inline-block" />
                     </span>
                     {lang === 'hr'
                       ? 'Kašnjenje (+1–5 / +6–15 / +15+)'

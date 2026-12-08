@@ -1,0 +1,6 @@
+User-agent: *
+Allow: /
+
+# Open read-only API catalog & AI-readable documentation:
+# https://kadvlak.pages.dev/api
+# https://kadvlak.pages.dev/llms.txt

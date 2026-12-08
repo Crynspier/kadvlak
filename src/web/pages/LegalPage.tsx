@@ -8,10 +8,12 @@ import {
   Ticket,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { useDocumentTitle } from '../hooks/useDocumentTitle';
 
 export function LegalPage() {
   const { lang } = useApp();
   const isHr = lang === 'hr';
+  useDocumentTitle(isHr ? 'Pravna napomena' : 'Legal notice');
 
   return (
     <main className="container-shell py-5 sm:py-6 flex flex-col gap-6 max-w-3xl">

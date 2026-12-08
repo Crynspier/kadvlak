@@ -1,40 +1,69 @@
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { lazy, Suspense } from 'react';
+import { BrowserRouter, Route, Routes } from 'react-router-dom';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { Footer } from './components/Footer';
+import { MobileBottomNav } from './components/MobileBottomNav';
+import { PageSkeleton } from './components/PageSkeleton';
 import { TopBar } from './components/TopBar';
 import { AppProvider } from './context/AppContext';
-import { AboutPage } from './pages/AboutPage';
 import { HomePage } from './pages/HomePage';
-import { LegalPage } from './pages/LegalPage';
-import { MapPage } from './pages/MapPage';
-import { PrivacyPage } from './pages/PrivacyPage';
-import { RoutePage } from './pages/RoutePage';
-import { StationPage } from './pages/StationPage';
-import { StatusPage } from './pages/StatusPage';
-import { TrainPage } from './pages/TrainPage';
+
+const RoutePage = lazy(() =>
+  import('./pages/RoutePage').then((m) => ({ default: m.RoutePage })),
+);
+const TrainPage = lazy(() =>
+  import('./pages/TrainPage').then((m) => ({ default: m.TrainPage })),
+);
+const StationPage = lazy(() =>
+  import('./pages/StationPage').then((m) => ({ default: m.StationPage })),
+);
+const MapPage = lazy(() =>
+  import('./pages/MapPage').then((m) => ({ default: m.MapPage })),
+);
+const StatusPage = lazy(() =>
+  import('./pages/StatusPage').then((m) => ({ default: m.StatusPage })),
+);
+const AboutPage = lazy(() =>
+  import('./pages/AboutPage').then((m) => ({ default: m.AboutPage })),
+);
+const LegalPage = lazy(() =>
+  import('./pages/LegalPage').then((m) => ({ default: m.LegalPage })),
+);
+const PrivacyPage = lazy(() =>
+  import('./pages/PrivacyPage').then((m) => ({ default: m.PrivacyPage })),
+);
+const NotFoundPage = lazy(() =>
+  import('./pages/NotFoundPage').then((m) => ({ default: m.NotFoundPage })),
+);
 
 export function App() {
   return (
-    <AppProvider>
-      <BrowserRouter>
-        <div className="min-h-svh flex flex-col bg-[var(--bg)] text-[var(--fg)]">
-          <TopBar />
-          <div className="flex-1">
-            <Routes>
-              <Route path="/" element={<HomePage />} />
-              <Route path="/relacija" element={<RoutePage />} />
-              <Route path="/vlak/:trainId" element={<TrainPage />} />
-              <Route path="/kolodvor/:stopId" element={<StationPage />} />
-              <Route path="/karta" element={<MapPage />} />
-              <Route path="/stanje" element={<StatusPage />} />
-              <Route path="/o-aplikaciji" element={<AboutPage />} />
-              <Route path="/pravna-napomena" element={<LegalPage />} />
-              <Route path="/privatnost" element={<PrivacyPage />} />
-              <Route path="*" element={<Navigate to="/" replace />} />
-            </Routes>
+    <ErrorBoundary>
+      <AppProvider>
+        <BrowserRouter>
+          <div className="min-h-svh flex flex-col bg-[var(--bg)] text-[var(--fg)] pb-14 sm:pb-0">
+            <TopBar />
+            <div className="flex-1">
+              <Suspense fallback={<PageSkeleton />}>
+                <Routes>
+                  <Route path="/" element={<HomePage />} />
+                  <Route path="/relacija" element={<RoutePage />} />
+                  <Route path="/vlak/:trainId" element={<TrainPage />} />
+                  <Route path="/kolodvor/:stopId" element={<StationPage />} />
+                  <Route path="/karta" element={<MapPage />} />
+                  <Route path="/stanje" element={<StatusPage />} />
+                  <Route path="/o-aplikaciji" element={<AboutPage />} />
+                  <Route path="/pravna-napomena" element={<LegalPage />} />
+                  <Route path="/privatnost" element={<PrivacyPage />} />
+                  <Route path="*" element={<NotFoundPage />} />
+                </Routes>
+              </Suspense>
+            </div>
+            <Footer />
+            <MobileBottomNav />
           </div>
-          <Footer />
-        </div>
-      </BrowserRouter>
-    </AppProvider>
+        </BrowserRouter>
+      </AppProvider>
+    </ErrorBoundary>
   );
 }

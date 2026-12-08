@@ -1,4 +1,2 @@
 User-agent: *
 Allow: /
-
-Agentmap: https://kadvlak.pages.dev/.well-known/ard.json

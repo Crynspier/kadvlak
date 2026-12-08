@@ -1,7 +1,23 @@
-import { useEffect, useMemo, useRef } from 'react';
-import { X } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Map as MapIcon, X } from 'lucide-react';
 import maplibregl from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
+
+function isWebGlAvailable(): boolean {
+  if (typeof document === 'undefined') return false;
+  try {
+    const canvas = document.createElement('canvas');
+    const gl =
+      canvas.getContext('webgl2', { failIfMajorPerformanceCaveat: false }) ||
+      canvas.getContext('webgl', { failIfMajorPerformanceCaveat: false });
+    if (!gl) return false;
+    const ext = (gl as WebGLRenderingContext).getExtension?.('WEBGL_lose_context');
+    ext?.loseContext();
+    return true;
+  } catch {
+    return false;
+  }
+}
 import type { ActiveMapTrain } from '../../lib/transit/position';
 import {
   classifyPunctuality,
@@ -957,6 +973,8 @@ export function RailMap({
     });
   };
 
+  const [webglFailed, setWebglFailed] = useState(false);
+
   // Track whether the map container is visible in the viewport so off-screen maps burn 0% GPU
   useEffect(() => {
     const el = containerRef.current;
@@ -975,13 +993,24 @@ export function RailMap({
     if (!containerRef.current) return;
     loadedRef.current = false;
 
-    const map = new maplibregl.Map({
-      container: containerRef.current,
-      style: STYLE_URLS[theme],
-      center,
-      zoom,
-      attributionControl: { compact: true },
-    });
+    if (!isWebGlAvailable()) {
+      setWebglFailed(true);
+      return;
+    }
+
+    let map: maplibregl.Map;
+    try {
+      map = new maplibregl.Map({
+        container: containerRef.current,
+        style: STYLE_URLS[theme],
+        center,
+        zoom,
+        attributionControl: { compact: true },
+      });
+    } catch {
+      setWebglFailed(true);
+      return;
+    }
     map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
     map.on('styleimagemissing', (e) => {
       if (!map.hasImage(e.id)) {
@@ -1305,6 +1334,26 @@ export function RailMap({
     if (!map || !loadedRef.current || !userLocation || resolvedHighlightLines.length > 0) return;
     map.flyTo({ center: [userLocation.lon, userLocation.lat], zoom: 9.2, duration: 600 });
   }, [userLocation, resolvedHighlightLines.length]);
+
+  if (webglFailed) {
+    return (
+      <div
+        className={`w-full ${heightClass} rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface-subtle)] flex flex-col items-center justify-center gap-2 p-5 text-center`}
+      >
+        <MapIcon size={22} strokeWidth={1.6} className="text-[var(--fg-subtle)]" aria-hidden="true" />
+        <div className="text-sm font-semibold text-[var(--fg)]">
+          {lang === 'hr'
+            ? 'Interaktivna karta zahtijeva WebGL podršku'
+            : 'Interactive map requires WebGL support'}
+        </div>
+        <p className="text-xs text-[var(--fg-muted)] max-w-sm m-0 leading-relaxed">
+          {lang === 'hr'
+            ? 'Tvoj preglednik ili uređaj trenutačno nema aktivan WebGL kontekst. Vozni red, pretraga relacija, statusi i kašnjenja vlakova rade potpuno normalno.'
+            : 'Your browser or device currently has no active WebGL context. Timetables, route search, train statuses, and live delays work normally.'}
+        </p>
+      </div>
+    );
+  }
 
   return (
     <div className="flex flex-col gap-1.5">

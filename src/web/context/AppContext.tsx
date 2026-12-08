@@ -312,28 +312,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
 
       // Fetch alerts, live telemetry, learned segment profiles & status in parallel (0 extra waterfall!)
+      // Only fetch static /data/alerts-snapshot.json if /api/alerts fails or returns empty (saves 38 KiB on every load!)
       try {
-        const [apiRes, snapRes, statusRes, liveRes, learnedRes] = await Promise.all([
+        const [apiRes, statusRes, liveRes, learnedRes] = await Promise.all([
           fetch('/api/alerts').catch(() => null),
-          fetch('/data/alerts-snapshot.json').catch(() => null),
           fetch('/api/status').catch(() => null),
           fetch('/api/live').catch(() => null),
           fetch('/api/learned').catch(() => null),
         ]);
-
-        let snapAlerts: ServiceAlert[] = [];
-        let snapUpdatedAt: string | null = null;
-        if (snapRes && snapRes.ok) {
-          const ct = snapRes.headers.get('content-type') || '';
-          if (ct.includes('json')) {
-            const snapData = (await snapRes.json()) as {
-              alerts?: ServiceAlert[];
-              updatedAt?: string | null;
-            };
-            snapAlerts = snapData.alerts ?? [];
-            snapUpdatedAt = snapData.updatedAt ?? null;
-          }
-        }
 
         let liveAlerts: ServiceAlert[] = [];
         let liveUpdatedAt: string | null = null;
@@ -352,7 +338,25 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           }
         }
 
+        let snapAlerts: ServiceAlert[] = [];
+        let snapUpdatedAt: string | null = null;
+        if (liveAlerts.length === 0) {
+          const snapRes = await fetch('/data/alerts-snapshot.json').catch(() => null);
+          if (snapRes && snapRes.ok) {
+            const ct = snapRes.headers.get('content-type') || '';
+            if (ct.includes('json')) {
+              const snapData = (await snapRes.json()) as {
+                alerts?: ServiceAlert[];
+                updatedAt?: string | null;
+              };
+              snapAlerts = snapData.alerts ?? [];
+              snapUpdatedAt = snapData.updatedAt ?? null;
+            }
+          }
+        }
+
         const mergeWithSnap = (incoming: ServiceAlert[]): ServiceAlert[] => {
+          if (snapAlerts.length === 0) return incoming;
           const snapByCorridor = new Map<string, ServiceAlert>();
           for (const sa of snapAlerts) {
             if (sa.corridor) snapByCorridor.set(sa.corridor, sa);

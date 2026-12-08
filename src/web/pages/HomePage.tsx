@@ -1019,7 +1019,7 @@ export function HomePage() {
                       <Link
                         key={st.id}
                         to={`/kolodvor/${encodeURIComponent(st.id)}`}
-                        className="px-2.5 py-1 rounded-[var(--radius-sm)] border border-[var(--border)] text-xs text-[var(--fg-muted)] hover:text-[var(--fg)] hover:border-[var(--border-strong)]"
+                        className="inline-flex items-center min-h-[34px] px-3 py-1 rounded-[var(--radius-sm)] border border-[var(--border)] text-xs text-[var(--fg-muted)] hover:text-[var(--fg)] hover:border-[var(--border-strong)]"
                       >
                         {st.name.replace(' Glavni kolodvor', ' GK')}
                       </Link>

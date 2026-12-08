@@ -24,7 +24,7 @@ export function Footer() {
 
         <nav
           aria-label={lang === 'hr' ? 'Podnožje i pravne poveznice' : 'Footer and legal links'}
-          className="flex flex-wrap items-center gap-x-3.5 gap-y-1.5 shrink-0"
+          className="flex flex-wrap items-center gap-x-3.5 gap-y-2 min-w-0 md:shrink-0"
         >
           <Link
             to="/o-aplikaciji"

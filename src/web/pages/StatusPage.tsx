@@ -474,7 +474,7 @@ export function StatusPage() {
               <>
                 <Link
                   to={`/vlak/${encodeURIComponent(networkPulse.worst.trainNumber)}`}
-                  className="mono text-lg font-bold hover:underline inline-block"
+                  className="mono text-base sm:text-lg font-bold hover:underline inline-flex flex-wrap items-baseline gap-x-1.5"
                   style={{
                     color: getPunctualityHex(
                       classifyPunctuality(networkPulse.worst.delayMinutes, true, false),
@@ -482,8 +482,12 @@ export function StatusPage() {
                     ),
                   }}
                 >
-                  {networkPulse.worst.category} {networkPulse.worst.trainNumber} · +
-                  {networkPulse.worst.delayMinutes} min
+                  <span className="whitespace-nowrap">
+                    {networkPulse.worst.category} {networkPulse.worst.trainNumber}
+                  </span>
+                  <span className="whitespace-nowrap">
+                    · +{networkPulse.worst.delayMinutes} min
+                  </span>
                 </Link>
                 <div className="text-xs text-[var(--fg-muted)] truncate">
                   {networkPulse.worst.originName} → {networkPulse.worst.destinationName}

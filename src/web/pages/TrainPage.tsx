@@ -751,7 +751,13 @@ export function TrainPage() {
                   : 'Save'}
             </span>
           </button>
-          <button type="button" onClick={handleShare} className="btn-ghost !min-h-[34px] !px-2.5 text-xs">
+          <button
+            type="button"
+            onClick={handleShare}
+            aria-label={copied ? t.copiedLink : t.share}
+            title={copied ? t.copiedLink : t.share}
+            className="btn-ghost !min-h-[34px] !px-2.5 text-xs"
+          >
             {copied ? <Check size={14} strokeWidth={2} className="text-[var(--status-ok)]" /> : <Share2 size={14} strokeWidth={1.75} />}
             <span className="hidden sm:inline">{copied ? t.copiedLink : t.share}</span>
           </button>
@@ -1227,26 +1233,28 @@ export function TrainPage() {
       {/* Compact Active Notice Bar (never bombards with stacked walls of banners) */}
       {primaryAlert && (
         <section className="rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--status-warn-soft)] px-3.5 py-2.5 flex flex-col gap-2">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="flex items-start gap-2 min-w-0 flex-1">
               {primaryAlert.isReplacementBus ? (
-                <Bus size={16} strokeWidth={2} className="text-[var(--status-warn)] shrink-0" aria-hidden="true" />
+                <Bus size={16} strokeWidth={2} className="text-[var(--status-warn)] shrink-0 mt-0.5" aria-hidden="true" />
               ) : (
-                <AlertTriangle size={16} strokeWidth={2} className="text-[var(--status-warn)] shrink-0" aria-hidden="true" />
+                <AlertTriangle size={16} strokeWidth={2} className="text-[var(--status-warn)] shrink-0 mt-0.5" aria-hidden="true" />
               )}
-              <span className="text-xs sm:text-sm font-bold text-[var(--status-warn)] truncate">
-                {primaryAlert.title}
-              </span>
-              {primaryAlert.timeWindow && (
-                <span className="mono text-xs text-[var(--fg-muted)] shrink-0">
-                  ({primaryAlert.timeWindow})
+              <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 min-w-0">
+                <span className="text-xs sm:text-sm font-bold text-[var(--status-warn)] leading-snug">
+                  {primaryAlert.title}
                 </span>
-              )}
-              {primaryAlert.busDistanceKm ? (
-                <span className="mono text-xs text-[var(--fg-muted)] shrink-0">
-                  · {primaryAlert.busDistanceKm} km {lang === 'hr' ? 'cestom' : 'by road'}
-                </span>
-              ) : null}
+                {primaryAlert.timeWindow && (
+                  <span className="mono text-xs text-[var(--fg-muted)] whitespace-nowrap">
+                    ({primaryAlert.timeWindow})
+                  </span>
+                )}
+                {primaryAlert.busDistanceKm ? (
+                  <span className="mono text-xs text-[var(--fg-muted)] whitespace-nowrap">
+                    · {primaryAlert.busDistanceKm} km {lang === 'hr' ? 'cestom' : 'by road'}
+                  </span>
+                ) : null}
+              </div>
             </div>
 
             <button

@@ -290,6 +290,24 @@ export function StationPage() {
               })
             }
             aria-pressed={isFavorite(`station:${stop.id}`)}
+            aria-label={
+              isFavorite(`station:${stop.id}`)
+                ? lang === 'hr'
+                  ? 'Ukloni kolodvor iz spremljenih'
+                  : 'Remove station from saved'
+                : lang === 'hr'
+                  ? 'Spremi kolodvor'
+                  : 'Save station'
+            }
+            title={
+              isFavorite(`station:${stop.id}`)
+                ? lang === 'hr'
+                  ? 'Ukloni kolodvor iz spremljenih'
+                  : 'Remove station from saved'
+                : lang === 'hr'
+                  ? 'Spremi kolodvor'
+                  : 'Save station'
+            }
             className="btn-ghost !min-h-[34px] !px-2.5 text-xs"
           >
             <Star

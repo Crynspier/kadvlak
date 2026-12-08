@@ -737,11 +737,11 @@ export function RoutePage() {
       {/* Route Title & Delay Risk Simulator */}
       {fromStop && toStop && (
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <div className="flex flex-wrap items-center gap-2">
-              <h1 className="text-xl sm:text-2xl font-bold text-[var(--fg)]">
-                {fromStop.name} → {toStop.name}
-              </h1>
+          <div className="flex flex-col gap-1.5 min-w-0">
+            <h1 className="text-xl sm:text-2xl font-bold text-[var(--fg)]">
+              {fromStop.name} → {toStop.name}
+            </h1>
+            <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
                 onClick={() =>
@@ -753,7 +753,7 @@ export function RoutePage() {
                   })
                 }
                 aria-pressed={isFavorite(`route:${fromStop.id}->${toStop.id}`)}
-                title={
+                aria-label={
                   isFavorite(`route:${fromStop.id}->${toStop.id}`)
                     ? lang === 'hr'
                       ? 'Ukloni iz spremljenih'
@@ -762,7 +762,7 @@ export function RoutePage() {
                       ? 'Spremi relaciju'
                       : 'Save route'
                 }
-                className="btn-ghost !min-h-[32px] !px-2 text-xs"
+                className="btn-ghost !min-h-[34px] !px-2.5 text-xs"
               >
                 <Star
                   size={14}
@@ -774,7 +774,7 @@ export function RoutePage() {
                   }
                   aria-hidden="true"
                 />
-                <span className="hidden sm:inline">
+                <span>
                   {isFavorite(`route:${fromStop.id}->${toStop.id}`)
                     ? lang === 'hr'
                       ? 'Spremljeno'
@@ -787,32 +787,27 @@ export function RoutePage() {
               <button
                 type="button"
                 onClick={handleShareRoute}
-                className="btn-ghost !min-h-[32px] !px-2 text-xs"
-                title={lang === 'hr' ? 'Podijeli ovu relaciju' : 'Share this route'}
+                className="btn-ghost !min-h-[34px] !px-2.5 text-xs"
+                aria-label={routeCopied ? t.copiedLink : t.share}
               >
                 {routeCopied ? (
                   <Check size={14} strokeWidth={2} className="text-[var(--status-ok)]" aria-hidden="true" />
                 ) : (
                   <Share2 size={14} strokeWidth={1.75} aria-hidden="true" />
                 )}
-                <span className="hidden sm:inline">
-                  {routeCopied ? t.copiedLink : t.share}
-                </span>
+                <span>{routeCopied ? t.copiedLink : t.share}</span>
               </button>
               <a
                 href="https://prodaja.hzpp.hr/"
                 target="_blank"
                 rel="noopener noreferrer"
-                className="btn-ghost !min-h-[32px] !px-2 text-xs"
-                title={lang === 'hr' ? 'Kupnja karte na službenoj prodaja.hzpp.hr' : 'Buy ticket on official prodaja.hzpp.hr'}
+                className="btn-ghost !min-h-[34px] !px-2.5 text-xs"
               >
                 <Ticket size={14} strokeWidth={1.75} aria-hidden="true" />
-                <span className="hidden sm:inline">
-                  {lang === 'hr' ? 'Kupi kartu' : 'Buy ticket'}
-                </span>
+                <span>{lang === 'hr' ? 'Kupi kartu' : 'Buy ticket'}</span>
               </a>
             </div>
-            <p className="text-xs text-[var(--fg-muted)] mt-0.5">
+            <p className="text-xs text-[var(--fg-muted)] m-0">
               {formatHumanDate(dateParam, lang)} ·{' '}
               <span className="mono">{allJourneys.length}</span>{' '}
               {lang === 'hr'

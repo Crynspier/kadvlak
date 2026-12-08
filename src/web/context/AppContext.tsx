@@ -288,21 +288,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     let active = true;
     async function boot() {
       setScheduleLoading(true);
+      // Kick off static schedule + geometry AND live API endpoints simultaneously (zero 2-stage waterfall!)
+      const schedPromise = fetch('/data/schedule.json');
+      const segPromise = fetch('/data/rail-segments.json').catch(() => null);
+      const apiPromise = fetch('/api/alerts').catch(() => null);
+      const statusPromise = fetch('/api/status').catch(() => null);
+      const livePromise = fetch('/api/live').catch(() => null);
+      const learnedPromise = fetch('/api/learned').catch(() => null);
+
       try {
-        const [schedRes, segRes] = await Promise.all([
-          fetch('/data/schedule.json'),
-          fetch('/data/rail-segments.json').catch(() => null),
-        ]);
+        const schedRes = await schedPromise;
         if (!schedRes.ok) throw new Error(`HTTP ${schedRes.status}`);
         const schedJson = (await schedRes.json()) as ScheduleBundle;
         if (!active) return;
         setSchedule(schedJson);
         setScheduleError(null);
-
-        if (segRes && segRes.ok) {
-          const segJson = (await segRes.json()) as RailSegmentsMap;
-          if (active) setRailSegments(segJson);
-        }
       } catch (err) {
         if (active) {
           setScheduleError(err instanceof Error ? err.message : 'Failed to load timetable');
@@ -311,15 +311,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         if (active) setScheduleLoading(false);
       }
 
-      // Fetch alerts, live telemetry, learned segment profiles & status in parallel (0 extra waterfall!)
-      // Only fetch static /data/alerts-snapshot.json if /api/alerts fails or returns empty (saves 38 KiB on every load!)
+      // Resolve rail geometry + already-in-flight API calls in parallel
       try {
-        const [apiRes, statusRes, liveRes, learnedRes] = await Promise.all([
-          fetch('/api/alerts').catch(() => null),
-          fetch('/api/status').catch(() => null),
-          fetch('/api/live').catch(() => null),
-          fetch('/api/learned').catch(() => null),
+        const [segRes, apiRes, statusRes, liveRes, learnedRes] = await Promise.all([
+          segPromise,
+          apiPromise,
+          statusPromise,
+          livePromise,
+          learnedPromise,
         ]);
+
+        if (active && segRes && segRes.ok) {
+          const segJson = (await segRes.json()) as RailSegmentsMap;
+          if (active) setRailSegments(segJson);
+        }
 
         let liveAlerts: ServiceAlert[] = [];
         let liveUpdatedAt: string | null = null;

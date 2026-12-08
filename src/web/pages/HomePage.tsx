@@ -46,6 +46,7 @@ export function HomePage() {
     scheduleLoading,
     scheduleError,
     alerts,
+    alertsUpdatedAt,
     liveByTrain,
     learnedProfiles,
     clock,
@@ -243,6 +244,7 @@ export function HomePage() {
     railSegments,
     selectedMapTrainTripIndex,
     alerts,
+    alertsUpdatedAt,
     liveByTrain,
     learnedProfiles,
     clock.dateStr,
@@ -763,10 +765,10 @@ export function HomePage() {
         )}
       </section>
 
-      {alerts.length > 0 && (
+      {alerts.length > 0 ? (
         <Link
           to="/stanje"
-          className="flex items-center justify-between gap-3 px-4 py-2.5 rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--status-warn-soft)] text-sm hover:border-[var(--border-strong)]"
+          className="flex items-center justify-between gap-3 px-4 py-2.5 min-h-[44px] rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--status-warn-soft)] text-sm hover:border-[var(--border-strong)]"
         >
           <div className="flex items-center gap-2.5 min-w-0">
             <AlertTriangle
@@ -787,7 +789,12 @@ export function HomePage() {
             <ArrowRight size={13} strokeWidth={2} aria-hidden="true" />
           </span>
         </Link>
-      )}
+      ) : alertsUpdatedAt === null ? (
+        <div
+          aria-hidden="true"
+          className="min-h-[44px] rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface-subtle)] animate-pulse"
+        />
+      ) : null}
 
       {scheduleError && (
         <div className="px-4 py-3 rounded-[var(--radius-md)] border border-[var(--accent-border)] bg-[var(--accent-soft)] text-sm text-[var(--status-danger)]">

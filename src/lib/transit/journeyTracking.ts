@@ -30,6 +30,14 @@ export type LiveTransferPhase =
   | 'departed_transfer'
   | 'missed';
 
+export type OutgoingDepartureStatus =
+  | 'scheduled'
+  | 'approaching'
+  | 'at_station'
+  | 'possibly_holding'
+  | 'departed_confirmed'
+  | 'departed_estimated';
+
 export interface LiveTransferMetrics {
   stationId: string;
   stationName: string;
@@ -45,6 +53,12 @@ export interface LiveTransferMetrics {
   liveDepMin: number;
   outgoingDelayMin: number;
   outgoingConfirmed: boolean;
+  /** True ONLY when official HŽPP live data confirmed the connecting train past this transfer station (or finished) */
+  outgoingDepartedConfirmed: boolean;
+  /** Name of the first/latest confirmed stop AFTER the transfer station when departed is officially confirmed */
+  outgoingDepartedConfirmedStopName: string | null;
+  /** Factual departure state separating confirmed departure ("Prošao") from a possible connection hold ("Čeka vezu?") */
+  outgoingDepartureStatus: OutgoingDepartureStatus;
   scheduledWaitMin: number;
   liveWaitMin: number;
   liveRisk: TransferRiskLevel;
@@ -261,16 +275,60 @@ export function computeLiveTransferMetrics(
   const minutesUntilTransferArrival =
     isToday && nowMin < liveArrMin ? Math.max(0, Math.ceil(liveArrMin - nowMin)) : 0;
 
+  let outgoingDepartedConfirmedStopName: string | null = null;
+  if (isToday && outgoingSnap.isLiveConfirmed) {
+    for (let i = outgoingSnap.timeline.length - 1; i > outgoingBoardPos; i--) {
+      if (outgoingSnap.timeline[i]?.confirmed) {
+        outgoingDepartedConfirmedStopName = outgoingSnap.timeline[i].stopName;
+        break;
+      }
+    }
+  }
+  const outgoingDepartedConfirmed = Boolean(
+    isToday &&
+      outgoingSnap.isLiveConfirmed &&
+      (outgoingDepartedConfirmedStopName !== null || outgoingSnap.runState === 'finished'),
+  );
+
+  let outgoingDepartureStatus: OutgoingDepartureStatus = 'scheduled';
+  if (!isToday) {
+    outgoingDepartureStatus =
+      nowMin >= 1440 || outgoingSnap.runState === 'finished'
+        ? 'departed_estimated'
+        : 'scheduled';
+  } else if (outgoingDepartedConfirmed) {
+    outgoingDepartureStatus = 'departed_confirmed';
+  } else if (nowMin < livePickupArrMin) {
+    outgoingDepartureStatus = 'approaching';
+  } else if (nowMin < liveDepMin) {
+    outgoingDepartureStatus = 'at_station';
+  } else {
+    // Scheduled/estimated departure minute passed, but HŽPP has NOT confirmed the train at any downstream station yet.
+    // If the incoming train/bus is arriving within a realistic HŽPP junction hold window (~15 min), flag as possibly holding.
+    const withinHoldWindow =
+      liveWaitMin >= -15 &&
+      liveWaitMin < 2 &&
+      nowMin <= Math.max(liveArrMin + 5, liveDepMin + 12);
+    outgoingDepartureStatus = withinHoldWindow ? 'possibly_holding' : 'departed_estimated';
+  }
+
   let transferPhase: LiveTransferPhase = 'scheduled';
   if (isToday) {
-    if (liveRisk === 'missed' && nowMin >= liveDepMin) {
+    if (
+      liveRisk === 'missed' &&
+      (outgoingDepartureStatus === 'departed_confirmed' ||
+        outgoingDepartureStatus === 'departed_estimated')
+    ) {
       transferPhase = 'missed';
+    } else if (
+      outgoingDepartureStatus === 'departed_confirmed' ||
+      outgoingDepartureStatus === 'departed_estimated'
+    ) {
+      transferPhase = 'departed_transfer';
     } else if (nowMin < liveArrMin) {
       transferPhase = 'en_route_to_transfer';
-    } else if (nowMin < liveDepMin) {
-      transferPhase = 'waiting_at_transfer';
     } else {
-      transferPhase = 'departed_transfer';
+      transferPhase = 'waiting_at_transfer';
     }
   }
 
@@ -289,6 +347,9 @@ export function computeLiveTransferMetrics(
     liveDepMin,
     outgoingDelayMin,
     outgoingConfirmed: outgoingSnap.isLiveConfirmed,
+    outgoingDepartedConfirmed,
+    outgoingDepartedConfirmedStopName,
+    outgoingDepartureStatus,
     scheduledWaitMin,
     liveWaitMin,
     liveRisk,

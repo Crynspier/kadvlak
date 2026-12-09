@@ -31,6 +31,7 @@ import {
   isTripActiveOnDate,
   parseDateStr,
 } from '../transit/calendar';
+import { detectTrainStationHolds } from '../transit/crossings';
 import {
   computeBearingDeg,
   interpolateAlongPolyline,
@@ -1343,5 +1344,130 @@ describe('RAPTOR multi-hop routing & transfer risk', () => {
     expect(transfer.liveWaitMin).toBeGreaterThanOrEqual(25); // 20m scheduled + Leg 2 live delay
     expect(transfer.liveRisk).toBe('safe');
     expect(transfer.outgoingConfirmedStopName).toBe('Zagreb GK');
+    expect(transfer.outgoingDepartureStatus).toBe('approaching');
+    expect(transfer.outgoingDepartedConfirmed).toBe(false);
+  });
+
+  it('distinguishes possibly holding vs confirmed departed at transfer stations and detects single-track crossings', () => {
+    // Build a realistic single-track corridor: Našice -> Đurđenovac -> Feričanci -> Čačinci
+    const bundle: ScheduleBundle = {
+      version: 'test-crossing',
+      generatedAt: '2026-12-09T00:00:00Z',
+      sourceLastModified: null,
+      stops: [
+        { id: 's-na', name: 'Našice', lat: 45.49, lon: 18.09 },
+        { id: 's-dj', name: 'Đurđenovac', lat: 45.537, lon: 18.038 },
+        { id: 's-fe', name: 'Feričanci', lat: 45.529, lon: 17.977 },
+        { id: 's-ca', name: 'Čačinci', lat: 45.603, lon: 17.871 },
+        { id: 's-os', name: 'Osijek', lat: 45.554, lon: 18.682 },
+      ],
+      routes: [{ id: 'r1', name: 'Osijek - Virovitica' }],
+      trips: [
+        // Train 780 (Westbound): Osijek(4) -> Našice(0) -> Đurđenovac(1, 17:41-17:49, 8m dwell!) -> Feričanci(2) -> Čačinci(3)
+        {
+          n: '780',
+          r: 0,
+          b: 1,
+          w: 1,
+          s: [4, 0, 1, 2, 3],
+          a: [1010, 1050, 1061, 1076, 1090],
+          d: [1010, 1052, 1069, 1077, 1090],
+          c: [[20260101, 20261231, 127]],
+          km: 80,
+        },
+        // Train 985 (Eastbound): Čačinci(3) -> Feričanci(2) -> Đurđenovac(1, 17:46-17:47, 1m dwell) -> Našice(0) -> Osijek(4)
+        {
+          n: '985',
+          r: 0,
+          b: 1,
+          w: 1,
+          s: [3, 2, 1, 0, 4],
+          a: [1035, 1055, 1066, 1084, 1160],
+          d: [1035, 1056, 1067, 1086, 1160],
+          c: [[20260101, 20261231, 127]],
+          km: 80,
+        },
+        // Train 2350 (Feeder into Đurđenovac, arrives 17:45 normally, +4m late = 17:49 vs 985 dep 17:47 -> -2m overlap)
+        {
+          n: '2350',
+          r: 0,
+          b: 1,
+          w: 1,
+          s: [0, 1],
+          a: [1050, 1065],
+          d: [1050, 1065],
+          c: [[20260101, 20261231, 127]],
+          km: 12,
+        },
+      ],
+    };
+
+    // 1. Scheduled single-track crossing on 780 @ Đurđenovac while 985 is +8m late (ETA 17:54 > 780 dep 17:49)
+    const live985Late = parseHzppLivePayload(
+      { '985': { TrainNumber: 985, Station: 'Čačinci', Delay: 8, FinishedAt: null, Status: null } },
+      '2026-12-09T16:40:00Z',
+    )['985'];
+    const snap780AtDj = computeTrainSnapshot(bundle, 0, '2026-12-09', 1064, true, [], null);
+    const holds780 = detectTrainStationHolds(bundle, 0, '2026-12-09', 1064, true, snap780AtDj, {
+      '985': live985Late,
+    });
+    const djHold780 = holds780.byPos.get(2);
+    expect(djHold780?.reason).toBe('crossing');
+    expect(djHold780?.opposingTrain?.trainNumber).toBe('985');
+    expect(djHold780?.opposingTrain?.status).toBe('approaching');
+    expect(djHold780?.opposingTrain?.mayDelayDepartureMin).toBeGreaterThanOrEqual(5);
+    expect(holds780.currentStopHold?.stopName).toBe('Đurđenovac');
+
+    // 2. Once 985 confirms Našice (past Đurđenovac!), crossing is officially cleared!
+    const live985Past = parseHzppLivePayload(
+      { '985': { TrainNumber: 985, Station: 'Našice', Delay: 0, FinishedAt: null, Status: null } },
+      '2026-12-09T17:00:00Z',
+    )['985'];
+    const holds780Cleared = detectTrainStationHolds(bundle, 0, '2026-12-09', 1068, true, snap780AtDj, {
+      '985': live985Past,
+    });
+    expect(holds780Cleared.byPos.get(2)?.opposingTrain?.confirmedCleared).toBe(true);
+    expect(holds780Cleared.byPos.get(2)?.opposingTrain?.status).toBe('cleared');
+
+    // 3. Reverse side ("bio taj koji ga je čekao ili drugi"): 985 normally has only a 1m stop in Đurđenovac,
+    //    so when 780 is on time 985 has NO crossing wait; when 780 is +10m late (ETA 17:51 > 985 dep 17:47),
+    //    985 dynamically gets a `live_crossing` alert!
+    const snap985 = computeTrainSnapshot(bundle, 1, '2026-12-09', 1064, true, [], null);
+    const holds985OnTime = detectTrainStationHolds(bundle, 1, '2026-12-09', 1064, true, snap985, {});
+    expect(holds985OnTime.byPos.get(2)).toBeUndefined();
+
+    const live780Late = parseHzppLivePayload(
+      { '780': { TrainNumber: 780, Station: 'Našice', Delay: 10, FinishedAt: null, Status: null } },
+      '2026-12-09T16:40:00Z',
+    )['780'];
+    const holds985Dynamic = detectTrainStationHolds(bundle, 1, '2026-12-09', 1064, true, snap985, {
+      '780': live780Late,
+    });
+    expect(holds985Dynamic.byPos.get(2)?.reason).toBe('live_crossing');
+    expect(holds985Dynamic.byPos.get(2)?.opposingTrain?.trainNumber).toBe('780');
+
+    // 4. Transfer departure confirmation: at 17:48 (1 min past 985's 17:47 dep), incoming 2350 is +4m (ETA 17:49):
+    //    - While 985 is NOT confirmed past Đurđenovac -> `possibly_holding` ("Čeka vezu?")
+    //    - Once 985 IS confirmed at Našice -> `departed_confirmed` ("✓ Prošao")
+    const live2350Late = parseHzppLivePayload(
+      { '2350': { TrainNumber: 2350, Station: 'Našice', Delay: 4, FinishedAt: null, Status: null } },
+      '2026-12-09T16:40:00Z',
+    )['2350'];
+    const live985AtDj = parseHzppLivePayload(
+      { '985': { TrainNumber: 985, Station: 'Đurđenovac', Delay: 0, FinishedAt: null, Status: null } },
+      '2026-12-09T16:46:00Z',
+    )['985'];
+
+    const snap2350 = computeTrainSnapshot(bundle, 2, '2026-12-09', 1068, true, [], live2350Late);
+    const snap985Holding = computeTrainSnapshot(bundle, 1, '2026-12-09', 1068, true, [], live985AtDj);
+    const trHolding = computeLiveTransferMetrics(snap2350, 1, snap985Holding, 2, 1068, true);
+    expect(trHolding.outgoingDepartureStatus).toBe('possibly_holding');
+    expect(trHolding.outgoingDepartedConfirmed).toBe(false);
+
+    const snap985Departed = computeTrainSnapshot(bundle, 1, '2026-12-09', 1068, true, [], live985Past);
+    const trDeparted = computeLiveTransferMetrics(snap2350, 1, snap985Departed, 2, 1068, true);
+    expect(trDeparted.outgoingDepartureStatus).toBe('departed_confirmed');
+    expect(trDeparted.outgoingDepartedConfirmed).toBe(true);
+    expect(trDeparted.outgoingDepartedConfirmedStopName).toBe('Našice');
   });
 });

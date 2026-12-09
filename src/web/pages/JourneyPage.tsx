@@ -25,6 +25,10 @@ import {
   formatMinutesHHMM,
   getZagrebExactMinutes,
 } from '../../lib/transit/calendar';
+import {
+  detectTrainStationHolds,
+  type TrainStationHoldsResult,
+} from '../../lib/transit/crossings';
 import { splitRailAndBusForSlice } from '../../lib/transit/geometry';
 import {
   buildShrinkingApproachLine,
@@ -54,6 +58,7 @@ import {
   type MapTransferStop,
 } from '../components/LazyRailMap';
 import { PageSkeleton } from '../components/PageSkeleton';
+import { StationHoldBadge } from '../components/StationHoldBadge';
 import { useApp } from '../context/AppContext';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
 
@@ -277,6 +282,27 @@ export function JourneyPage() {
     }
     return out;
   }, [resolvedLegs, legSnapshots, effectiveNowMin, isToday]);
+
+  const legStationHolds = useMemo<TrainStationHoldsResult[]>(() => {
+    if (!schedule || resolvedLegs.length === 0) return [];
+    const mergedLive =
+      Object.keys(liveFallbackByTrain).length > 0
+        ? { ...liveFallbackByTrain, ...liveByTrain }
+        : liveByTrain;
+    return resolvedLegs.map((leg, i) => {
+      const snap = legSnapshots[i];
+      if (!snap) return { byPos: new Map(), currentStopHold: null, nextCrossingAhead: null };
+      return detectTrainStationHolds(
+        schedule,
+        leg.tripIndex,
+        dateStr,
+        effectiveNowMin,
+        isToday,
+        snap,
+        mergedLive,
+      );
+    });
+  }, [schedule, resolvedLegs, legSnapshots, dateStr, effectiveNowMin, isToday, liveByTrain, liveFallbackByTrain]);
 
   // Static rail/bus geometry for the passenger's own journey legs (never recomputed on 1s ticks)
   const alertsSig = legSnapshots.map((s) => s.alerts.map((a) => a.id).join(',')).join('|');
@@ -1265,37 +1291,53 @@ export function JourneyPage() {
                             />
                           </div>
 
-                          {/* Station name & role badges */}
-                          <div className="py-1.5 min-w-0 flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                            <Link
-                              to={`/kolodvor/${encodeURIComponent(stop.stopId)}`}
-                              className={`text-sm hover:underline truncate ${
-                                isFirstInLeg || isLastInLeg || isCurrent
-                                  ? 'font-semibold text-[var(--fg)]'
-                                  : isPassed
-                                    ? 'text-[var(--fg-subtle)]'
-                                    : 'text-[var(--fg)]'
-                              }`}
-                            >
-                              {stop.stopName}
-                            </Link>
+                          {/* Station name, role badges & single-track crossing / dwell annotation */}
+                          <div className="py-1.5 min-w-0 flex flex-col justify-center">
+                            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                              <Link
+                                to={`/kolodvor/${encodeURIComponent(stop.stopId)}`}
+                                className={`text-sm hover:underline truncate ${
+                                  isFirstInLeg || isLastInLeg || isCurrent
+                                    ? 'font-semibold text-[var(--fg)]'
+                                    : isPassed
+                                      ? 'text-[var(--fg-subtle)]'
+                                      : 'text-[var(--fg)]'
+                                }`}
+                              >
+                                {stop.stopName}
+                              </Link>
 
-                            {isFirstInLeg && legIdx === 0 && (
-                              <span className="text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent-text)]">
-                                {lang === 'hr' ? 'Polazak' : 'Start'}
-                              </span>
-                            )}
-                            {isLastInLeg && legIdx === resolvedLegs.length - 1 && (
-                              <span className="text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent-text)]">
-                                {lang === 'hr' ? 'Odredište' : 'Finish'}
-                              </span>
-                            )}
-                            {isBusStop && (
-                              <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold px-1.5 py-0.5 rounded bg-[var(--status-warn-soft)] text-[var(--status-warn)]">
-                                <Bus size={10} strokeWidth={2} aria-hidden="true" />
-                                BUS
-                              </span>
-                            )}
+                              {isFirstInLeg && legIdx === 0 && (
+                                <span className="text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent-text)]">
+                                  {lang === 'hr' ? 'Polazak' : 'Start'}
+                                </span>
+                              )}
+                              {isLastInLeg && legIdx === resolvedLegs.length - 1 && (
+                                <span className="text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent-text)]">
+                                  {lang === 'hr' ? 'Odredište' : 'Finish'}
+                                </span>
+                              )}
+                              {isBusStop && (
+                                <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold px-1.5 py-0.5 rounded bg-[var(--status-warn-soft)] text-[var(--status-warn)]">
+                                  <Bus size={10} strokeWidth={2} aria-hidden="true" />
+                                  BUS
+                                </span>
+                              )}
+                            </div>
+                            {(() => {
+                              const absPos = leg.boardPos + sliceIdx;
+                              const holdInfo = legStationHolds[legIdx]?.byPos.get(absPos);
+                              if (!holdInfo) return null;
+                              return (
+                                <StationHoldBadge
+                                  hold={holdInfo}
+                                  dateStr={dateStr}
+                                  isCurrent={isCurrent}
+                                  isPassed={isPassed}
+                                  lang={lang}
+                                />
+                              );
+                            })()}
                           </div>
 
                           {/* Right status / speed column */}
@@ -1325,16 +1367,62 @@ export function JourneyPage() {
 
                 {/* Live Transfer & Connecting Train Pickup Card between Leg i and Leg i+1 */}
                 {transferAfter && (() => {
+                  const depStatus = transferAfter.outgoingDepartureStatus;
+                  const isDepartedConfirmed = depStatus === 'departed_confirmed';
+                  const isDepartedEstimated = depStatus === 'departed_estimated';
+                  const isPossiblyHolding = depStatus === 'possibly_holding';
+                  const isSmallNegativeBeforeDep =
+                    !isDepartedConfirmed &&
+                    !isDepartedEstimated &&
+                    !isPossiblyHolding &&
+                    transferAfter.liveWaitMin < 2 &&
+                    transferAfter.liveWaitMin >= -12;
+
                   const riskCfg = RISK_STYLE[transferAfter.liveRisk];
-                  const RiskIcon = riskCfg.icon;
-                  const riskLabel =
-                    transferAfter.liveRisk === 'safe'
-                      ? t.riskSafe
-                      : transferAfter.liveRisk === 'tight'
-                        ? t.riskTight
-                        : transferAfter.liveRisk === 'risky'
-                          ? t.riskRisky
-                          : t.riskMissed;
+                  const pillColor = isDepartedConfirmed || isDepartedEstimated
+                    ? 'var(--fg-muted)'
+                    : isPossiblyHolding || isSmallNegativeBeforeDep
+                      ? 'var(--status-warn)'
+                      : riskCfg.color;
+                  const pillBg = isDepartedConfirmed || isDepartedEstimated
+                    ? 'var(--surface)'
+                    : isPossiblyHolding || isSmallNegativeBeforeDep
+                      ? 'var(--status-warn-soft)'
+                      : riskCfg.bg;
+                  const PillIcon = isDepartedConfirmed
+                    ? CheckCircle2
+                    : isDepartedEstimated
+                      ? TrainFront
+                      : isPossiblyHolding || isSmallNegativeBeforeDep
+                        ? Clock
+                        : riskCfg.icon;
+
+                  const pillLabel = isDepartedConfirmed
+                    ? lang === 'hr'
+                      ? `Potvrđeno prošao (${transferAfter.outgoingTrainNumber})`
+                      : `Confirmed departed (${transferAfter.outgoingTrainNumber})`
+                    : isDepartedEstimated
+                      ? lang === 'hr'
+                        ? `Prošao (${formatMinutesHHMM(transferAfter.liveDepMin)})`
+                        : `Departed (${formatMinutesHHMM(transferAfter.liveDepMin)})`
+                      : isPossiblyHolding
+                        ? lang === 'hr'
+                          ? 'Moguće čeka vezu'
+                          : 'May be holding'
+                        : isSmallNegativeBeforeDep
+                          ? lang === 'hr'
+                            ? 'Moguće čekanje veze'
+                            : 'May wait for connection'
+                          : transferAfter.liveRisk === 'safe'
+                            ? t.riskSafe
+                            : transferAfter.liveRisk === 'tight'
+                              ? t.riskTight
+                              : transferAfter.liveRisk === 'risky'
+                                ? t.riskRisky
+                                : t.riskMissed;
+
+                  const showWaitSuffixInPill =
+                    !isDepartedConfirmed && !isDepartedEstimated && !isPossiblyHolding;
 
                   const nextLeg = resolvedLegs[legIdx + 1];
                   const nextSnap = legSnapshots[legIdx + 1];
@@ -1352,7 +1440,7 @@ export function JourneyPage() {
                           : 'border-[var(--border-strong)] bg-[var(--surface-subtle)]'
                       }`}
                     >
-                      {/* Transfer Title + Live Risk Pill */}
+                      {/* Transfer Title + Calm Factual Status Pill */}
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex items-center gap-2 min-w-0">
                           <Clock
@@ -1369,17 +1457,21 @@ export function JourneyPage() {
                         </div>
 
                         <span
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold shrink-0"
-                          style={{ backgroundColor: riskCfg.bg, color: riskCfg.color }}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold shrink-0 border border-transparent"
+                          style={{
+                            backgroundColor: pillBg,
+                            color: pillColor,
+                            borderColor:
+                              isDepartedConfirmed || isDepartedEstimated
+                                ? 'var(--border)'
+                                : 'transparent',
+                          }}
                         >
-                          <RiskIcon size={12} strokeWidth={2} aria-hidden="true" />
-                          <span>{riskLabel}</span>
-                          <span className="mono">
-                            ·{' '}
-                            {transferAfter.liveWaitMin >= 0
-                              ? `${transferAfter.liveWaitMin} min`
-                              : `${transferAfter.liveWaitMin} min`}
-                          </span>
+                          <PillIcon size={12} strokeWidth={2} aria-hidden="true" />
+                          <span>{pillLabel}</span>
+                          {showWaitSuffixInPill && (
+                            <span className="mono">· {transferAfter.liveWaitMin} min</span>
+                          )}
                         </span>
                       </div>
 
@@ -1415,21 +1507,33 @@ export function JourneyPage() {
 
                         <div className="text-center border-x border-[var(--border)] px-1">
                           <div className="text-[11px] text-[var(--fg-subtle)]">
-                            {lang === 'hr' ? 'Vrijeme za presjedanje' : 'Transfer window'}
+                            {isDepartedConfirmed || isDepartedEstimated || isPossiblyHolding
+                              ? lang === 'hr'
+                                ? `Status ${transferAfter.outgoingTrainNumber}`
+                                : `Status ${transferAfter.outgoingTrainNumber}`
+                              : lang === 'hr'
+                                ? 'Vrijeme za presjedanje'
+                                : 'Transfer window'}
                           </div>
                           <div
                             className="mono font-bold mt-0.5"
-                            style={{ color: riskCfg.color }}
+                            style={{ color: pillColor }}
                           >
-                            {transferAfter.liveWaitMin >= 0
-                              ? `~${transferAfter.liveWaitMin} min`
-                              : isToday && effectiveNowMin < transferAfter.liveDepMin
+                            {isDepartedConfirmed
+                              ? lang === 'hr'
+                                ? '✓ Prošao'
+                                : '✓ Departed'
+                              : isDepartedEstimated
                                 ? lang === 'hr'
-                                  ? `${transferAfter.liveWaitMin} min`
-                                  : `${transferAfter.liveWaitMin} min`
-                                : lang === 'hr'
-                                  ? 'Propušteno'
-                                  : 'Missed'}
+                                  ? 'Prošao'
+                                  : 'Departed'
+                                : isPossiblyHolding
+                                  ? lang === 'hr'
+                                    ? 'Čeka vezu?'
+                                    : 'Holding?'
+                                  : transferAfter.liveWaitMin >= 0
+                                    ? `~${transferAfter.liveWaitMin} min`
+                                    : `${transferAfter.liveWaitMin} min`}
                           </div>
                         </div>
 
@@ -1462,6 +1566,29 @@ export function JourneyPage() {
                           </div>
                         </div>
                       </div>
+
+                      {/* Factual clarification when departing is confirmed, possibly holding, or overlapping */}
+                      {isDepartedConfirmed && transferAfter.outgoingDepartedConfirmedStopName && (
+                        <div className="text-[11px] text-[var(--fg-muted)] px-1 leading-snug">
+                          {lang === 'hr'
+                            ? `✓ Vlak ${transferAfter.outgoingTrainNumber} potvrđeno je prošao ${transferAfter.stationName} (zadnja HŽPP potvrda: ${transferAfter.outgoingDepartedConfirmedStopName}).`
+                            : `✓ Train ${transferAfter.outgoingTrainNumber} confirmed past ${transferAfter.stationName} (latest HŽPP confirmation: ${transferAfter.outgoingDepartedConfirmedStopName}).`}
+                        </div>
+                      )}
+                      {isPossiblyHolding && (
+                        <div className="text-[11px] text-[var(--status-warn)] bg-[var(--status-warn-soft)] rounded-[var(--radius-sm)] px-2.5 py-1.5 leading-snug">
+                          {lang === 'hr'
+                            ? `Redovni polazak vlaka ${transferAfter.outgoingTrainNumber} (${formatMinutesHHMM(transferAfter.liveDepMin)}) je prošao, ali još nije potvrđen na idućoj stanici — moguće čeka dolazak veze (${snap.trainNumber}).`
+                            : `Scheduled departure of ${transferAfter.outgoingTrainNumber} (${formatMinutesHHMM(transferAfter.liveDepMin)}) has passed without downstream confirmation yet — it may be holding for connecting ${snap.trainNumber}.`}
+                        </div>
+                      )}
+                      {isSmallNegativeBeforeDep && (
+                        <div className="text-[11px] text-[var(--fg-muted)] px-1 leading-snug">
+                          {lang === 'hr'
+                            ? `Dolazak ${snap.trainNumber} (${formatMinutesHHMM(transferAfter.liveArrMin)}) je ${Math.abs(transferAfter.liveWaitMin)} min iza polaska ${transferAfter.outgoingTrainNumber} (${formatMinutesHHMM(transferAfter.liveDepMin)}). Vezni vlakovi u čvorištima ponekad pričekaju — čim ${transferAfter.outgoingTrainNumber} potvrdi idući kolodvor, ovdje će pisati „✓ Prošao”.`
+                            : `${snap.trainNumber} ETA (${formatMinutesHHMM(transferAfter.liveArrMin)}) is ${Math.abs(transferAfter.liveWaitMin)} min after ${transferAfter.outgoingTrainNumber} departure (${formatMinutesHHMM(transferAfter.liveDepMin)}). Connecting trains at junctions sometimes hold — once ${transferAfter.outgoingTrainNumber} confirms the next station, this switches to “✓ Departed”.`}
+                        </div>
+                      )}
 
                       {/* Live Second-by-Second Pickup Countdown Banner for any expected connecting train today */}
                       {isToday && effectiveNowMin < transferAfter.liveDepMin && (() => {

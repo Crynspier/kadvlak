@@ -31,6 +31,7 @@ import {
   formatMinutesHHMM,
   getZagrebExactMinutes,
 } from '../../lib/transit/calendar';
+import { detectTrainStationHolds } from '../../lib/transit/crossings';
 import { splitRailAndBusForSlice } from '../../lib/transit/geometry';
 import {
   computeTrainSnapshot,
@@ -53,6 +54,10 @@ import type {
 } from '../../lib/transit/types';
 import { RailMap, type MapRouteStop } from '../components/LazyRailMap';
 import { PageSkeleton } from '../components/PageSkeleton';
+import {
+  ActiveStationHoldBanner,
+  StationHoldBadge,
+} from '../components/StationHoldBadge';
 import { useApp } from '../context/AppContext';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
 
@@ -206,6 +211,19 @@ export function TrainPage() {
     isToday,
     learnedProfiles,
   ]);
+
+  const stationHolds = useMemo(() => {
+    if (!schedule || !match || !snapshot) return null;
+    return detectTrainStationHolds(
+      schedule,
+      match.tripIndex,
+      dateStr,
+      effectiveNowMin,
+      isToday,
+      snapshot,
+      liveByTrain,
+    );
+  }, [schedule, match, snapshot, dateStr, effectiveNowMin, isToday, liveByTrain]);
 
   // Resolve optional scoped segment (?from=...&to=...) independently of 1-second live ticks
   const scopeRange = useMemo(() => {
@@ -1165,6 +1183,15 @@ export function TrainPage() {
         </div>
       </section>
 
+      {/* Live Active Station Hold Callout (explains WHY train is currently sitting at a station: crossing vs scheduled departure) */}
+      {isToday && snapshot.runState === 'running' && stationHolds?.currentStopHold && (
+        <ActiveStationHoldBanner
+          hold={stationHolds.currentStopHold}
+          dateStr={dateStr}
+          lang={lang}
+        />
+      )}
+
       {/* EU 2021/782 Passenger Rights & Delay Compensation Card (auto-shown at >= 60 min delay) */}
       {compensationInfo && (
         <section className="rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--surface)] px-3.5 py-3 flex flex-col gap-2">
@@ -1640,53 +1667,68 @@ export function TrainPage() {
                       />
                     </div>
 
-                    <div className="py-2 border-b border-[var(--border)] min-w-0 flex items-center gap-2">
-                      <Link
-                        to={`/kolodvor/${encodeURIComponent(stop.stopId)}`}
-                        className={`text-sm hover:underline truncate ${
-                          isCurrent || isBoard || isAlight
-                            ? 'font-bold text-[var(--fg)]'
-                            : isPassed
-                              ? 'text-[var(--fg-subtle)]'
-                              : 'font-medium text-[var(--fg)]'
-                        }`}
-                      >
-                        {stop.stopName}
-                      </Link>
-                      {isConfirmedReached && stopToneColor && (
-                        <span
-                          className="mono text-[10px] font-semibold px-1.5 py-0.5 rounded shrink-0"
-                          style={{
-                            color: stopToneColor,
-                            backgroundColor: `${stopToneColor}1F`,
-                          }}
-                          title={lang === 'hr' ? 'Službeno potvrđeno (HŽPP)' : 'Officially confirmed (HŽPP)'}
+                    <div className="py-2 border-b border-[var(--border)] min-w-0 flex flex-col justify-center">
+                      <div className="flex items-center gap-2 min-w-0 flex-wrap">
+                        <Link
+                          to={`/kolodvor/${encodeURIComponent(stop.stopId)}`}
+                          className={`text-sm hover:underline truncate ${
+                            isCurrent || isBoard || isAlight
+                              ? 'font-bold text-[var(--fg)]'
+                              : isPassed
+                                ? 'text-[var(--fg-subtle)]'
+                                : 'font-medium text-[var(--fg)]'
+                          }`}
                         >
-                          ✓{' '}
-                          {stop.delayMin === 0
-                            ? lang === 'hr'
-                              ? '0m'
-                              : '0m'
-                            : stop.delayMin > 0
-                              ? `+${stop.delayMin}m`
-                              : `${stop.delayMin}m`}
-                        </span>
-                      )}
-                      {isBusStop && (
-                        <span className="mono text-[11px] font-semibold px-1.5 py-0.5 rounded bg-[var(--status-warn-soft)] text-[var(--status-warn)] shrink-0">
-                          BUS
-                        </span>
-                      )}
-                      {isBoard && (
-                        <span className="text-[11px] font-semibold px-1.5 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent-text)] shrink-0">
-                          {lang === 'hr' ? 'Ukrcaj' : 'Board'}
-                        </span>
-                      )}
-                      {isAlight && (
-                        <span className="text-[11px] font-semibold px-1.5 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent-text)] shrink-0">
-                          {lang === 'hr' ? 'Silazak' : 'Alight'}
-                        </span>
-                      )}
+                          {stop.stopName}
+                        </Link>
+                        {isConfirmedReached && stopToneColor && (
+                          <span
+                            className="mono text-[10px] font-semibold px-1.5 py-0.5 rounded shrink-0"
+                            style={{
+                              color: stopToneColor,
+                              backgroundColor: `${stopToneColor}1F`,
+                            }}
+                            title={lang === 'hr' ? 'Službeno potvrđeno (HŽPP)' : 'Officially confirmed (HŽPP)'}
+                          >
+                            ✓{' '}
+                            {stop.delayMin === 0
+                              ? lang === 'hr'
+                                ? '0m'
+                                : '0m'
+                              : stop.delayMin > 0
+                                ? `+${stop.delayMin}m`
+                                : `${stop.delayMin}m`}
+                          </span>
+                        )}
+                        {isBusStop && (
+                          <span className="mono text-[11px] font-semibold px-1.5 py-0.5 rounded bg-[var(--status-warn-soft)] text-[var(--status-warn)] shrink-0">
+                            BUS
+                          </span>
+                        )}
+                        {isBoard && (
+                          <span className="text-[11px] font-semibold px-1.5 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent-text)] shrink-0">
+                            {lang === 'hr' ? 'Ukrcaj' : 'Board'}
+                          </span>
+                        )}
+                        {isAlight && (
+                          <span className="text-[11px] font-semibold px-1.5 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent-text)] shrink-0">
+                            {lang === 'hr' ? 'Silazak' : 'Alight'}
+                          </span>
+                        )}
+                      </div>
+                      {(() => {
+                        const holdInfo = stationHolds?.byPos.get(idx);
+                        if (!holdInfo) return null;
+                        return (
+                          <StationHoldBadge
+                            hold={holdInfo}
+                            dateStr={dateStr}
+                            isCurrent={isCurrent}
+                            isPassed={isPassed}
+                            lang={lang}
+                          />
+                        );
+                      })()}
                     </div>
 
                     <div

@@ -46,7 +46,7 @@ export function StationHoldBadge({
     } else if (opp.status === 'at_station') {
       statusText =
         lang === 'hr' ? 'u kolodvoru' : 'at station';
-    } else if (opp.mayDelayDepartureMin >= 2) {
+    } else if (opp.mayDelayDepartureMin >= 2 && opp.delayMin > 0) {
       statusText =
         lang === 'hr'
           ? `kasni +${opp.delayMin}m · stiže ~${formatMinutesHHMM(opp.liveArrMin)}`

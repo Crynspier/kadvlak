@@ -1469,5 +1469,36 @@ describe('RAPTOR multi-hop routing & transfer risk', () => {
     expect(trDeparted.outgoingDepartureStatus).toBe('departed_confirmed');
     expect(trDeparted.outgoingDepartedConfirmed).toBe(true);
     expect(trDeparted.outgoingDepartedConfirmedStopName).toBe('Našice');
+
+    // 5. Never flag a single-track halt (like Vodovod right before Osijek) or a future non-overlapping
+    //    opposing train departing Osijek AFTER our arrival (e.g. 985 arrives Osijek 19:20, 6050 departs 19:26 -> Vodovod 19:30)
+    bundle.stops.push({ id: 's-vo', name: 'Vodovod', lat: 45.556, lon: 18.64 });
+    // Train 985b: Našice(0) -> Vodovod(5, 19:16-19:16, 0m dwell halt) -> Osijek(4, 19:20)
+    bundle.trips.push({
+      n: '9850',
+      r: 0,
+      b: 1,
+      w: 1,
+      s: [0, 5, 4],
+      a: [1100, 1156, 1160],
+      d: [1100, 1156, 1160],
+      c: [[20260101, 20261231, 127]],
+      km: 50,
+    });
+    // Train 6050: Osijek(4, 19:26) -> Vodovod(5, 19:30) -> Našice(0, 20:10) — departs Osijek 6 min AFTER 9850 arrives!
+    bundle.trips.push({
+      n: '6050',
+      r: 0,
+      b: 1,
+      w: 1,
+      s: [4, 5, 0],
+      a: [1166, 1170, 1210],
+      d: [1166, 1170, 1210],
+      c: [[20260101, 20261231, 127]],
+      km: 50,
+    });
+    const snap9850 = computeTrainSnapshot(bundle, 3, '2026-12-09', 1120, true, [], null);
+    const holds9850 = detectTrainStationHolds(bundle, 3, '2026-12-09', 1120, true, snap9850, {});
+    expect(holds9850.byPos.get(1)).toBeUndefined();
   });
 });

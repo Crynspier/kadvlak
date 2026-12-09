@@ -132,16 +132,44 @@ interface ActiveStopVisit {
   pos: number;
 }
 
-// Lightweight WeakMap cache: ScheduleBundle -> dateStr -> stopIdx -> active unique trips visiting stopIdx
+interface ActiveStopIndex {
+  visitsByStop: Map<number, ActiveStopVisit[]>;
+  /** Stops that physically support passing/crossing (kolodvori: max scheduled dwell >= 2m or terminus) */
+  passingStops: Set<number>;
+}
+
+// Lightweight WeakMap cache: ScheduleBundle -> dateStr -> ActiveStopIndex
 const activeStopIndexCache = new WeakMap<
   ScheduleBundle,
-  Map<string, Map<number, ActiveStopVisit[]>>
+  Map<string, ActiveStopIndex>
 >();
+
+const passingStopsCache = new WeakMap<ScheduleBundle, Set<number>>();
+
+function getPassingStops(bundle: ScheduleBundle): Set<number> {
+  const hit = passingStopsCache.get(bundle);
+  if (hit) return hit;
+
+  const passing = new Set<number>();
+  for (let i = 0; i < bundle.trips.length; i++) {
+    const trip = bundle.trips[i];
+    if (trip.s.length === 0) continue;
+    passing.add(trip.s[0]);
+    passing.add(trip.s[trip.s.length - 1]);
+    for (let p = 0; p < trip.s.length; p++) {
+      if (trip.d[p] - trip.a[p] >= 2) {
+        passing.add(trip.s[p]);
+      }
+    }
+  }
+  passingStopsCache.set(bundle, passing);
+  return passing;
+}
 
 function getActiveStopIndex(
   bundle: ScheduleBundle,
   dateStr: string,
-): Map<number, ActiveStopVisit[]> {
+): ActiveStopIndex {
   let byDate = activeStopIndexCache.get(bundle);
   if (!byDate) {
     byDate = new Map();
@@ -161,26 +189,31 @@ function getActiveStopIndex(
     }
   }
 
-  const index = new Map<number, ActiveStopVisit[]>();
+  const visitsByStop = new Map<number, ActiveStopVisit[]>();
   for (const trip of bestByTrain.values()) {
     for (let pos = 0; pos < trip.s.length; pos++) {
       const sIdx = trip.s[pos];
-      let list = index.get(sIdx);
+      let list = visitsByStop.get(sIdx);
       if (!list) {
         list = [];
-        index.set(sIdx, list);
+        visitsByStop.set(sIdx, list);
       }
       list.push({ trip, pos });
     }
   }
+
+  const result: ActiveStopIndex = {
+    visitsByStop,
+    passingStops: getPassingStops(bundle),
+  };
 
   // Keep cache bounded to recent dates
   if (byDate.size > 6) {
     const oldest = byDate.keys().next().value;
     if (oldest !== undefined) byDate.delete(oldest);
   }
-  byDate.set(dateStr, index);
-  return index;
+  byDate.set(dateStr, result);
+  return result;
 }
 
 function resolveOpposingLiveState(
@@ -304,7 +337,7 @@ export function detectTrainStationHolds(
     return { byPos, currentStopHold: null, nextCrossingAhead: null };
   }
 
-  const stopIndex = getActiveStopIndex(bundle, dateStr);
+  const { visitsByStop, passingStops } = getActiveStopIndex(bundle, dateStr);
   const timeline = snapshot.timeline;
 
   for (let i = 1; i < tripA.s.length - 1; i++) {
@@ -324,9 +357,15 @@ export function detectTrainStationHolds(
     const effDwell = Math.max(0, Math.round(estDepA - estArrA));
 
     const doubleTrackAhead = isDoubleTrackAhead(stopA.name, nextStopA.name);
-    const visits = stopIndex.get(sIdx) ?? [];
+    const isPassingStation = passingStops.has(sIdx);
+    const visits = visitsByStop.get(sIdx) ?? [];
 
-    const aheadSetA = new Set<number>(tripA.s.slice(i + 1, Math.min(tripA.s.length, i + 16)));
+    // Map downstream stops ahead of A -> their index on tripA for exact time-space conflict checks
+    const aheadPosByStopA = new Map<number, number>();
+    const aheadLimit = Math.min(tripA.s.length, i + 16);
+    for (let k = i + 1; k < aheadLimit; k++) {
+      aheadPosByStopA.set(tripA.s[k], k);
+    }
 
     let bestCrossing: {
       reason: 'crossing' | 'live_crossing';
@@ -335,31 +374,56 @@ export function detectTrainStationHolds(
     } | null = null;
     let bestOvertake: OpposingTrainInfo | null = null;
 
-    if (visits.length > 1) {
+    if (visits.length > 1 && isPassingStation) {
       for (const { trip: tripB, pos: posB } of visits) {
         if (tripB.n === tripA.n || posB <= 0) continue;
 
-        const bBefore = tripB.s.slice(Math.max(0, posB - 16), posB);
-        const comesFromAhead = bBefore.some((x) => aheadSetA.has(x));
+        // Find the nearest shared stop ahead of A from which B is arriving (proving opposite travel on the same block)
+        let nearestSharedPosB = -1;
+        let nearestSharedPosA = -1;
+        const bStart = Math.max(0, posB - 16);
+        for (let kb = posB - 1; kb >= bStart; kb--) {
+          const posA = aheadPosByStopA.get(tripB.s[kb]);
+          if (posA !== undefined) {
+            nearestSharedPosB = kb;
+            nearestSharedPosA = posA;
+            break;
+          }
+        }
+        const comesFromAhead = nearestSharedPosB >= 0;
 
         if (comesFromAhead && !doubleTrackAhead) {
           const schedArrB = tripB.a[posB];
           const isScheduledCrossing =
             schedDwell >= 3 && schedArrB >= schedArrA - 2 && schedArrB <= schedDepA + 2;
 
-          // Quick time filter before looking up live telemetry
+          // Quick time & physical time-space conflict filter for dynamic (live-shifted) crossings:
+          // 1. Only within a realistic live horizon (stop within next 60 min or current)
+          // 2. At least one of the two trains must actually have a real live delay (>= 2 min)
+          // 3. True physical head-on conflict on the block [S -> sharedStop]:
+          //    B must depart `sharedStop` BEFORE A reaches `sharedStop` (liveDepB_shared < estArrA_shared),
+          //    AND B must arrive at S AFTER A wants to depart S (liveArrB > estDepA - 1).
           const liveB = isToday ? liveByTrain[tripB.n] : null;
           const approxDelayB =
             isToday && typeof liveB?.delayMinutes === 'number' ? liveB.delayMinutes : 0;
           const approxLiveArrB = schedArrB + approxDelayB;
+          const approxLiveDepBAtShared = tripB.d[nearestSharedPosB] + approxDelayB;
+          const estArrAAtShared =
+            timeline[nearestSharedPosA]?.estimatedArrMin ?? tripA.a[nearestSharedPosA];
+          const hasRealLiveShift =
+            (snapshot.isLiveConfirmed && Math.abs(entry.delayMin) >= 2) ||
+            (Boolean(liveB) && Math.abs(approxDelayB) >= 2);
+          const blocksPhysicallyOverlap =
+            approxLiveDepBAtShared < estArrAAtShared && approxLiveArrB > estDepA - 1;
 
           const isPotentialLiveCrossing =
             isToday &&
             snapshot.runState === 'running' &&
             entry.status !== 'passed' &&
-            approxLiveArrB >= estArrA - 2 &&
-            approxLiveArrB <= estDepA + 15 &&
-            (schedDwell >= 3 || approxLiveArrB > estDepA - 1);
+            estArrA - nowMin <= 60 &&
+            hasRealLiveShift &&
+            blocksPhysicallyOverlap &&
+            approxLiveArrB <= estDepA + 15;
 
           if (!isScheduledCrossing && !isPotentialLiveCrossing) continue;
 
@@ -373,8 +437,8 @@ export function detectTrainStationHolds(
             estDepA,
           );
 
-          // For dynamic non-scheduled crossings (short dwell < 3m), only trigger if the opposing
-          // train actually hasn't cleared the station yet and conflicts with our departure.
+          // For dynamic non-scheduled crossings, require that the opposing train has not cleared S yet
+          // and genuinely still conflicts with A's departure from S.
           if (
             !isScheduledCrossing &&
             (opposing.status === 'cleared' || opposing.liveArrMin <= estDepA - 1)
@@ -399,7 +463,7 @@ export function detectTrainStationHolds(
         // Check same-direction overtake (slower train dwells >= 4m while faster train passes through)
         if (!comesFromAhead && schedDwell >= 4 && posB < tripB.s.length - 1) {
           const bAfter = tripB.s.slice(posB + 1, Math.min(tripB.s.length, posB + 16));
-          const sameDirection = bAfter.some((x) => aheadSetA.has(x));
+          const sameDirection = bAfter.some((x) => aheadPosByStopA.has(x));
           if (
             sameDirection &&
             tripB.a[posB] >= schedArrA &&

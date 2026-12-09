@@ -1,0 +1,33 @@
+name: Deploy Kadvlak Cron Worker
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'workers/cron/**'
+      - '.github/workflows/deploy-cron.yml'
+  workflow_dispatch:
+
+jobs:
+  deploy-cron:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Deploy kadvlak-cron Worker to Cloudflare
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "Missing CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID secret."
+            exit 1
+          fi
+          npx --yes wrangler@4 deploy --config workers/cron/wrangler.toml

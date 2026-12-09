@@ -1,0 +1,9 @@
+name = "kadvlak-cron"
+main = "src/index.ts"
+compatibility_date = "2026-01-01"
+
+[vars]
+KADVLAK_BASE_URL = "https://kadvlak.pages.dev"
+
+[triggers]
+crons = ["*/2 * * * *", "*/15 * * * *"]

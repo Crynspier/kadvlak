@@ -1105,24 +1105,34 @@ export function JourneyPage() {
                     )}
 
                     {primaryAlert && (
-                      <div className="mt-0.5 px-2.5 py-2 rounded-[var(--radius-sm)] bg-[var(--status-warn-soft)] text-xs text-[var(--status-warn)] flex items-start gap-2">
-                        {primaryAlert.isReplacementBus ? (
-                          <Bus size={14} strokeWidth={2} className="shrink-0 mt-0.5" aria-hidden="true" />
-                        ) : (
-                          <AlertTriangle size={14} strokeWidth={2} className="shrink-0 mt-0.5" aria-hidden="true" />
-                        )}
-                        <div className="min-w-0">
-                          <span className="font-semibold">{primaryAlert.title}</span>
+                      <Link
+                        to={`/stanje?alert=${encodeURIComponent(primaryAlert.id)}`}
+                        className="mt-0.5 px-2.5 py-1.5 rounded-[var(--radius-sm)] bg-[var(--status-warn-soft)] text-xs text-[var(--status-warn)] flex items-center justify-between gap-2 hover:opacity-90 transition-opacity"
+                      >
+                        <span className="inline-flex items-center gap-1.5 min-w-0">
+                          {primaryAlert.isReplacementBus ? (
+                            <Bus size={13} strokeWidth={2} className="shrink-0" aria-hidden="true" />
+                          ) : (
+                            <AlertTriangle size={13} strokeWidth={2} className="shrink-0" aria-hidden="true" />
+                          )}
+                          <span className="font-semibold truncate">
+                            {primaryAlert.isReplacementBus
+                              ? lang === 'hr'
+                                ? `Zamjenski autobus · ${primaryAlert.title}`
+                                : `Replacement bus · ${primaryAlert.title}`
+                              : primaryAlert.title}
+                          </span>
                           {primaryAlert.timeWindow && (
-                            <span className="mono opacity-90 ml-1.5">
+                            <span className="mono text-[11px] opacity-85 shrink-0 hidden sm:inline">
                               ({primaryAlert.timeWindow})
                             </span>
                           )}
-                          <p className="text-[var(--fg-muted)] m-0 mt-0.5 leading-snug">
-                            {primaryAlert.summary}
-                          </p>
-                        </div>
-                      </div>
+                        </span>
+                        <span className="inline-flex items-center gap-1 text-[11px] font-semibold shrink-0 underline-offset-2 hover:underline">
+                          <span>{lang === 'hr' ? 'Stanje' : 'Status'}</span>
+                          <ArrowRight size={11} strokeWidth={2} aria-hidden="true" />
+                        </span>
+                      </Link>
                     )}
                   </div>
 
@@ -1160,6 +1170,18 @@ export function JourneyPage() {
                       const isConfirmedReached = Boolean(
                         stop.confirmed && (isPassed || isCurrent),
                       );
+                      let prevConfirmedDelayMin: number | null = null;
+                      if (isConfirmedReached) {
+                        for (let p = sliceIdx - 1; p >= 0; p--) {
+                          const prevSt = legSliceEntries[p];
+                          if (prevSt.confirmed && (prevSt.status === 'passed' || prevSt.status === 'current')) {
+                            prevConfirmedDelayMin = prevSt.delayMin;
+                            break;
+                          }
+                        }
+                      }
+                      const confirmedSegmentDelta =
+                        prevConfirmedDelayMin !== null ? stop.delayMin - prevConfirmedDelayMin : null;
 
                       const shownEstMin = isLastInLeg
                         ? stop.estimatedArrMin
@@ -1347,12 +1369,21 @@ export function JourneyPage() {
                                 className="font-semibold"
                                 style={{ color: stopToneColor ?? 'var(--status-ok)' }}
                                 title={
-                                  lang === 'hr'
-                                    ? 'Potvrđen prolazak/dolazak iz HŽPP uživo podataka'
-                                    : 'Confirmed by live HŽPP telemetry'
+                                  confirmedSegmentDelta !== null && Math.abs(confirmedSegmentDelta) >= 2
+                                    ? lang === 'hr'
+                                      ? `Potvrđeno iz HŽPP uživo · promjena na dionici: ${confirmedSegmentDelta > 0 ? `+${confirmedSegmentDelta}` : confirmedSegmentDelta} min`
+                                      : `Confirmed by HŽPP live · segment change: ${confirmedSegmentDelta > 0 ? `+${confirmedSegmentDelta}` : confirmedSegmentDelta} min`
+                                    : lang === 'hr'
+                                      ? 'Potvrđen prolazak/dolazak iz HŽPP uživo podataka'
+                                      : 'Confirmed by live HŽPP telemetry'
                                 }
                               >
                                 ✓ {formatSignedDelay(stop.delayMin, lang)}
+                                {confirmedSegmentDelta !== null && Math.abs(confirmedSegmentDelta) >= 2 && (
+                                  <span className="ml-1 text-[10px] font-normal opacity-80">
+                                    ({confirmedSegmentDelta > 0 ? `+${confirmedSegmentDelta}` : `−${Math.abs(confirmedSegmentDelta)}`})
+                                  </span>
+                                )}
                               </span>
                             ) : stop.segmentSpeedKmh ? (
                               <span>{stop.segmentSpeedKmh} km/h</span>

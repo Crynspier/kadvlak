@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   AlertTriangle,
   Bus,
@@ -98,12 +98,28 @@ export function StatusPage() {
     clock,
   } = useApp();
 
+  const [searchParams] = useSearchParams();
+  const focusAlertParam = searchParams.get('alert');
+
   const [filter, setFilter] = useState<'all' | 'works' | 'daily'>('all');
   const [query, setQuery] = useState('');
 
   useDocumentTitle(lang === 'hr' ? 'Stanje u prometu' : 'Service status');
-  const [selectedAlertId, setSelectedAlertId] = useState<string | null>(null);
-  const [mobileMapAlertId, setMobileMapAlertId] = useState<string | null>(null);
+  const [selectedAlertId, setSelectedAlertId] = useState<string | null>(() => focusAlertParam);
+  const [mobileMapAlertId, setMobileMapAlertId] = useState<string | null>(() => focusAlertParam);
+
+  useEffect(() => {
+    if (!focusAlertParam) return;
+    setFilter('all');
+    setQuery('');
+    setSelectedAlertId(focusAlertParam);
+    setMobileMapAlertId(focusAlertParam);
+    const timer = window.setTimeout(() => {
+      const el = document.getElementById(`status-alert-${focusAlertParam}`);
+      el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 80);
+    return () => window.clearTimeout(timer);
+  }, [focusAlertParam, alerts.length]);
   const [isDesktop, setIsDesktop] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.matchMedia('(min-width: 1024px)').matches : true,
   );
@@ -586,8 +602,13 @@ export function StatusPage() {
               return (
                 <article
                   key={alert.id}
+                  id={`status-alert-${alert.id}`}
                   className={`hairline-row py-3.5 px-2 flex flex-col gap-2 transition-colors ${
                     isSelected ? 'bg-[var(--surface)]' : ''
+                  } ${
+                    focusAlertParam === alert.id
+                      ? 'ring-1 ring-[var(--status-warn)] rounded-[var(--radius-sm)]'
+                      : ''
                   }`}
                 >
                   <div className="flex flex-wrap items-start justify-between gap-2">

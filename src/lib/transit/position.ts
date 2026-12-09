@@ -463,6 +463,26 @@ export function computeTrainSnapshot(
   const stopTypicalDelta: number[] = new Array(trip.s.length).fill(0);
   let cumulativeLearnedDelta = learnedPriorDelay;
 
+  // Pre-collect official confirmed delay anchors along this trip so unstaffed halts
+  // sitting BETWEEN two confirmed stations (e.g. Rovišće between Sveti Ivan Žabno +13m and Bjelovar +6m)
+  // interpolate smoothly instead of dropping to 0 and jumping backwards in time!
+  const confirmedAnchors: Array<{ pos: number; delayMin: number }> = [];
+  if (isOfficialLiveSource) {
+    for (let k = 0; k < trip.s.length; k++) {
+      const st = bundle.stops[trip.s[k]];
+      const u = updateByStopId.get(st.id) ?? updateBySeq.get(k) ?? updateBySeq.get(k + 1);
+      if (u && typeof u.actualArrivalMin === 'number') {
+        confirmedAnchors.push({ pos: k, delayMin: u.actualArrivalMin - trip.a[k] });
+      } else if (u && typeof u.arrivalDelayMin === 'number') {
+        confirmedAnchors.push({ pos: k, delayMin: u.arrivalDelayMin });
+      } else if (k === hzppAnchorPos && live && live.delayMinutes !== null) {
+        confirmedAnchors.push({ pos: k, delayMin: live.delayMinutes });
+      } else if (live?.confirmedStops?.[st.id] && (effectiveAnchorPos < 0 || k <= effectiveAnchorPos)) {
+        confirmedAnchors.push({ pos: k, delayMin: live.confirmedStops[st.id].delayMin });
+      }
+    }
+  }
+
   for (let i = 0; i < trip.s.length; i++) {
     const stop = bundle.stops[trip.s[i]];
     const upd = updateByStopId.get(stop.id) ?? updateBySeq.get(i) ?? updateBySeq.get(i + 1);
@@ -497,14 +517,41 @@ export function computeTrainSnapshot(
         runningDelay = estArr - schedArr;
       }
     } else if (isBeforeAnchor) {
-      // Strictly before today's confirmed anchor: show ONLY real confirmed historical stops from today's trail,
-      // and leave unconfirmed earlier stops at clean scheduled times (never retroactively smear current delay!)
+      // Strictly before today's confirmed anchor:
+      // - Use real confirmed stops from today's trail directly
+      // - For unstaffed halts sitting BETWEEN two confirmed stations, smoothly interpolate delay so the
+      //   timeline stays physically monotonic (never jumping backwards in time!)
+      // - Before the very first confirmed stop, keep clean scheduled times (never smear backwards!)
       if (trailRec) {
         estArr = schedArr + trailRec.delayMin;
         runningDelay = trailRec.delayMin;
       } else {
-        estArr = schedArr;
-        runningDelay = 0;
+        let prevAnc: { pos: number; delayMin: number } | null = null;
+        let nextAnc: { pos: number; delayMin: number } | null = null;
+        for (const anc of confirmedAnchors) {
+          if (anc.pos < i) prevAnc = anc;
+          else if (anc.pos > i && !nextAnc) {
+            nextAnc = anc;
+            break;
+          }
+        }
+        if (prevAnc && nextAnc) {
+          const spanSched = Math.max(1, trip.a[nextAnc.pos] - trip.d[prevAnc.pos]);
+          const frac = Math.max(0, Math.min(1, (schedArr - trip.d[prevAnc.pos]) / spanSched));
+          const interpDelay = Math.round(
+            prevAnc.delayMin + (nextAnc.delayMin - prevAnc.delayMin) * frac,
+          );
+          estArr = schedArr + interpDelay;
+          if (i > 0) {
+            const minNextArr =
+              trip.a[i] > trip.d[i - 1] ? computedDep[i - 1] + 0.5 : computedDep[i - 1];
+            if (estArr < minNextArr) estArr = minNextArr;
+          }
+          runningDelay = estArr - schedArr;
+        } else {
+          estArr = schedArr;
+          runningDelay = 0;
+        }
       }
     } else if (trailRec && effectiveAnchorPos < 0) {
       runningDelay = trailRec.delayMin;
@@ -533,7 +580,13 @@ export function computeTrainSnapshot(
       runningDelay = upd.departureDelayMin;
       estDep = Math.max(estArr, schedDep + runningDelay);
     } else if (isBeforeAnchor) {
-      estDep = trailRec ? Math.max(estArr, schedDep + trailRec.delayMin) : schedDep;
+      if (trailRec) {
+        estDep = Math.max(estArr, schedDep + trailRec.delayMin);
+      } else if (runningDelay !== 0) {
+        estDep = Math.max(estArr, schedDep + runningDelay);
+      } else {
+        estDep = schedDep;
+      }
       runningDelay = 0;
     } else if (i === trip.s.length - 1) {
       // Final destination: preserve early or late arrival directly
@@ -566,7 +619,7 @@ export function computeTrainSnapshot(
       isBeforeAnchor
         ? trailRec
           ? trailRec.delayMin
-          : 0
+          : arrDelayHere
         : isPassingAnchor
           ? trailRec
             ? trailRec.delayMin

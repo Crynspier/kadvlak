@@ -1518,6 +1518,18 @@ export function TrainPage() {
                 const isAlight = Boolean(scopeRange && idx === scopeRange.endPos);
                 const isBusStop = busStopIds.has(stop.stopId);
                 const isConfirmedReached = Boolean(stop.confirmed && (isPassed || isCurrent));
+                let prevConfirmedDelayMin: number | null = null;
+                if (isConfirmedReached) {
+                  for (let p = idx - 1; p >= 0; p--) {
+                    const prevSt = snapshot.timeline[p];
+                    if (prevSt.confirmed && (prevSt.status === 'passed' || prevSt.status === 'current')) {
+                      prevConfirmedDelayMin = prevSt.delayMin;
+                      break;
+                    }
+                  }
+                }
+                const confirmedSegmentDelta =
+                  prevConfirmedDelayMin !== null ? stop.delayMin - prevConfirmedDelayMin : null;
 
                 const shownEstMin = isFinalStop ? stop.estimatedArrMin : stop.estimatedDepMin;
                 const shownSchedMin = isFinalStop ? stop.scheduledArrMin : stop.scheduledDepMin;
@@ -1688,16 +1700,27 @@ export function TrainPage() {
                               color: stopToneColor,
                               backgroundColor: `${stopToneColor}1F`,
                             }}
-                            title={lang === 'hr' ? 'Službeno potvrđeno (HŽPP)' : 'Officially confirmed (HŽPP)'}
+                            title={
+                              confirmedSegmentDelta !== null && Math.abs(confirmedSegmentDelta) >= 2
+                                ? lang === 'hr'
+                                  ? `Službeno potvrđeno (HŽPP) · promjena od zadnje potvrde: ${confirmedSegmentDelta > 0 ? `+${confirmedSegmentDelta}` : confirmedSegmentDelta} min`
+                                  : `Officially confirmed (HŽPP) · change since last confirmation: ${confirmedSegmentDelta > 0 ? `+${confirmedSegmentDelta}` : confirmedSegmentDelta} min`
+                                : lang === 'hr'
+                                  ? 'Službeno potvrđeno (HŽPP)'
+                                  : 'Officially confirmed (HŽPP)'
+                            }
                           >
                             ✓{' '}
                             {stop.delayMin === 0
-                              ? lang === 'hr'
-                                ? '0m'
-                                : '0m'
+                              ? '0m'
                               : stop.delayMin > 0
                                 ? `+${stop.delayMin}m`
                                 : `${stop.delayMin}m`}
+                            {confirmedSegmentDelta !== null && Math.abs(confirmedSegmentDelta) >= 2 && (
+                              <span className="ml-1 opacity-75 font-normal">
+                                ({confirmedSegmentDelta > 0 ? `+${confirmedSegmentDelta}` : `−${Math.abs(confirmedSegmentDelta)}`})
+                              </span>
+                            )}
                           </span>
                         )}
                         {isBusStop && (

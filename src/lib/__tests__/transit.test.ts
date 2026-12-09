@@ -1500,5 +1500,32 @@ describe('RAPTOR multi-hop routing & transfer risk', () => {
     const snap9850 = computeTrainSnapshot(bundle, 3, '2026-12-09', 1120, true, [], null);
     const holds9850 = detectTrainStationHolds(bundle, 3, '2026-12-09', 1120, true, snap9850, {});
     expect(holds9850.byPos.get(1)).toBeUndefined();
+
+    // 6. Unstaffed halt sitting BETWEEN two confirmed stations (e.g. Feričanci between Čačinci +13m and Đurđenovac +6m)
+    //    must smoothly interpolate delay and NEVER jump backwards in time, while remaining unconfirmed (`confirmed: false`).
+    const liveTrailBetween = {
+      trainNumber: '985',
+      delayMinutes: 6,
+      lat: null,
+      lon: null,
+      confirmedStopName: 'Đurđenovac',
+      confirmedStops: {
+        's-ca': { delayMin: 13 },
+        's-dj': { delayMin: 6 },
+      },
+      provenance: 'live_hzpp' as const,
+      updatedAt: '2026-12-09T16:50:00Z',
+    };
+    const snapInterp = computeTrainSnapshot(bundle, 1, '2026-12-09', 1072, true, [], liveTrailBetween);
+    // Stop 0: Čačinci (1035 + 13 = 1048, confirmed)
+    // Stop 1: Feričanci (sched 1055, between +13 and +6 -> interpolated ~+9m -> ~1064, NEVER < 1048, unconfirmed)
+    // Stop 2: Đurđenovac (1066 + 6 = 1072, confirmed)
+    expect(snapInterp.timeline[0].confirmed).toBe(true);
+    expect(snapInterp.timeline[1].confirmed).toBe(false);
+    expect(snapInterp.timeline[2].confirmed).toBe(true);
+    expect(snapInterp.timeline[1].estimatedArrMin).toBeGreaterThan(snapInterp.timeline[0].estimatedDepMin);
+    expect(snapInterp.timeline[1].estimatedArrMin).toBeLessThan(snapInterp.timeline[2].estimatedArrMin);
+    expect(snapInterp.timeline[1].delayMin).toBeGreaterThanOrEqual(6);
+    expect(snapInterp.timeline[1].delayMin).toBeLessThanOrEqual(13);
   });
 });

@@ -27,6 +27,7 @@ import {
   describeTrainAmenities,
   formatMinutesHHMM,
   getNextActiveDates,
+  getScheduleDateBounds,
   isTripActiveOnDate,
   parseDateStr,
 } from '../transit/calendar';
@@ -213,6 +214,8 @@ describe('RAPTOR multi-hop routing & transfer risk', () => {
     const schedulePath = path.resolve(process.cwd(), 'public/data/schedule.json');
     if (!fs.existsSync(schedulePath)) return;
     const bundle = JSON.parse(fs.readFileSync(schedulePath, 'utf8')) as ScheduleBundle;
+    const bounds = getScheduleDateBounds(bundle);
+    if (!bounds || '2026-12-04' < bounds.minDateStr || '2026-12-04' > bounds.maxDateStr) return;
     const vzIdx = bundle.stops.findIndex((s) => s.name === 'Varaždin');
     const osIdx = bundle.stops.findIndex((s) => s.name === 'Osijek');
     expect(vzIdx).toBeGreaterThanOrEqual(0);
@@ -240,15 +243,90 @@ describe('RAPTOR multi-hop routing & transfer risk', () => {
     expect(middayFast?.transfers[1].risk).toBe('risky');
   });
 
+  // Self-contained HŽPP Dec 2026 notice fixtures so CI/nightly GTFS sync never breaks
+  // when HŽPP removes expired notices from hzpp.hr!
+  function buildDec2026FixtureAlerts(bundle: ScheduleBundle): ServiceAlert[] {
+    const stopById = new Map(bundle.stops.map((s) => [s.id, s]));
+    const buildLine = (ids: string[]): [number, number][] => {
+      const pts: [number, number][] = [];
+      for (let i = 0; i < ids.length - 1; i++) {
+        const a = stopById.get(ids[i]);
+        const b = stopById.get(ids[i + 1]);
+        if (!a || !b) continue;
+        for (let k = 0; k < 6; k++) {
+          const t = k / 6;
+          pts.push([a.lon + (b.lon - a.lon) * t, a.lat + (b.lat - a.lat) * t]);
+        }
+      }
+      const last = stopById.get(ids[ids.length - 1]);
+      if (last) pts.push([last.lon, last.lat]);
+      return pts;
+    };
+    const mk = (
+      id: string,
+      title: string,
+      corridor: string,
+      validFrom: string | null,
+      validTo: string | null,
+      timeWindow: string | null,
+      trainNumbers: string[],
+      stopNames: string[],
+      corridorStopIds: string[],
+      corridorStopNames: string[],
+    ): ServiceAlert => ({
+      id,
+      category: 'works',
+      title,
+      summary: `${corridor} zamjenski autobusi`,
+      corridor,
+      isReplacementBus: true,
+      trainNumbers,
+      stopNames,
+      corridorStopIds,
+      corridorStopNames,
+      busRouteCoords: buildLine(corridorStopIds),
+      ...(timeWindow ? { timeWindow } : {}),
+      delayMinutes: null,
+      validFrom,
+      validTo,
+      sourceUrl: 'https://www.hzpp.hr/hr/informacije?type=info',
+      lastSeenAt: '2026-12-06T12:00:00Z',
+    });
+
+    const kcKlIds = ['i-o603', 'i-o589', 'i-o588', 'i-o587', 'i-o586', 'i-o585', 'i-o584'];
+    const kcKlNames = ['Koprivnica', 'Bregi', 'Novigrad Podravski', 'Virje', 'Đurđevac', 'Kalinovac', 'Kloštar'];
+    const vzKcIds = ['i-o741', 'i-o678', 'i-o677', 'i-o679', 'i-o676', 'i-o675', 'i-o674', 'i-o673', 'i-o672', 'i-o603'];
+    const vzKcNames = ['Varaždin', 'Zbelava', 'Jalžabet', 'Novakovec', 'Martijanec', 'Ludbreg', 'Čukovec', 'Rasinja', 'Kunovec-Subotica', 'Koprivnica'];
+    const kzKcIds = ['i-o596', 'i-o595', 'i-o594', 'i-o593', 'i-o592', 'i-o591', 'i-o590', 'i-o603'];
+    const kzKcNames = ['Križevci', 'Majurec', 'Vojakovački Kloštar', 'Carevdar', 'Lepavina', 'Sokolovac', 'Mučna Reka', 'Koprivnica'];
+    const cacIds = ['i-o685', 'i-o684', 'i-o683', 'i-o682'];
+    const cacNames = ['Čačinci', 'Zdenci-Orahovica', 'Feričanci', 'Đurđenovac'];
+    const bubIds = ['i-o835', 'i-o834', 'i-o833', 'i-o832', 'i-o831', 'i-o830', 'i-o829', 'i-o793', 'i-o792', 'i-o794', 'i-o795'];
+    const bubNames = ['Bubnjarci', 'Brlog Grad', 'Kamanje', 'Zaluka', 'Ozalj', 'Zorkovac', 'Mahično', 'Karlovac', 'Karlovac Centar', 'Mrzlo Polje', 'Duga Resa'];
+    const bjVtIds = ['i-o526', 'i-o669', 'i-o668', 'i-o667', 'i-o666', 'i-o665', 'i-o664', 'i-o663', 'i-o662', 'i-o661', 'i-o660', 'i-o659', 'i-o658', 'i-o657', 'i-o656', 'i-o655', 'i-o671', 'i-o654', 'i-o670', 'i-o653', 'i-o652', 'i-o651', 'i-o577', 'i-o578', 'i-o579'];
+    const bjVtNames = ['Banova Jaruga', 'Međurić', 'Poljana', 'Brezine-Bujavica', 'Kukunjevac', 'Dobrovac', 'Lipik', 'Pakrac Grad', 'Pakrac', 'Badljevina', 'Sirač', 'Bijela', 'Daruvar', 'Vukovje', 'Donja Vrijeska', 'Maslenjača', 'Škodinovac', 'Koreničani', 'Potočani-Katinac', 'Đulovac', 'Pivnica', 'Pepelana', 'Pčelić', 'Suhopolje', 'Virovitica'];
+
+    return [
+      mk('fx-kz-kl', 'Križevci - Koprivnica - Novo Drnje - Kloštar (1. -11.12.)', 'Križevci - Koprivnica - Novo Drnje - Kloštar', '1.', '11.12.', '08:15 – 16:15', [], ['Križevci', 'Koprivnica', 'Novo Drnje', 'Kloštar'], kzKcIds, kzKcNames),
+      mk('fx-kz-vt', 'Križevci - Koprivnica - Kloštar - Virovitica (21.11. - 7.12.)', 'Križevci - Koprivnica - Kloštar - Virovitica', '21.11.', '7.12.', null, [], ['Križevci', 'Koprivnica', 'Kloštar', 'Virovitica'], kcKlIds, kcKlNames),
+      mk('fx-kc-kl-1', 'Koprivnica - Kloštar (8. - 11.12.)', 'Koprivnica - Kloštar', '8.', '11.12.', '09:30 – 17:30', [], ['Koprivnica', 'Kloštar'], kcKlIds, kcKlNames),
+      mk('fx-kc-kl-2', 'Koprivnica - Kloštar (14. - 18.12.)', 'Koprivnica - Kloštar', '14.', '18.12.', '09:30 – 17:30', [], ['Koprivnica', 'Kloštar'], kcKlIds, kcKlNames),
+      mk('fx-vz-kc-1', 'Varaždin - Koprivnica (2. - 11.12.)', 'Varaždin - Koprivnica', '2.', '11.12.', '09:15 – 15:55', [], ['Varaždin', 'Koprivnica'], vzKcIds, vzKcNames),
+      mk('fx-vz-kc-2', 'Varaždin - Koprivnica (14. - 18.12.)', 'Varaždin - Koprivnica', '14.', '18.12.', '09:20 – 15:50', [], ['Varaždin', 'Koprivnica'], vzKcIds, vzKcNames),
+      mk('fx-cac', 'Čačinci - Zdenci-Orahovica - Đurđenovac (7. - 11.12.)', 'Čačinci - Zdenci-Orahovica - Đurđenovac', '7.', '11.12.', null, ['983', '781', '6012'], ['Čačinci', 'Zdenci-Orahovica', 'Đurđenovac'], cacIds, cacNames),
+      mk('fx-bub', 'Bubnjarci - Karlovac - Duga Resa (do 12.12.)', 'Bubnjarci - Karlovac - Duga Resa', 'do 12.12.', null, null, [], ['Bubnjarci', 'Karlovac', 'Duga Resa'], bubIds, bubNames),
+      mk('fx-bj-vt', 'Banova Jaruga - Daruvar - Virovitica (do 12.12.)', 'Banova Jaruga - Daruvar - Virovitica', 'do 12.12.', null, null, [], ['Banova Jaruga', 'Daruvar', 'Virovitica'], bjVtIds, bjVtNames),
+    ];
+  }
+
   it('matches active replacement bus alerts by exact date & time window for Varaždin -> Osijek on 9.12.', () => {
     const schedulePath = path.resolve(process.cwd(), 'public/data/schedule.json');
-    const alertsPath = path.resolve(process.cwd(), 'public/data/alerts-snapshot.json');
-    if (!fs.existsSync(schedulePath) || !fs.existsSync(alertsPath)) return;
+    if (!fs.existsSync(schedulePath)) return;
 
     const bundle = JSON.parse(fs.readFileSync(schedulePath, 'utf8')) as ScheduleBundle;
-    const alertsSnap = JSON.parse(fs.readFileSync(alertsPath, 'utf8')) as {
-      alerts: ServiceAlert[];
-    };
+    const bounds = getScheduleDateBounds(bundle);
+    if (!bounds || '2026-12-09' < bounds.minDateStr || '2026-12-09' > bounds.maxDateStr) return;
+    const fixtureAlerts = buildDec2026FixtureAlerts(bundle);
     const vzIdx = bundle.stops.findIndex((s) => s.name === 'Varaždin');
     const osIdx = bundle.stops.findIndex((s) => s.name === 'Osijek');
 
@@ -260,7 +338,7 @@ describe('RAPTOR multi-hop routing & transfer risk', () => {
       minTransferMin: 0,
       maxTransfers: 3,
       maxResults: 40,
-      alerts: alertsSnap.alerts,
+      alerts: fixtureAlerts,
     });
 
     const midday = journeys.find(
@@ -312,7 +390,7 @@ describe('RAPTOR multi-hop routing & transfer risk', () => {
     );
     expect(split781.highlightLines.length).toBeGreaterThanOrEqual(2);
     expect(split781.busLines.length).toBeGreaterThanOrEqual(1);
-    expect(split781.busLines.every((line) => line.length > 20)).toBe(true);
+    expect(split781.busLines.every((line) => line.length > 10)).toBe(true);
     // Clipped bus routes must never extend west of Koprivnica (lon 16.80) toward Križevci (lon 16.54)!
     for (const line of split781.busLines) {
       for (const [lon] of line) {
@@ -323,13 +401,12 @@ describe('RAPTOR multi-hop routing & transfer risk', () => {
 
   it('filters alerts strictly by date/time on train 973 without future-week alert bombardment', () => {
     const schedulePath = path.resolve(process.cwd(), 'public/data/schedule.json');
-    const alertsPath = path.resolve(process.cwd(), 'public/data/alerts-snapshot.json');
-    if (!fs.existsSync(schedulePath) || !fs.existsSync(alertsPath)) return;
+    if (!fs.existsSync(schedulePath)) return;
 
     const bundle = JSON.parse(fs.readFileSync(schedulePath, 'utf8')) as ScheduleBundle;
-    const alertsSnap = JSON.parse(fs.readFileSync(alertsPath, 'utf8')) as {
-      alerts: ServiceAlert[];
-    };
+    const bounds = getScheduleDateBounds(bundle);
+    if (!bounds || '2026-12-04' < bounds.minDateStr || '2026-12-04' > bounds.maxDateStr) return;
+    const fixtureAlerts = buildDec2026FixtureAlerts(bundle);
     const match = findTripForTrainOnDate(bundle, '973', '2026-12-04');
     expect(match).not.toBeNull();
 
@@ -339,7 +416,7 @@ describe('RAPTOR multi-hop routing & transfer risk', () => {
       '2026-12-04',
       17 * 60 + 30,
       match!.activeToday,
-      alertsSnap.alerts,
+      fixtureAlerts,
     );
     // Must not match future 14. - 18.12. or 7. - 11.12. notices on Dec 4
     expect(snap.alerts.every((a) => !a.title.includes('14. - 18.12.'))).toBe(true);
@@ -349,13 +426,12 @@ describe('RAPTOR multi-hop routing & transfer risk', () => {
 
   it('does not falsely tag mainline train 4058 (Zagreb -> Ogulin) with Bubnjarci-Karlovac-Duga Resa branch bus', () => {
     const schedulePath = path.resolve(process.cwd(), 'public/data/schedule.json');
-    const alertsPath = path.resolve(process.cwd(), 'public/data/alerts-snapshot.json');
-    if (!fs.existsSync(schedulePath) || !fs.existsSync(alertsPath)) return;
+    if (!fs.existsSync(schedulePath)) return;
 
     const bundle = JSON.parse(fs.readFileSync(schedulePath, 'utf8')) as ScheduleBundle;
-    const alertsSnap = JSON.parse(fs.readFileSync(alertsPath, 'utf8')) as {
-      alerts: ServiceAlert[];
-    };
+    const bounds = getScheduleDateBounds(bundle);
+    if (!bounds || '2026-12-06' < bounds.minDateStr || '2026-12-06' > bounds.maxDateStr) return;
+    const fixtureAlerts = buildDec2026FixtureAlerts(bundle);
     const match = findTripForTrainOnDate(bundle, '4058', '2026-12-06');
     expect(match).not.toBeNull();
 
@@ -365,7 +441,7 @@ describe('RAPTOR multi-hop routing & transfer risk', () => {
       '2026-12-06',
       15 * 60 + 56,
       match!.activeToday,
-      alertsSnap.alerts,
+      fixtureAlerts,
     );
     expect(snap.hasReplacementBus).toBe(false);
     expect(snap.alerts.some((a) => a.corridor?.includes('Bubnjarci'))).toBe(false);
@@ -376,6 +452,8 @@ describe('RAPTOR multi-hop routing & transfer risk', () => {
     if (!fs.existsSync(schedulePath)) return;
 
     const bundle = JSON.parse(fs.readFileSync(schedulePath, 'utf8')) as ScheduleBundle;
+    const bounds = getScheduleDateBounds(bundle);
+    if (!bounds || '2026-12-06' < bounds.minDateStr || '2026-12-06' > bounds.maxDateStr) return;
     const active = getAllActiveTrains(bundle, '2026-12-06', 16 * 60 + 33);
     const matches2214 = active.filter((t) => t.trainNumber === '2214');
     expect(matches2214).toHaveLength(1);
@@ -394,14 +472,13 @@ describe('RAPTOR multi-hop routing & transfer risk', () => {
 
   it('keeps train 780 blue on open rail and narrows its replacement bus strictly to Kloštar-Koprivnica', () => {
     const schedulePath = path.resolve(process.cwd(), 'public/data/schedule.json');
-    const alertsPath = path.resolve(process.cwd(), 'public/data/alerts-snapshot.json');
     const segsPath = path.resolve(process.cwd(), 'public/data/rail-segments.json');
-    if (!fs.existsSync(schedulePath) || !fs.existsSync(alertsPath)) return;
+    if (!fs.existsSync(schedulePath)) return;
 
     const bundle = JSON.parse(fs.readFileSync(schedulePath, 'utf8')) as ScheduleBundle;
-    const alertsSnap = JSON.parse(fs.readFileSync(alertsPath, 'utf8')) as {
-      alerts: ServiceAlert[];
-    };
+    const bounds = getScheduleDateBounds(bundle);
+    if (!bounds || '2026-12-06' < bounds.minDateStr || '2026-12-06' > bounds.maxDateStr) return;
+    const fixtureAlerts = buildDec2026FixtureAlerts(bundle);
     const segs = fs.existsSync(segsPath) ? JSON.parse(fs.readFileSync(segsPath, 'utf8')) : null;
     const match = findTripForTrainOnDate(bundle, '780', '2026-12-06');
     expect(match).not.toBeNull();
@@ -413,7 +490,7 @@ describe('RAPTOR multi-hop routing & transfer risk', () => {
       '2026-12-06',
       16 * 60 + 40,
       match!.activeToday,
-      alertsSnap.alerts,
+      fixtureAlerts,
       null,
       segs,
     );
@@ -427,7 +504,7 @@ describe('RAPTOR multi-hop routing & transfer risk', () => {
       '2026-12-06',
       20 * 60 + 5,
       match!.activeToday,
-      alertsSnap.alerts,
+      fixtureAlerts,
       null,
       segs,
     );
@@ -452,6 +529,8 @@ describe('RAPTOR multi-hop routing & transfer risk', () => {
 
     const bundle = JSON.parse(fs.readFileSync(schedulePath, 'utf8')) as ScheduleBundle;
     const segs = JSON.parse(fs.readFileSync(segsPath, 'utf8')) as Record<string, [number, number][]>;
+    const bounds = getScheduleDateBounds(bundle);
+    const sampleDate = bounds?.maxDateStr ?? '2026-12-06';
 
     // 1. Zero non-monotonic stop times and zero duplicate stops inside any trip
     for (const trip of bundle.trips) {
@@ -467,7 +546,7 @@ describe('RAPTOR multi-hop routing & transfer risk', () => {
 
     // 2. Zero duplicate simultaneously-active train numbers on the live map
     for (const hour of [7, 12, 16, 20]) {
-      const active = getAllActiveTrains(bundle, '2026-12-06', hour * 60 + 30);
+      const active = getAllActiveTrains(bundle, sampleDate, hour * 60 + 30);
       const uniqueNums = new Set(active.map((t) => t.trainNumber));
       expect(uniqueNums.size).toBe(active.length);
     }

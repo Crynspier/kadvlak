@@ -360,7 +360,7 @@ function registerTrainHeadingIcons(map: maplibregl.Map, isDark: boolean) {
   const pal = getPunctualityPalette(isDark);
   const outerOutline = isDark ? '#0B0D11' : '#FFFFFF';
   const innerOutline = isDark ? '#F8FAFC' : '#0F172A';
-  const size = 64; // 2x Retina canvas -> 32x32 CSS px
+  const size = 72; // 2x Retina canvas -> 36x36 CSS px, centered on train dot at (36, 36)
 
   for (const [tone, fillColor] of Object.entries(pal)) {
     const iconId = `train-nose-${tone}`;
@@ -371,35 +371,36 @@ function registerTrainHeadingIcons(map: maplibregl.Map, isDark: boolean) {
     const ctx = canvas.getContext('2d');
     if (!ctx) continue;
 
-    // Mathematically symmetric rounded navigation dart pointing North (0 deg), centered at (32, 32):
-    // Apex (32, 9), Right wing (51, 51), Concave tail notch (32, 40), Left wing (13, 51)
-    const traceArrow = () => {
+    // Mathematically symmetric rounded chevron floating right ahead of the train circle dot.
+    // Train circle sits at (36, 36) with ~11px radius on 2x canvas; chevron sits ahead at y = 4..20.
+    // Vertices (exact mirror around x = 36): Apex (36, 4), Right (49, 20), Notch (36, 15), Left (23, 20)
+    const traceChevron = () => {
       ctx.beginPath();
-      ctx.moveTo(22.5, 30);
-      ctx.arcTo(32, 9, 51, 51, 4.5);
-      ctx.arcTo(51, 51, 32, 40, 4.5);
-      ctx.arcTo(32, 40, 13, 51, 5.5);
-      ctx.arcTo(13, 51, 32, 9, 4.5);
+      ctx.moveTo(29.5, 12);
+      ctx.arcTo(36, 4, 49, 20, 2.6);
+      ctx.arcTo(49, 20, 36, 15, 2.6);
+      ctx.arcTo(36, 15, 23, 20, 3.4);
+      ctx.arcTo(23, 20, 36, 4, 2.6);
       ctx.closePath();
     };
 
     ctx.lineJoin = 'round';
     ctx.lineCap = 'round';
 
-    // 1. Outer contrast halo separating the arrow cleanly from blue/amber/teal route lines
-    traceArrow();
-    ctx.lineWidth = 8.5;
+    // 1. Outer contrast halo separating the chevron cleanly from blue/amber/teal route lines
+    traceChevron();
+    ctx.lineWidth = 6.4;
     ctx.strokeStyle = outerOutline;
     ctx.stroke();
 
     // 2. Crisp high-contrast inner rim
-    traceArrow();
-    ctx.lineWidth = 3.6;
+    traceChevron();
+    ctx.lineWidth = 2.6;
     ctx.strokeStyle = innerOutline;
     ctx.stroke();
 
-    // 3. Punctuality status fill
-    traceArrow();
+    // 3. Punctuality status fill matching the train dot
+    traceChevron();
     ctx.fillStyle = fillColor;
     ctx.fill();
 
@@ -972,7 +973,7 @@ export function RailMap({
       filter: ['==', ['get', 'hasBearing'], 1],
       layout: {
         'icon-image': ['get', 'noseIcon'],
-        'icon-size': ['case', ['==', ['get', 'isSelected'], 1], 0.92, 0.7],
+        'icon-size': ['case', ['==', ['get', 'isSelected'], 1], 1.18, 0.92],
         'icon-rotate': ['get', 'bearing'],
         'icon-rotation-alignment': 'map',
         'icon-pitch-alignment': 'map',
@@ -984,7 +985,6 @@ export function RailMap({
       id: 'active-trains-dots',
       type: 'circle',
       source: 'active-trains',
-      filter: ['==', ['get', 'hasBearing'], 0],
       paint: {
         'circle-radius': ['case', ['==', ['get', 'isSelected'], 1], 8.2, 5.6],
         'circle-color': [

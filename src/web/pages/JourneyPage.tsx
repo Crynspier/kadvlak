@@ -98,13 +98,16 @@ function formatCountdownMin(minutes: number, lang: 'hr' | 'en'): string {
   return m > 0 ? `in ${h}h ${m}m` : `in ${h}h`;
 }
 
-function formatExactCountdown(remainingMinutes: number): string {
+function formatExactCountdown(remainingMinutes: number, lang: 'hr' | 'en'): string {
   const totalSec = Math.max(0, Math.floor(remainingMinutes * 60));
   const h = Math.floor(totalSec / 3600);
   const m = Math.floor((totalSec % 3600) / 60);
   const s = totalSec % 60;
   const pad = (n: number) => String(n).padStart(2, '0');
-  return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
+  const prefix = lang === 'hr' ? 'za ' : 'in ';
+  if (h > 0) return `${prefix}${h}h ${pad(m)}m ${pad(s)}s`;
+  if (m > 0) return `${prefix}${m}m ${pad(s)}s`;
+  return `${prefix}${s}s`;
 }
 
 export function JourneyPage() {
@@ -744,8 +747,8 @@ export function JourneyPage() {
                   <Timer size={16} strokeWidth={2} className="text-[#14B8A6] shrink-0" aria-hidden="true" />
                   <span>
                     {effectiveNowMin < activeTransfer.livePickupArrMin
-                      ? formatExactCountdown(activeTransfer.livePickupArrMin - effectiveNowMin)
-                      : formatExactCountdown(activeTransfer.liveDepMin - effectiveNowMin)}
+                      ? formatExactCountdown(activeTransfer.livePickupArrMin - effectiveNowMin, lang)
+                      : formatExactCountdown(activeTransfer.liveDepMin - effectiveNowMin, lang)}
                   </span>
                 </div>
                 <div className="text-xs text-[var(--fg-muted)] mt-0.5 truncate">
@@ -893,14 +896,6 @@ export function JourneyPage() {
                 <ExternalLink size={12} strokeWidth={1.75} aria-hidden="true" />
               </Link>
             </div>
-          )}
-
-          {approachLines.length > 0 && (
-            <p className="text-xs text-[var(--fg-muted)] m-0 leading-relaxed">
-              {lang === 'hr'
-                ? 'Tirkizna linija pokazuje preostali put vlaka na koji presjedaš — skraćuje se uživo dok se vlak približava kolodvoru presjedanja.'
-                : 'Teal line shows the remaining approach of your connecting train — it shortens live as the train nears your transfer station.'}
-            </p>
           )}
         </section>
 
@@ -1428,9 +1423,13 @@ export function JourneyPage() {
                           >
                             {transferAfter.liveWaitMin >= 0
                               ? `~${transferAfter.liveWaitMin} min`
-                              : lang === 'hr'
-                                ? 'Propušteno'
-                                : 'Missed'}
+                              : isToday && effectiveNowMin < transferAfter.liveDepMin
+                                ? lang === 'hr'
+                                  ? `${transferAfter.liveWaitMin} min`
+                                  : `${transferAfter.liveWaitMin} min`
+                                : lang === 'hr'
+                                  ? 'Propušteno'
+                                  : 'Missed'}
                           </div>
                         </div>
 
@@ -1470,7 +1469,7 @@ export function JourneyPage() {
                         const remainingMin = arrivingStill
                           ? transferAfter.livePickupArrMin - effectiveNowMin
                           : transferAfter.liveDepMin - effectiveNowMin;
-                        const countdownText = formatExactCountdown(remainingMin);
+                        const countdownText = formatExactCountdown(remainingMin, lang);
                         return (
                           <div className="rounded-[var(--radius-sm)] bg-[#14B8A6]/10 border border-[#14B8A6]/35 px-3 py-2.5 flex flex-col gap-1.5">
                             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -1484,11 +1483,11 @@ export function JourneyPage() {
                                 <span>
                                   {arrivingStill
                                     ? lang === 'hr'
-                                      ? `Dolazak ${transferAfter.outgoingCategory} ${transferAfter.outgoingTrainNumber} u ${transferAfter.stationName}:`
-                                      : `${transferAfter.outgoingCategory} ${transferAfter.outgoingTrainNumber} arrives at ${transferAfter.stationName} in:`
+                                      ? `${transferAfter.outgoingCategory} ${transferAfter.outgoingTrainNumber} stiže u ${transferAfter.stationName} (${formatMinutesHHMM(transferAfter.livePickupArrMin)})`
+                                      : `${transferAfter.outgoingCategory} ${transferAfter.outgoingTrainNumber} arrives at ${transferAfter.stationName} (${formatMinutesHHMM(transferAfter.livePickupArrMin)})`
                                     : lang === 'hr'
-                                      ? `${transferAfter.outgoingCategory} ${transferAfter.outgoingTrainNumber} je u kolodvoru · polazak za:`
-                                      : `${transferAfter.outgoingCategory} ${transferAfter.outgoingTrainNumber} at station · departs in:`}
+                                      ? `${transferAfter.outgoingCategory} ${transferAfter.outgoingTrainNumber} u kolodvoru · polazak (${formatMinutesHHMM(transferAfter.liveDepMin)})`
+                                      : `${transferAfter.outgoingCategory} ${transferAfter.outgoingTrainNumber} at station · departs (${formatMinutesHHMM(transferAfter.liveDepMin)})`}
                                 </span>
                               </span>
 

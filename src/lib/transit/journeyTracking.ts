@@ -59,6 +59,8 @@ export interface LiveTransferMetrics {
   outgoingDepartedConfirmedStopName: string | null;
   /** Factual departure state separating confirmed departure ("Prošao") from a possible connection hold ("Čeka vezu?") */
   outgoingDepartureStatus: OutgoingDepartureStatus;
+  /** True when two distinct rail branches merge into this junction with a timed layover (e.g. Koprivnica + Bjelovar at Kloštar) */
+  isJunctionFeederConnection: boolean;
   scheduledWaitMin: number;
   liveWaitMin: number;
   liveRisk: TransferRiskLevel;
@@ -290,6 +292,26 @@ export function computeLiveTransferMetrics(
       (outgoingDepartedConfirmedStopName !== null || outgoingSnap.runState === 'finished'),
   );
 
+  // Detect timed junction feeder connections where two distinct rail branches merge at this transfer station
+  // (e.g. Koprivnica->Kloštar 2350 merging into Zagreb/Bjelovar->Osijek 985 with a 6-min scheduled layover).
+  const incomingBeforeIds = new Set(
+    incomingSnap.timeline
+      .slice(Math.max(0, incomingAlightPos - 12), incomingAlightPos)
+      .map((s) => s.stopId),
+  );
+  const outgoingAroundIds = [
+    ...outgoingSnap.timeline.slice(Math.max(0, outgoingBoardPos - 12), outgoingBoardPos),
+    ...outgoingSnap.timeline.slice(outgoingBoardPos + 1, outgoingBoardPos + 13),
+  ].map((s) => s.stopId);
+  const distinctMergingBranch =
+    incomingBeforeIds.size > 0 &&
+    outgoingBoardPos > 0 &&
+    !outgoingAroundIds.some((id) => incomingBeforeIds.has(id));
+  const outgoingScheduledDwell = Math.max(0, scheduledDepMin - scheduledPickupArrMin);
+  const isJunctionFeederConnection = Boolean(
+    distinctMergingBranch && outgoingScheduledDwell >= 4 && scheduledWaitMin <= 15,
+  );
+
   let outgoingDepartureStatus: OutgoingDepartureStatus = 'scheduled';
   if (!isToday) {
     outgoingDepartureStatus =
@@ -304,11 +326,13 @@ export function computeLiveTransferMetrics(
     outgoingDepartureStatus = 'at_station';
   } else {
     // Scheduled/estimated departure minute passed, but HŽPP has NOT confirmed the train at any downstream station yet.
-    // If the incoming train/bus is arriving within a realistic HŽPP junction hold window (~15 min), flag as possibly holding.
+    // Junction branch connections (especially with replacement buses) commonly hold longer (~20-25 min).
+    const maxHoldOverlap = isJunctionFeederConnection || affectedByBus ? -25 : -15;
+    const maxHoldPastDep = isJunctionFeederConnection || affectedByBus ? 22 : 12;
     const withinHoldWindow =
-      liveWaitMin >= -15 &&
+      liveWaitMin >= maxHoldOverlap &&
       liveWaitMin < 2 &&
-      nowMin <= Math.max(liveArrMin + 5, liveDepMin + 12);
+      nowMin <= Math.max(liveArrMin + 5, liveDepMin + maxHoldPastDep);
     outgoingDepartureStatus = withinHoldWindow ? 'possibly_holding' : 'departed_estimated';
   }
 
@@ -350,6 +374,7 @@ export function computeLiveTransferMetrics(
     outgoingDepartedConfirmed,
     outgoingDepartedConfirmedStopName,
     outgoingDepartureStatus,
+    isJunctionFeederConnection,
     scheduledWaitMin,
     liveWaitMin,
     liveRisk,

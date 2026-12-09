@@ -7,6 +7,7 @@ export type StationHoldReason =
   | 'crossing'
   | 'live_crossing'
   | 'overtake'
+  | 'junction_connection'
   | 'early_hold'
   | 'scheduled_dwell';
 
@@ -117,6 +118,18 @@ const DOUBLE_TRACK_SLAVONIA_CORRIDOR = new Set([
 function normStopName(name: string): string {
   return name.trim().toLowerCase().replace(/\s+/g, ' ');
 }
+
+// Major multi-platform urban hubs where unrelated suburban trains arrive constantly
+// from every direction (not single-junction timed branch transfers like Kloštar/Perković/Zabok).
+const MAJOR_HUB_EXCLUDE_JUNCTION = new Set([
+  'zagreb glavni kolodvor',
+  'zagreb zapadni kolodvor',
+  'sesvete',
+  'maksimir',
+  'zaprešić',
+  'dugo selo',
+  'vinkovci',
+]);
 
 function isDoubleTrackAhead(stopNameA: string, stopNameB: string): boolean {
   const a = normStopName(stopNameA);
@@ -360,12 +373,14 @@ export function detectTrainStationHolds(
     const isPassingStation = passingStops.has(sIdx);
     const visits = visitsByStop.get(sIdx) ?? [];
 
-    // Map downstream stops ahead of A -> their index on tripA for exact time-space conflict checks
+    // Map downstream & upstream stops of A for exact conflict & distinct-branch junction checks
     const aheadPosByStopA = new Map<number, number>();
     const aheadLimit = Math.min(tripA.s.length, i + 16);
     for (let k = i + 1; k < aheadLimit; k++) {
       aheadPosByStopA.set(tripA.s[k], k);
     }
+    const behindSetA = new Set<number>(tripA.s.slice(Math.max(0, i - 16), i));
+    const isMajorHub = MAJOR_HUB_EXCLUDE_JUNCTION.has(normStopName(stopA.name));
 
     let bestCrossing: {
       reason: 'crossing' | 'live_crossing';
@@ -373,6 +388,7 @@ export function detectTrainStationHolds(
       score: number;
     } | null = null;
     let bestOvertake: OpposingTrainInfo | null = null;
+    let bestJunctionFeeder: { info: OpposingTrainInfo; score: number } | null = null;
 
     if (visits.length > 1 && isPassingStation) {
       for (const { trip: tripB, pos: posB } of visits) {
@@ -484,6 +500,35 @@ export function detectTrainStationHolds(
             }
           }
         }
+
+        // Check timed junction feeder connection from a DISTINCT rail branch merging into this station
+        // (e.g. 2350 Koprivnica->Kloštar merging with 985 Zagreb/Bjelovar->Osijek, Perković, Zabok, Lupoglav, Strizivojna-Vrpolje)
+        if (!comesFromAhead && !isMajorHub && schedDwell >= 4 && posB > 0) {
+          const schedArrB = tripB.a[posB];
+          if (schedArrB >= schedArrA - 5 && schedArrB <= schedDepA - 1) {
+            const bBefore = tripB.s.slice(Math.max(0, posB - 16), posB);
+            const sharesUpstreamOrDownstream = bBefore.some(
+              (x) => behindSetA.has(x) || aheadPosByStopA.has(x),
+            );
+            if (!sharesUpstreamOrDownstream) {
+              const feeder = resolveOpposingLiveState(
+                bundle,
+                tripB,
+                posB,
+                isToday ? liveByTrain[tripB.n] : null,
+                nowMin,
+                isToday,
+                estDepA,
+              );
+              const score =
+                (feeder.delayMin > 0 ? 50 + feeder.delayMin : 20) -
+                Math.abs(schedDepA - schedArrB);
+              if (!bestJunctionFeeder || score > bestJunctionFeeder.score) {
+                bestJunctionFeeder = { info: feeder, score };
+              }
+            }
+          }
+        }
       }
     }
 
@@ -516,6 +561,21 @@ export function detectTrainStationHolds(
         estimatedArrMin: estArrA,
         estimatedDepMin: estDepA,
         opposingTrain: bestOvertake,
+      });
+    } else if (bestJunctionFeeder) {
+      byPos.set(i, {
+        stopIdx: sIdx,
+        tripPos: i,
+        stopId: entry.stopId,
+        stopName: entry.stopName,
+        reason: 'junction_connection',
+        scheduledDwellMin: schedDwell,
+        effectiveDwellMin: effDwell,
+        scheduledArrMin: schedArrA,
+        scheduledDepMin: schedDepA,
+        estimatedArrMin: estArrA,
+        estimatedDepMin: estDepA,
+        opposingTrain: bestJunctionFeeder.info,
       });
     } else if (entry.delayMin <= -2 && effDwell >= 2) {
       byPos.set(i, {

@@ -1,4 +1,4 @@
-import { ArrowLeftRight, Clock } from 'lucide-react';
+import { ArrowLeftRight, Clock, GitMerge } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import type { Lang } from '../../lib/i18n';
 import { formatMinutesHHMM } from '../../lib/transit/calendar';
@@ -115,6 +115,46 @@ export function StationHoldBadge({
     );
   }
 
+  if (hold.reason === 'junction_connection' && opp) {
+    const isWarn = !isPassed && opp.mayDelayDepartureMin >= 2 && opp.delayMin > 0;
+    const statusText =
+      opp.status === 'cleared'
+        ? lang === 'hr'
+          ? 'stigao / prošao'
+          : 'arrived / cleared'
+        : opp.status === 'at_station'
+          ? lang === 'hr'
+            ? 'u kolodvoru'
+            : 'at station'
+          : opp.delayMin > 0
+            ? lang === 'hr'
+              ? `iz smjera ${opp.comingFromName} · +${opp.delayMin}m, stiže ~${formatMinutesHHMM(opp.liveArrMin)}`
+              : `from ${opp.comingFromName} · +${opp.delayMin}m, ETA ~${formatMinutesHHMM(opp.liveArrMin)}`
+            : lang === 'hr'
+              ? `iz smjera ${opp.comingFromName} · stiže ${formatMinutesHHMM(opp.liveArrMin)}`
+              : `from ${opp.comingFromName} · arr. ${formatMinutesHHMM(opp.liveArrMin)}`;
+
+    return (
+      <div
+        className={`mt-0.5 inline-flex flex-wrap items-center gap-1 text-[11px] leading-snug ${
+          isWarn ? 'text-[var(--status-warn)] font-medium' : 'text-[var(--fg-muted)]'
+        }`}
+      >
+        <GitMerge size={11} strokeWidth={2} className="shrink-0" aria-hidden="true" />
+        <span>
+          {lang === 'hr' ? 'Veza s druge grane ·' : 'Branch feeder ·'}{' '}
+          <Link
+            to={`/vlak/${encodeURIComponent(opp.trainNumber)}?date=${encodeURIComponent(dateStr)}`}
+            className="mono font-semibold text-[var(--accent-text)] hover:underline"
+          >
+            {opp.category} {opp.trainNumber}
+          </Link>{' '}
+          ({statusText})
+        </span>
+      </div>
+    );
+  }
+
   if (hold.reason === 'early_hold' && (isCurrent || !isPassed)) {
     return (
       <div className="mt-0.5 inline-flex items-center gap-1 text-[11px] leading-snug text-[var(--status-ok)]">
@@ -201,6 +241,46 @@ export function ActiveStationHoldBanner({
                 : lang === 'hr'
                   ? `Suprotni vlak ${opp.category} ${opp.trainNumber} (iz smjera ${opp.comingFromName}) stiže ~${formatMinutesHHMM(opp.liveArrMin)}${opp.confirmedStopName ? ` · potvrđen u ${opp.confirmedStopName}` : ''}${delayed ? ` · moguć polazak ~${opp.mayDelayDepartureMin} min kasnije` : ''}.`
                   : `Opposing train ${opp.category} ${opp.trainNumber} (from ${opp.comingFromName}) ETA ~${formatMinutesHHMM(opp.liveArrMin)}${opp.confirmedStopName ? ` · confirmed at ${opp.confirmedStopName}` : ''}${delayed ? ` · departure may slip ~${opp.mayDelayDepartureMin} min` : ''}.`}
+            </div>
+          </div>
+        </div>
+        <Link
+          to={`/vlak/${encodeURIComponent(opp.trainNumber)}?date=${encodeURIComponent(dateStr)}`}
+          className="btn-ghost !min-h-[30px] !px-2.5 text-xs shrink-0"
+        >
+          {lang === 'hr' ? `Prati ${opp.trainNumber}` : `Track ${opp.trainNumber}`}
+        </Link>
+      </section>
+    );
+  }
+
+  if (hold.reason === 'junction_connection' && opp) {
+    const delayed = opp.mayDelayDepartureMin >= 2 && opp.delayMin > 0;
+    return (
+      <section
+        className={`rounded-[var(--radius-md)] border px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs ${
+          delayed
+            ? 'border-[var(--status-warn)]/50 bg-[var(--status-warn-soft)]'
+            : 'border-[var(--border-strong)] bg-[var(--surface)]'
+        }`}
+      >
+        <div className="flex items-start gap-2 min-w-0">
+          <GitMerge
+            size={15}
+            strokeWidth={2}
+            className={`shrink-0 mt-0.5 ${delayed ? 'text-[var(--status-warn)]' : 'text-[var(--accent-text)]'}`}
+            aria-hidden="true"
+          />
+          <div className="min-w-0">
+            <div className="font-semibold text-[var(--fg)]">
+              {lang === 'hr'
+                ? `Spajanje linija u ${hold.stopName} (polazak ${formatMinutesHHMM(hold.estimatedDepMin)})`
+                : `Branch connection at ${hold.stopName} (dep. ${formatMinutesHHMM(hold.estimatedDepMin)})`}
+            </div>
+            <div className="text-[var(--fg-muted)] mt-0.5">
+              {lang === 'hr'
+                ? `Vezna linija ${opp.category} ${opp.trainNumber} (iz smjera ${opp.comingFromName}) stiže ~${formatMinutesHHMM(opp.liveArrMin)}${opp.delayMin > 0 ? ` (+${opp.delayMin}m)` : ''}${opp.confirmedStopName ? ` · potvrđena u ${opp.confirmedStopName}` : ''}${delayed ? ' · moguće čekanje veze' : ''}.`
+                : `Feeder ${opp.category} ${opp.trainNumber} (from ${opp.comingFromName}) ETA ~${formatMinutesHHMM(opp.liveArrMin)}${opp.delayMin > 0 ? ` (+${opp.delayMin}m)` : ''}${opp.confirmedStopName ? ` · confirmed at ${opp.confirmedStopName}` : ''}${delayed ? ' · may hold for transfer' : ''}.`}
             </div>
           </div>
         </div>

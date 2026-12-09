@@ -1608,9 +1608,13 @@ export function JourneyPage() {
                       )}
                       {isPossiblyHolding && (
                         <div className="text-[11px] text-[var(--status-warn)] bg-[var(--status-warn-soft)] rounded-[var(--radius-sm)] px-2.5 py-1.5 leading-snug">
-                          {lang === 'hr'
-                            ? `Redovni polazak vlaka ${transferAfter.outgoingTrainNumber} (${formatMinutesHHMM(transferAfter.liveDepMin)}) je prošao, ali još nije potvrđen na idućoj stanici — moguće čeka dolazak veze (${snap.trainNumber}).`
-                            : `Scheduled departure of ${transferAfter.outgoingTrainNumber} (${formatMinutesHHMM(transferAfter.liveDepMin)}) has passed without downstream confirmation yet — it may be holding for connecting ${snap.trainNumber}.`}
+                          {transferAfter.isJunctionFeederConnection
+                            ? lang === 'hr'
+                              ? `Spajanje dviju linija u čvorištu ${transferAfter.stationName}: redovni polazak vlaka ${transferAfter.outgoingTrainNumber} (${formatMinutesHHMM(transferAfter.liveDepMin)}) je prošao bez potvrde na idućem kolodvoru — vlak često pričeka veznu liniju/${snap.hasReplacementBus ? 'autobus ' : ''}${snap.trainNumber}, a HŽPP javno ne objavljuje jamstvo čekanja.`
+                              : `Branch junction transfer at ${transferAfter.stationName}: ${transferAfter.outgoingTrainNumber} (${formatMinutesHHMM(transferAfter.liveDepMin)}) has no downstream confirmation yet — junction trains often hold for connecting ${snap.hasReplacementBus ? 'bus/' : ''}train ${snap.trainNumber}, though HŽPP does not publish a live hold guarantee.`
+                            : lang === 'hr'
+                              ? `Redovni polazak vlaka ${transferAfter.outgoingTrainNumber} (${formatMinutesHHMM(transferAfter.liveDepMin)}) je prošao, ali još nije potvrđen na idućoj stanici — moguće čeka dolazak veze (${snap.trainNumber}).`
+                              : `Scheduled departure of ${transferAfter.outgoingTrainNumber} (${formatMinutesHHMM(transferAfter.liveDepMin)}) has passed without downstream confirmation yet — it may be holding for connecting ${snap.trainNumber}.`}
                         </div>
                       )}
                       {isSmallNegativeBeforeDep && (

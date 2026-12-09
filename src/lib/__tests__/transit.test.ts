@@ -1527,5 +1527,67 @@ describe('RAPTOR multi-hop routing & transfer risk', () => {
     expect(snapInterp.timeline[1].estimatedArrMin).toBeLessThan(snapInterp.timeline[2].estimatedArrMin);
     expect(snapInterp.timeline[1].delayMin).toBeGreaterThanOrEqual(6);
     expect(snapInterp.timeline[1].delayMin).toBeLessThanOrEqual(13);
+
+    // 7. Distinct-branch junction feeder connection (spajanje dviju grana u čvorištu, e.g. Koprivnica->Kloštar + Bjelovar->Osijek)
+    const junctionBundle: ScheduleBundle = {
+      version: 'test-junction',
+      generatedAt: '2026-12-09T00:00:00Z',
+      sourceLastModified: null,
+      stops: [
+        { id: 's-bj', name: 'Bjelovar', lat: 45.898, lon: 16.842 },
+        { id: 's-kl', name: 'Kloštar', lat: 45.989, lon: 17.152 },
+        { id: 's-ka', name: 'Kalinovac', lat: 46.026, lon: 17.115 },
+        { id: 's-pi', name: 'Pitomača', lat: 45.951, lon: 17.229 },
+      ],
+      routes: [{ id: 'r1', name: 'Zagreb - Osijek' }],
+      trips: [
+        // Main train 9851: Bjelovar(0) -> Kloštar(1, 15:30-15:36, 6m dwell) -> Pitomača(3, 15:46)
+        {
+          n: '9851',
+          r: 0,
+          b: 1,
+          w: 1,
+          s: [0, 1, 3],
+          a: [889, 930, 946],
+          d: [889, 936, 946],
+          c: [[20260101, 20261231, 127]],
+          km: 40,
+        },
+        // Distinct-branch feeder 2351: Kalinovac(2) -> Kloštar(1, arr 15:33)
+        {
+          n: '2351',
+          r: 0,
+          b: 1,
+          w: 1,
+          s: [2, 1],
+          a: [926, 933],
+          d: [926, 933],
+          c: [[20260101, 20261231, 127]],
+          km: 8,
+        },
+      ],
+    };
+
+    const live2351Late = parseHzppLivePayload(
+      { '2351': { TrainNumber: 2351, Station: 'Kalinovac', Delay: 19, FinishedAt: null, Status: null } },
+      '2026-12-09T14:42:00Z',
+    )['2351'];
+    const live9851AtKl = parseHzppLivePayload(
+      { '9851': { TrainNumber: 9851, Station: 'Kloštar', Delay: 5, FinishedAt: null, Status: null } },
+      '2026-12-09T14:36:00Z',
+    )['9851'];
+
+    const snapMain = computeTrainSnapshot(junctionBundle, 0, '2026-12-09', 942, true, [], live9851AtKl);
+    const snapFeeder = computeTrainSnapshot(junctionBundle, 1, '2026-12-09', 942, true, [], live2351Late);
+
+    const holdsMain = detectTrainStationHolds(junctionBundle, 0, '2026-12-09', 942, true, snapMain, {
+      '2351': live2351Late,
+    });
+    expect(holdsMain.byPos.get(1)?.reason).toBe('junction_connection');
+    expect(holdsMain.byPos.get(1)?.opposingTrain?.trainNumber).toBe('2351');
+
+    const jTransfer = computeLiveTransferMetrics(snapFeeder, 1, snapMain, 1, 942, true);
+    expect(jTransfer.isJunctionFeederConnection).toBe(true);
+    expect(jTransfer.outgoingDepartureStatus).toBe('possibly_holding');
   });
 });

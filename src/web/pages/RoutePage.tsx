@@ -979,31 +979,38 @@ export function RoutePage() {
         </div>
       ) : (
         <div className="flex flex-col gap-5">
-          {isToday && classified.past.length > 0 && (
-            <div className="flex flex-col">
-              <button
-                type="button"
-                onClick={() => setShowPast((p) => !p)}
-                className="flex items-center justify-between py-2 px-2.5 rounded-[var(--radius-sm)] bg-[var(--surface-subtle)] border border-[var(--border)] text-xs font-medium text-[var(--fg-muted)] hover:text-[var(--fg)] cursor-pointer"
-              >
-                <span>
-                  {showPast
-                    ? lang === 'hr'
-                      ? `Sakrij prošle polaske danas (${classified.past.length})`
-                      : `Hide finished departures today (${classified.past.length})`
-                    : lang === 'hr'
-                      ? `Prikaži prošle polaske danas (${classified.past.length})`
-                      : `Show finished departures today (${classified.past.length})`}
-                </span>
-                {showPast ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
-              </button>
-              {showPast && (
-                <div className="mt-2 flex flex-col">
-                  {classified.past.map((j) => renderJourneyRow(j, 'past'))}
-                </div>
-              )}
-            </div>
-          )}
+          {isToday && classified.past.length > 0 && (() => {
+            const pastTimesPreview = classified.past
+              .slice(0, 5)
+              .map((j) => formatMinutesHHMM(j.depMin))
+              .join(', ');
+            const pastSuffix = classified.past.length > 5 ? ', …' : '';
+            return (
+              <div className="flex flex-col">
+                <button
+                  type="button"
+                  onClick={() => setShowPast((p) => !p)}
+                  className="flex items-center justify-between gap-2 py-2 px-2.5 rounded-[var(--radius-sm)] bg-[var(--surface-subtle)] border border-[var(--border)] text-xs font-medium text-[var(--fg-muted)] hover:text-[var(--fg)] cursor-pointer text-left"
+                >
+                  <span>
+                    {showPast
+                      ? lang === 'hr'
+                        ? `Sakrij završene polaske danas (${classified.past.length})`
+                        : `Hide finished departures today (${classified.past.length})`
+                      : lang === 'hr'
+                        ? `Prikaži završene polaske danas (${classified.past.length} · ${pastTimesPreview}${pastSuffix})`
+                        : `Show finished departures today (${classified.past.length} · ${pastTimesPreview}${pastSuffix})`}
+                  </span>
+                  {showPast ? <ChevronUp size={15} className="shrink-0" /> : <ChevronDown size={15} className="shrink-0" />}
+                </button>
+                {showPast && (
+                  <div className="mt-2 flex flex-col">
+                    {classified.past.map((j) => renderJourneyRow(j, 'past'))}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           {isToday && classified.active.length > 0 && (
             <section className="flex flex-col">

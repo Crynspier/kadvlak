@@ -155,6 +155,8 @@ describe('RAPTOR multi-hop routing & transfer risk', () => {
     expect(evaluateTransferRisk(10, 6, false)).toBe('risky');
     expect(evaluateTransferRisk(10, 9, false)).toBe('missed');
     expect(evaluateTransferRisk(10, 0, true)).toBe('risky');
+    expect(evaluateTransferRisk(20, 0, true)).toBe('tight');
+    expect(evaluateTransferRisk(72, 0, true)).toBe('safe');
 
     const bundle = createSyntheticBundle();
     const busAlert: ServiceAlert = {

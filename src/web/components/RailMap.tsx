@@ -358,8 +358,9 @@ function buildUserData(curUser?: { lat: number; lon: number } | null): GeoJsonCo
 function registerTrainHeadingIcons(map: maplibregl.Map, isDark: boolean) {
   if (typeof document === 'undefined') return;
   const pal = getPunctualityPalette(isDark);
-  const strokeColor = isDark ? '#111214' : '#F6F5F0';
-  const size = 48; // 2x Retina canvas -> 24x24 CSS px
+  const outerOutline = isDark ? '#0B0D11' : '#FFFFFF';
+  const innerOutline = isDark ? '#F8FAFC' : '#0F172A';
+  const size = 64; // 2x Retina canvas -> 32x32 CSS px
 
   for (const [tone, fillColor] of Object.entries(pal)) {
     const iconId = `train-nose-${tone}`;
@@ -370,18 +371,35 @@ function registerTrainHeadingIcons(map: maplibregl.Map, isDark: boolean) {
     const ctx = canvas.getContext('2d');
     if (!ctx) continue;
 
-    // Sleek directional pointer beak at top of circle (0 deg = North) that merges seamlessly under the dot
-    ctx.beginPath();
-    ctx.moveTo(24, 3);
-    ctx.quadraticCurveTo(28.5, 11, 33, 21);
-    ctx.lineTo(15, 21);
-    ctx.quadraticCurveTo(19.5, 11, 24, 3);
-    ctx.closePath();
+    // Mathematically symmetric rounded navigation dart pointing North (0 deg), centered at (32, 32):
+    // Apex (32, 9), Right wing (51, 51), Concave tail notch (32, 40), Left wing (13, 51)
+    const traceArrow = () => {
+      ctx.beginPath();
+      ctx.moveTo(22.5, 30);
+      ctx.arcTo(32, 9, 51, 51, 4.5);
+      ctx.arcTo(51, 51, 32, 40, 4.5);
+      ctx.arcTo(32, 40, 13, 51, 5.5);
+      ctx.arcTo(13, 51, 32, 9, 4.5);
+      ctx.closePath();
+    };
 
     ctx.lineJoin = 'round';
-    ctx.lineWidth = 4;
-    ctx.strokeStyle = strokeColor;
+    ctx.lineCap = 'round';
+
+    // 1. Outer contrast halo separating the arrow cleanly from blue/amber/teal route lines
+    traceArrow();
+    ctx.lineWidth = 8.5;
+    ctx.strokeStyle = outerOutline;
     ctx.stroke();
+
+    // 2. Crisp high-contrast inner rim
+    traceArrow();
+    ctx.lineWidth = 3.6;
+    ctx.strokeStyle = innerOutline;
+    ctx.stroke();
+
+    // 3. Punctuality status fill
+    traceArrow();
     ctx.fillStyle = fillColor;
     ctx.fill();
 
@@ -954,7 +972,7 @@ export function RailMap({
       filter: ['==', ['get', 'hasBearing'], 1],
       layout: {
         'icon-image': ['get', 'noseIcon'],
-        'icon-size': ['case', ['==', ['get', 'isSelected'], 1], 1.15, 0.85],
+        'icon-size': ['case', ['==', ['get', 'isSelected'], 1], 0.92, 0.7],
         'icon-rotate': ['get', 'bearing'],
         'icon-rotation-alignment': 'map',
         'icon-pitch-alignment': 'map',
@@ -966,6 +984,7 @@ export function RailMap({
       id: 'active-trains-dots',
       type: 'circle',
       source: 'active-trains',
+      filter: ['==', ['get', 'hasBearing'], 0],
       paint: {
         'circle-radius': ['case', ['==', ['get', 'isSelected'], 1], 8.2, 5.6],
         'circle-color': [
@@ -998,7 +1017,7 @@ export function RailMap({
         'text-field': ['get', 'label'],
         'text-font': ['Noto Sans Regular'],
         'text-size': 10.5,
-        'text-offset': [0, -1.25],
+        'text-offset': [0, -1.45],
         'text-anchor': 'bottom',
         'text-allow-overlap': false,
       },
@@ -1089,14 +1108,16 @@ export function RailMap({
       }
     });
 
-    map.on('click', 'active-trains-dots', (e) => {
+    const handleTrainClick = (e: maplibregl.MapLayerMouseEvent) => {
       const feat = e.features?.[0];
       const tn = feat?.properties?.trainNumber;
       if (tn && onSelectRef.current) {
         const found = latestProps.current.trains.find((x) => x.trainNumber === String(tn));
         if (found) onSelectRef.current(found);
       }
-    });
+    };
+    map.on('click', 'active-trains-heading', handleTrainClick);
+    map.on('click', 'active-trains-dots', handleTrainClick);
 
     map.on('click', 'last-stop-passing-dot', (e) => {
       const feat = e.features?.[0];
@@ -1198,7 +1219,12 @@ export function RailMap({
         .addTo(map);
     });
 
-    for (const layer of ['active-trains-dots', 'route-stops-dots', 'bus-boarding-dots']) {
+    for (const layer of [
+      'active-trains-heading',
+      'active-trains-dots',
+      'route-stops-dots',
+      'bus-boarding-dots',
+    ]) {
       map.on('mouseenter', layer, () => {
         map.getCanvas().style.cursor = 'pointer';
       });

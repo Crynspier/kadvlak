@@ -9,6 +9,7 @@ import {
   Check,
   CheckCircle2,
   ChevronDown,
+  ChevronUp,
   Clock,
   ExternalLink,
   Gauge,
@@ -97,6 +98,15 @@ function formatCountdownMin(minutes: number, lang: 'hr' | 'en'): string {
   return m > 0 ? `in ${h}h ${m}m` : `in ${h}h`;
 }
 
+function formatExactCountdown(remainingMinutes: number): string {
+  const totalSec = Math.max(0, Math.floor(remainingMinutes * 60));
+  const h = Math.floor(totalSec / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  const s = totalSec % 60;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
+}
+
 export function JourneyPage() {
   const [searchParams] = useSearchParams();
   const {
@@ -119,9 +129,15 @@ export function JourneyPage() {
 
   const [copied, setCopied] = useState(false);
   const [selectedMapTrain, setSelectedMapTrain] = useState<string | null>(null);
+  const [expandedLegs, setExpandedLegs] = useState<Record<number, boolean>>({});
   const [liveFallbackByTrain, setLiveFallbackByTrain] = useState<
     Record<string, LiveTrainTelemetry>
   >({});
+
+  // Reset leg expansion when switching journeys
+  useEffect(() => {
+    setExpandedLegs({});
+  }, [legsParam, dateStr]);
 
   const legSpecs = useMemo(() => parseJourneyLegsParam(legsParam), [legsParam]);
 
@@ -177,14 +193,11 @@ export function JourneyPage() {
     };
   }, [isToday, legNumbersKey, liveByTrain]);
 
-  // Smooth 1-second live motion & countdown ticker ONLY while today's journey is active/approaching
+  // Smooth 1-second live motion & transfer pickup countdown ticker whenever today's journey hasn't finished yet
   const needsLiveTicker = useMemo(() => {
     if (!isToday || resolvedLegs.length === 0) return false;
-    const earliestTripDep = Math.min(...resolvedLegs.map((l) => l.trip.d[0]));
     const latestLegArr = Math.max(...resolvedLegs.map((l) => l.trip.a[l.alightPos]));
-    return (
-      clock.minutesOfDay >= earliestTripDep - 5 && clock.minutesOfDay <= latestLegArr + 180
-    );
+    return clock.minutesOfDay <= latestLegArr + 180;
   }, [isToday, resolvedLegs, clock.minutesOfDay]);
 
   const [liveExactMin, setLiveExactMin] = useState<number>(() => getZagrebExactMinutes());
@@ -715,7 +728,7 @@ export function JourneyPage() {
           )}
         </div>
 
-        {/* KPI 2: Live Transfer Pickup Countdown (updates automatically from confirmed stations!) */}
+        {/* KPI 2: Live Transfer Pickup Countdown (ticks every second & updates from confirmed stations!) */}
         <div>
           <div className="text-xs text-[var(--fg-subtle)] mb-1">
             {activeTransfer
@@ -725,16 +738,14 @@ export function JourneyPage() {
               : t.delayLabel}
           </div>
           {activeTransfer ? (
-            isToday &&
-            (activeTransfer.transferPhase === 'waiting_at_transfer' ||
-              activeTransfer.transferPhase === 'en_route_to_transfer') ? (
+            isToday && effectiveNowMin < activeTransfer.liveDepMin ? (
               <>
-                <div className="mono text-base sm:text-lg font-bold text-[var(--fg)] leading-snug inline-flex items-center gap-1.5">
+                <div className="mono tabular-nums text-base sm:text-lg font-bold text-[var(--fg)] leading-snug inline-flex items-center gap-1.5">
                   <Timer size={16} strokeWidth={2} className="text-[#14B8A6] shrink-0" aria-hidden="true" />
                   <span>
-                    {activeTransfer.minutesUntilPickupArrival > 0
-                      ? formatCountdownMin(activeTransfer.minutesUntilPickupArrival, lang)
-                      : formatCountdownMin(activeTransfer.minutesUntilPickupDeparture, lang)}
+                    {effectiveNowMin < activeTransfer.livePickupArrMin
+                      ? formatExactCountdown(activeTransfer.livePickupArrMin - effectiveNowMin)
+                      : formatExactCountdown(activeTransfer.liveDepMin - effectiveNowMin)}
                   </span>
                 </div>
                 <div className="text-xs text-[var(--fg-muted)] mt-0.5 truncate">
@@ -743,8 +754,8 @@ export function JourneyPage() {
                       ? `${activeTransfer.outgoingTrainNumber} kod ${activeTransfer.outgoingConfirmedStopName} (${formatSignedDelay(activeTransfer.outgoingDelayMin, 'hr')})`
                       : `${activeTransfer.outgoingTrainNumber} at ${activeTransfer.outgoingConfirmedStopName} (${formatSignedDelay(activeTransfer.outgoingDelayMin, 'en')})`
                     : lang === 'hr'
-                      ? `${activeTransfer.outgoingCategory} ${activeTransfer.outgoingTrainNumber} · razmak ~${activeTransfer.liveWaitMin} min`
-                      : `${activeTransfer.outgoingCategory} ${activeTransfer.outgoingTrainNumber} · gap ~${activeTransfer.liveWaitMin} min`}
+                      ? `${activeTransfer.outgoingCategory} ${activeTransfer.outgoingTrainNumber} · dolazak ${formatMinutesHHMM(activeTransfer.livePickupArrMin)}`
+                      : `${activeTransfer.outgoingCategory} ${activeTransfer.outgoingTrainNumber} · ETA ${formatMinutesHHMM(activeTransfer.livePickupArrMin)}`}
                 </div>
               </>
             ) : (
@@ -827,13 +838,123 @@ export function JourneyPage() {
         </div>
       </section>
 
-      {/* Primary 2-Column Split: LEFT Unified Timeline (Trains, Stops, Transfers) + RIGHT Sticky Full-Journey Map */}
-      <div className="grid grid-cols-1 lg:grid-cols-[1fr_1.15fr] gap-6 items-start">
-        {/* LEFT COLUMN: Unified Multi-Leg Timeline */}
-        <div className="order-2 lg:order-1 flex flex-col gap-4">
+      {/* Primary 2-Column Split: LEFT Sticky Full-Journey Map (matching TrainPage) + RIGHT Unified Collapsible Timeline */}
+      <div className="grid grid-cols-1 lg:grid-cols-[1.15fr_1fr] gap-6 items-start">
+        {/* LEFT COLUMN: Sticky Full-Journey Interactive Map */}
+        <section className="lg:sticky lg:top-20 flex flex-col gap-2.5">
+          <RailMap
+            theme={theme}
+            railNetwork={railNetwork}
+            trains={mapTrains}
+            stops={mapStops}
+            highlightLines={staticRouteOverlay.highlightLines}
+            contextLines={staticRouteOverlay.contextLines}
+            approachLines={approachLines}
+            busLines={staticRouteOverlay.busLines}
+            busBoardingPoints={staticRouteOverlay.busBoardingPoints}
+            transferStops={mapTransferStops}
+            hasContextLegend={staticRouteOverlay.contextLines.length > 0}
+            hasBusRouteLegend={staticRouteOverlay.busLines.length > 0}
+            hasApproachLegend={approachLines.length > 0}
+            selectedTrainNumber={selectedMapTrain}
+            onSelectTrain={(tr) =>
+              setSelectedMapTrain((cur) => (cur === tr.trainNumber ? null : tr.trainNumber))
+            }
+            onClearSelection={() => setSelectedMapTrain(null)}
+            fitKey={fitKey}
+            heightClass="h-[310px] sm:h-[380px] lg:h-[560px]"
+            lang={lang}
+          />
+
+          {/* Compact Selected Train Info Strip when user taps a train arrow on the journey map */}
+          {selectedTrainObj && (
+            <div className="rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="min-w-0">
+                <div className="font-bold text-[var(--fg)]">
+                  {selectedTrainObj.category} {selectedTrainObj.trainNumber} ·{' '}
+                  {selectedTrainObj.originName} → {selectedTrainObj.destinationName}
+                </div>
+                <div className="text-[var(--fg-muted)] mt-0.5">
+                  {selectedTrainObj.confirmedLastStopName
+                    ? `${lang === 'hr' ? 'Potvrđen' : 'Confirmed'}: ${selectedTrainObj.confirmedLastStopName}`
+                    : selectedTrainObj.currentPositionLabel}
+                  {selectedTrainObj.delayMinutes !== null && (
+                    <span className="mono font-semibold ml-1.5">
+                      ({formatSignedDelay(selectedTrainObj.delayMinutes, lang)})
+                    </span>
+                  )}
+                </div>
+              </div>
+              <Link
+                to={`/vlak/${encodeURIComponent(selectedTrainObj.trainNumber)}?date=${encodeURIComponent(dateStr)}`}
+                className="btn-ghost !min-h-[32px] !px-2.5 text-xs shrink-0"
+              >
+                <span>{lang === 'hr' ? 'Otvori vlak' : 'Open train'}</span>
+                <ExternalLink size={12} strokeWidth={1.75} aria-hidden="true" />
+              </Link>
+            </div>
+          )}
+
+          {approachLines.length > 0 && (
+            <p className="text-xs text-[var(--fg-muted)] m-0 leading-relaxed">
+              {lang === 'hr'
+                ? 'Tirkizna linija pokazuje preostali put vlaka na koji presjedaš — skraćuje se uživo dok se vlak približava kolodvoru presjedanja.'
+                : 'Teal line shows the remaining approach of your connecting train — it shortens live as the train nears your transfer station.'}
+            </p>
+          )}
+        </section>
+
+        {/* RIGHT COLUMN: Unified Multi-Leg Timeline (collapsible stops per leg) */}
+        <div className="flex flex-col gap-3.5">
+          {resolvedLegs.length > 1 && (() => {
+            const allExpanded = resolvedLegs.every((_, idx) => Boolean(expandedLegs[idx]));
+            return (
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-[var(--fg-muted)]">
+                  {lang === 'hr'
+                    ? `${resolvedLegs.length} dionice · klikni dionicu za prikaz stajališta`
+                    : `${resolvedLegs.length} legs · expand any leg to view stops`}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next: Record<number, boolean> = {};
+                    for (let idx = 0; idx < resolvedLegs.length; idx++) {
+                      next[idx] = !allExpanded;
+                    }
+                    setExpandedLegs(next);
+                  }}
+                  className="text-xs font-semibold text-[var(--accent-text)] hover:underline cursor-pointer shrink-0"
+                >
+                  {allExpanded
+                    ? lang === 'hr'
+                      ? 'Sažmi sva stajališta'
+                      : 'Collapse all stops'
+                    : lang === 'hr'
+                      ? 'Proširi sva stajališta'
+                      : 'Expand all stops'}
+                </button>
+              </div>
+            );
+          })()}
+
           {resolvedLegs.map((leg, legIdx) => {
             const snap = legSnapshots[legIdx];
             if (!snap) return null;
+
+            const isLegExpanded =
+              resolvedLegs.length === 1
+                ? expandedLegs[legIdx] ?? true
+                : expandedLegs[legIdx] ?? false;
+            const toggleLegStops = () =>
+              setExpandedLegs((prev) => ({
+                ...prev,
+                [legIdx]: !(
+                  resolvedLegs.length === 1
+                    ? prev[legIdx] ?? true
+                    : prev[legIdx] ?? false
+                ),
+              }));
 
             const legStartEntry = snap.timeline[leg.boardPos];
             const legEndEntry = snap.timeline[leg.alightPos];
@@ -984,8 +1105,31 @@ export function JourneyPage() {
                     )}
                   </div>
 
-                  {/* Stops Strictly on Passenger's Slice of This Leg */}
-                  <div className="px-3 py-2 flex flex-col">
+                  {/* Collapsible Toggle for Stops Strictly on Passenger's Slice of This Leg */}
+                  <button
+                    type="button"
+                    onClick={toggleLegStops}
+                    aria-expanded={isLegExpanded}
+                    className="w-full px-3.5 py-2 flex items-center justify-between gap-2 text-xs font-medium text-[var(--fg-muted)] hover:text-[var(--fg)] hover:bg-[var(--surface-subtle)] cursor-pointer transition-colors"
+                  >
+                    <span>
+                      {isLegExpanded
+                        ? lang === 'hr'
+                          ? `Sakrij stajališta (${legSliceEntries.length})`
+                          : `Hide stops (${legSliceEntries.length})`
+                        : lang === 'hr'
+                          ? `Prikaži sva stajališta ove dionice (${legSliceEntries.length})`
+                          : `Show all stops on this leg (${legSliceEntries.length})`}
+                    </span>
+                    {isLegExpanded ? (
+                      <ChevronUp size={15} className="shrink-0" aria-hidden="true" />
+                    ) : (
+                      <ChevronDown size={15} className="shrink-0" aria-hidden="true" />
+                    )}
+                  </button>
+
+                  {isLegExpanded && (
+                    <div className="px-3 py-2 border-t border-[var(--border)] flex flex-col">
                     {legSliceEntries.map((stop, sliceIdx) => {
                       const isFirstInLeg = sliceIdx === 0;
                       const isLastInLeg = sliceIdx === legSliceEntries.length - 1;
@@ -1180,7 +1324,8 @@ export function JourneyPage() {
                         </div>
                       );
                     })}
-                  </div>
+                    </div>
+                  )}
                 </section>
 
                 {/* Live Transfer & Connecting Train Pickup Card between Leg i and Leg i+1 */}
@@ -1319,10 +1464,14 @@ export function JourneyPage() {
                         </div>
                       </div>
 
-                      {/* Live Pickup Countdown Banner (specifically designed for waiting at Koprivnica!) */}
-                      {isToday &&
-                        (transferAfter.transferPhase === 'waiting_at_transfer' ||
-                          transferAfter.transferPhase === 'en_route_to_transfer') && (
+                      {/* Live Second-by-Second Pickup Countdown Banner for any expected connecting train today */}
+                      {isToday && effectiveNowMin < transferAfter.liveDepMin && (() => {
+                        const arrivingStill = effectiveNowMin < transferAfter.livePickupArrMin;
+                        const remainingMin = arrivingStill
+                          ? transferAfter.livePickupArrMin - effectiveNowMin
+                          : transferAfter.liveDepMin - effectiveNowMin;
+                        const countdownText = formatExactCountdown(remainingMin);
+                        return (
                           <div className="rounded-[var(--radius-sm)] bg-[#14B8A6]/10 border border-[#14B8A6]/35 px-3 py-2.5 flex flex-col gap-1.5">
                             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                               <span className="font-semibold text-[var(--fg)] inline-flex items-center gap-1.5">
@@ -1332,45 +1481,22 @@ export function JourneyPage() {
                                   className="text-[#14B8A6] shrink-0"
                                   aria-hidden="true"
                                 />
-                                {transferAfter.minutesUntilPickupArrival > 0 ? (
-                                  <span>
-                                    {lang === 'hr'
-                                      ? `Vlak ${transferAfter.outgoingCategory} ${transferAfter.outgoingTrainNumber} stiže u ${transferAfter.stationName}`
-                                      : `Train ${transferAfter.outgoingCategory} ${transferAfter.outgoingTrainNumber} arrives at ${transferAfter.stationName}`}{' '}
-                                    <strong
-                                      className="mono"
-                                      style={{ color: theme === 'dark' ? '#5EEAD4' : '#0F766E' }}
-                                    >
-                                      {formatCountdownMin(
-                                        transferAfter.minutesUntilPickupArrival,
-                                        lang,
-                                      )}
-                                    </strong>
-                                  </span>
-                                ) : (
-                                  <span>
-                                    {lang === 'hr'
-                                      ? `Vlak ${transferAfter.outgoingCategory} ${transferAfter.outgoingTrainNumber} je u kolodvoru · polazak`
-                                      : `Train ${transferAfter.outgoingCategory} ${transferAfter.outgoingTrainNumber} is at station · departs`}{' '}
-                                    <strong
-                                      className="mono"
-                                      style={{ color: theme === 'dark' ? '#5EEAD4' : '#0F766E' }}
-                                    >
-                                      {formatCountdownMin(
-                                        transferAfter.minutesUntilPickupDeparture,
-                                        lang,
-                                      )}
-                                    </strong>
-                                  </span>
-                                )}
+                                <span>
+                                  {arrivingStill
+                                    ? lang === 'hr'
+                                      ? `Dolazak ${transferAfter.outgoingCategory} ${transferAfter.outgoingTrainNumber} u ${transferAfter.stationName}:`
+                                      : `${transferAfter.outgoingCategory} ${transferAfter.outgoingTrainNumber} arrives at ${transferAfter.stationName} in:`
+                                    : lang === 'hr'
+                                      ? `${transferAfter.outgoingCategory} ${transferAfter.outgoingTrainNumber} je u kolodvoru · polazak za:`
+                                      : `${transferAfter.outgoingCategory} ${transferAfter.outgoingTrainNumber} at station · departs in:`}
+                                </span>
                               </span>
 
-                              <span className="mono text-[11px] text-[var(--fg-muted)]">
-                                {lang === 'hr' ? 'Dolazak' : 'ETA'}{' '}
-                                {formatMinutesHHMM(transferAfter.livePickupArrMin)}
-                                {transferAfter.minutesUntilPickupDeparture >
-                                  transferAfter.minutesUntilPickupArrival &&
-                                  ` · ${lang === 'hr' ? 'pol.' : 'dep.'} ${formatMinutesHHMM(transferAfter.liveDepMin)}`}
+                              <span
+                                className="mono tabular-nums text-sm sm:text-base font-bold px-2 py-0.5 rounded bg-[var(--bg)] border border-[#14B8A6]/40"
+                                style={{ color: theme === 'dark' ? '#5EEAD4' : '#0F766E' }}
+                              >
+                                {countdownText}
                               </span>
                             </div>
 
@@ -1394,8 +1520,8 @@ export function JourneyPage() {
                                       : transferAfter.isApproachingTransfer
                                         ? `${transferAfter.outgoingCurrentPositionLabel}`
                                         : lang === 'hr'
-                                          ? `Dolazi iz smjera ${transferAfter.approachOriginName}`
-                                          : `Approaching from ${transferAfter.approachOriginName}`}
+                                          ? `Dolazi iz smjera ${transferAfter.approachOriginName} · ETA ${formatMinutesHHMM(transferAfter.livePickupArrMin)}`
+                                          : `Approaching from ${transferAfter.approachOriginName} · ETA ${formatMinutesHHMM(transferAfter.livePickupArrMin)}`}
                                   </span>
                                   {transferAfter.approachStopsRemaining > 0 && (
                                     <span className="mono font-medium text-[var(--fg)]">
@@ -1408,7 +1534,8 @@ export function JourneyPage() {
                               </>
                             )}
                           </div>
-                        )}
+                        );
+                      })()}
 
                       {/* Optional collapsed drawer for incoming connecting train's pre-boarding stops */}
                       {approachStops.length > 1 && (
@@ -1501,70 +1628,6 @@ export function JourneyPage() {
             );
           })}
         </div>
-
-        {/* RIGHT COLUMN: Sticky Full-Journey Interactive Map */}
-        <section className="order-1 lg:order-2 lg:sticky lg:top-20 flex flex-col gap-2.5">
-          <RailMap
-            theme={theme}
-            railNetwork={railNetwork}
-            trains={mapTrains}
-            stops={mapStops}
-            highlightLines={staticRouteOverlay.highlightLines}
-            contextLines={staticRouteOverlay.contextLines}
-            approachLines={approachLines}
-            busLines={staticRouteOverlay.busLines}
-            busBoardingPoints={staticRouteOverlay.busBoardingPoints}
-            transferStops={mapTransferStops}
-            hasContextLegend={staticRouteOverlay.contextLines.length > 0}
-            hasBusRouteLegend={staticRouteOverlay.busLines.length > 0}
-            hasApproachLegend={approachLines.length > 0}
-            selectedTrainNumber={selectedMapTrain}
-            onSelectTrain={(tr) =>
-              setSelectedMapTrain((cur) => (cur === tr.trainNumber ? null : tr.trainNumber))
-            }
-            onClearSelection={() => setSelectedMapTrain(null)}
-            fitKey={fitKey}
-            heightClass="h-[310px] sm:h-[380px] lg:h-[560px]"
-            lang={lang}
-          />
-
-          {/* Compact Selected Train Info Strip when user taps a train dot on the journey map */}
-          {selectedTrainObj && (
-            <div className="rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-              <div className="min-w-0">
-                <div className="font-bold text-[var(--fg)]">
-                  {selectedTrainObj.category} {selectedTrainObj.trainNumber} ·{' '}
-                  {selectedTrainObj.originName} → {selectedTrainObj.destinationName}
-                </div>
-                <div className="text-[var(--fg-muted)] mt-0.5">
-                  {selectedTrainObj.confirmedLastStopName
-                    ? `${lang === 'hr' ? 'Potvrđen' : 'Confirmed'}: ${selectedTrainObj.confirmedLastStopName}`
-                    : selectedTrainObj.currentPositionLabel}
-                  {selectedTrainObj.delayMinutes !== null && (
-                    <span className="mono font-semibold ml-1.5">
-                      ({formatSignedDelay(selectedTrainObj.delayMinutes, lang)})
-                    </span>
-                  )}
-                </div>
-              </div>
-              <Link
-                to={`/vlak/${encodeURIComponent(selectedTrainObj.trainNumber)}?date=${encodeURIComponent(dateStr)}`}
-                className="btn-ghost !min-h-[32px] !px-2.5 text-xs shrink-0"
-              >
-                <span>{lang === 'hr' ? 'Otvori vlak' : 'Open train'}</span>
-                <ExternalLink size={12} strokeWidth={1.75} aria-hidden="true" />
-              </Link>
-            </div>
-          )}
-
-          {approachLines.length > 0 && (
-            <p className="text-xs text-[var(--fg-muted)] m-0 leading-relaxed">
-              {lang === 'hr'
-                ? 'Tirkizna linija pokazuje preostali put vlaka na koji presjedaš — skraćuje se uživo dok se vlak približava kolodvoru presjedanja.'
-                : 'Teal line shows the remaining approach of your connecting train — it shortens live as the train nears your transfer station.'}
-            </p>
-          )}
-        </section>
       </div>
     </main>
   );

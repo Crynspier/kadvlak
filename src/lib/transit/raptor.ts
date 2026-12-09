@@ -76,7 +76,7 @@ export function evaluateTransferRisk(
   const effectiveWait = scheduledWaitMin - incomingDelayMin;
   if (effectiveWait < 2) return 'missed';
   if (effectiveWait <= 5 || (affectedByBus && effectiveWait < 12)) return 'risky';
-  if (effectiveWait <= 14 || affectedByBus) return 'tight';
+  if (effectiveWait <= 14 || (affectedByBus && effectiveWait < 25)) return 'tight';
   return 'safe';
 }
 

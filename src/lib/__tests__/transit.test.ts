@@ -34,9 +34,16 @@ import {
 import {
   computeBearingDeg,
   interpolateAlongPolyline,
+  slicePolylineFromPoint,
   snapGpsToTrack,
   splitRailAndBusForSlice,
 } from '../transit/geometry';
+import {
+  buildJourneyUrl,
+  computeLiveTransferMetrics,
+  parseJourneyLegsParam,
+  resolveJourneyLegSpec,
+} from '../transit/journeyTracking';
 import {
   computeTrainSnapshot,
   findNearestStops,
@@ -1231,5 +1238,108 @@ describe('RAPTOR multi-hop routing & transfer risk', () => {
     expect(tier50?.percent).toBe(50);
     expect(tier50?.thresholdMin).toBe(120);
     expect(tier50?.emailSubject).toContain('ICN 521');
+  });
+
+  it('tracks multi-leg journeys, shrinking approach tracks, and live two-train transfer countdowns', () => {
+    // 1. Shrinking ("eaten") approach polyline trims cleanly as train moves toward transfer stop
+    const approachLine: [number, number][] = [
+      [16.0, 45.8],
+      [16.4, 46.0],
+      [16.82, 46.16],
+    ];
+    const halfRemaining = slicePolylineFromPoint(approachLine, 46.0, 16.4);
+    expect(halfRemaining.length).toBe(2);
+    expect(halfRemaining[0][0]).toBeCloseTo(16.4, 3);
+    expect(halfRemaining[0][1]).toBeCloseTo(46.0, 3);
+    expect(halfRemaining[1]).toEqual([16.82, 46.16]);
+
+    // Once the connecting train arrives at the transfer station, the approach track disappears
+    const arrivedRemaining = slicePolylineFromPoint(approachLine, 46.16, 16.82);
+    expect(arrivedRemaining).toEqual([]);
+
+    // 2. Journey URL encode/decode round-trip
+    const url = buildJourneyUrl('2026-12-09', [
+      { trainNumber: '3605', fromStopId: 's-vz', toStopId: 's-kc' },
+      { trainNumber: '780', fromStopId: 's-kc', toStopId: 's-os' },
+    ]);
+    expect(url).toContain('/putovanje?');
+    const qs = new URLSearchParams(url.split('?')[1]);
+    expect(qs.get('date')).toBe('2026-12-09');
+    expect(parseJourneyLegsParam(qs.get('legs'))).toEqual([
+      { trainNumber: '3605', fromStopId: 's-vz', toStopId: 's-kc' },
+      { trainNumber: '780', fromStopId: 's-kc', toStopId: 's-os' },
+    ]);
+    expect(parseJourneyLegsParam('bad,3605:s-vz:s-vz')).toEqual([]);
+
+    // 3. Live transfer metrics account for BOTH leg 1 & leg 2 live delays + waiting-at-transfer pickup countdown
+    const bundle = createSyntheticBundle();
+    // Add Zagreb (stop 4) so Leg 2 approaches Koprivnica from another line before picking up passenger!
+    bundle.stops.push({ id: 's-zg', name: 'Zagreb GK', lat: 45.804, lon: 15.979 });
+    // Leg 1: Varaždin (0, 13:00=780) -> Koprivnica (1, 13:40=820)
+    bundle.trips.push({
+      n: '3605',
+      r: 0,
+      b: 1,
+      w: 1,
+      s: [0, 1],
+      a: [780, 820],
+      d: [780, 820],
+      c: [[20260101, 20261231, 127]],
+      km: 46,
+    });
+    // Leg 2: Zagreb GK (4, 12:50=770) -> Koprivnica (1, arr 13:55=835, dep 14:00=840) -> Kloštar (2, 14:30=870) -> Osijek (3, 15:40=940)
+    bundle.trips.push({
+      n: '780',
+      r: 1,
+      b: 1,
+      w: 1,
+      s: [4, 1, 2, 3],
+      a: [770, 835, 870, 940],
+      d: [770, 840, 870, 940],
+      c: [[20260101, 20261231, 127]],
+      km: 240,
+    });
+
+    const leg1 = resolveJourneyLegSpec(
+      bundle,
+      { trainNumber: '3605', fromStopId: 's-vz', toStopId: 's-kc' },
+      '2026-12-09',
+    );
+    const leg2 = resolveJourneyLegSpec(
+      bundle,
+      { trainNumber: '780', fromStopId: 's-kc', toStopId: 's-os' },
+      '2026-12-09',
+    );
+    expect(leg1).not.toBeNull();
+    expect(leg2).not.toBeNull();
+    expect(leg2?.boardPos).toBe(1); // Koprivnica is stop #1 (Zagreb GK is before boarding)
+
+    // Current time 13:45 (825): passenger already arrived in Koprivnica on Leg 1 (+0m at 13:40),
+    // while connecting train 780 is confirmed at Zagreb GK with +10m delay -> ETA Koprivnica 14:05 (845), dep 14:07 (847)!
+    const live780 = parseHzppLivePayload(
+      { '780': { TrainNumber: 780, Station: 'Zagreb GK', Delay: 10, FinishedAt: null, Status: null } },
+      '2026-12-09T12:44:00Z',
+    )['780'];
+
+    const snap1 = computeTrainSnapshot(bundle, leg1!.tripIndex, '2026-12-09', 825, true, [], null);
+    const snap2 = computeTrainSnapshot(bundle, leg2!.tripIndex, '2026-12-09', 825, true, [], live780);
+
+    const transfer = computeLiveTransferMetrics(
+      snap1,
+      leg1!.alightPos,
+      snap2,
+      leg2!.boardPos,
+      825,
+      true,
+    );
+    expect(transfer.stationName).toBe('Koprivnica');
+    expect(transfer.transferPhase).toBe('waiting_at_transfer');
+    expect(transfer.isApproachingTransfer).toBe(true);
+    expect(transfer.hasIncomingApproach).toBe(true);
+    expect(transfer.approachOriginName).toBe('Zagreb GK');
+    expect(transfer.minutesUntilPickupArrival).toBe(20); // 845 - 825
+    expect(transfer.liveWaitMin).toBeGreaterThanOrEqual(25); // 20m scheduled + Leg 2 live delay
+    expect(transfer.liveRisk).toBe('safe');
+    expect(transfer.outgoingConfirmedStopName).toBe('Zagreb GK');
   });
 });

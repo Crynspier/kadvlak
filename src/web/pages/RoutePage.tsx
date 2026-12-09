@@ -26,7 +26,9 @@ import {
   getZagrebExactMinutes,
 } from '../../lib/transit/calendar';
 import { splitRailAndBusForSlice } from '../../lib/transit/geometry';
+import { buildJourneyUrlFromOption } from '../../lib/transit/journeyTracking';
 import { computeTrainSnapshot, type ActiveMapTrain } from '../../lib/transit/position';
+import { classifyPunctuality, getPunctualityHex } from '../../lib/transit/punctuality';
 import { findJourneys } from '../../lib/transit/raptor';
 import type { BusBoardingPoint, JourneyOption } from '../../lib/transit/types';
 import { RailMap, type MapRouteStop, type MapTransferStop } from '../components/LazyRailMap';
@@ -384,14 +386,33 @@ export function RoutePage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-            {journey.legs.map((leg, i) => (
-              <span key={`${leg.trainNumber}-${i}`} className="inline-flex items-center gap-1 text-xs">
-                {i > 0 && <span className="text-[var(--fg-subtle)]">→</span>}
-                <span className="mono font-semibold px-1.5 py-0.5 rounded bg-[var(--surface)] border border-[var(--border)] text-[var(--fg)]">
-                  {leg.category} {leg.trainNumber}
+            {journey.legs.map((leg, i) => {
+              const liveDelay =
+                isToday && !isPast ? liveByTrain[leg.trainNumber]?.delayMinutes ?? null : null;
+              return (
+                <span key={`${leg.trainNumber}-${i}`} className="inline-flex items-center gap-1 text-xs">
+                  {i > 0 && <span className="text-[var(--fg-subtle)]">→</span>}
+                  <span className="mono font-semibold px-1.5 py-0.5 rounded bg-[var(--surface)] border border-[var(--border)] text-[var(--fg)] inline-flex items-center gap-1">
+                    <span>
+                      {leg.category} {leg.trainNumber}
+                    </span>
+                    {liveDelay !== null && liveDelay !== 0 && (
+                      <span
+                        className="text-[11px] font-bold"
+                        style={{
+                          color: getPunctualityHex(
+                            classifyPunctuality(liveDelay, true, false),
+                            theme === 'dark',
+                          ),
+                        }}
+                      >
+                        {liveDelay > 0 ? `+${liveDelay}m` : `${liveDelay}m`}
+                      </span>
+                    )}
+                  </span>
                 </span>
-              </span>
-            ))}
+              );
+            })}
             <span className="text-xs text-[var(--fg-muted)] ml-1">
               · {formatTransfersCount(journey.transfers.length, lang)}
             </span>
@@ -434,31 +455,44 @@ export function RoutePage() {
 
         {isOpen && (
           <div className="pb-4 pt-2 px-2 sm:px-4 flex flex-col gap-3 bg-[var(--surface-subtle)]">
-            {/* Full-journey map toggle bar */}
+            {/* Full-journey tracking & inline map toggle bar */}
             <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[var(--border)]">
               <span className="text-xs text-[var(--fg-muted)]">
                 {lang === 'hr'
-                  ? 'Klikni dionicu za fokusirani prikaz tog vlaka ili otvori kartu cijelog putovanja.'
-                  : 'Open a specific train leg for its focused segment, or view the complete journey map.'}
+                  ? 'Prati sva stajališta, presjedanja, tajmer dolaska i kartu na jednom mjestu.'
+                  : 'Track all stops, transfers, pickup countdown, and full live map in one view.'}
               </span>
-              <button
-                type="button"
-                onClick={() => setMapJourneyId(isMapOpen ? null : journey.id)}
-                className={`btn-ghost !min-h-[34px] !px-2.5 text-xs ${
-                  isMapOpen ? '!border-[var(--accent)] !text-[var(--accent-text)]' : ''
-                }`}
-              >
-                <MapIcon size={14} strokeWidth={1.75} aria-hidden="true" />
-                <span>
-                  {isMapOpen
-                    ? lang === 'hr'
-                      ? 'Sakrij kartu cijelog puta'
-                      : 'Hide full journey map'
-                    : lang === 'hr'
-                      ? 'Karta cijelog puta'
-                      : 'Full journey map'}
-                </span>
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                {schedule && (
+                  <Link
+                    to={buildJourneyUrlFromOption(schedule, journey, dateParam)}
+                    className="btn-primary !min-h-[34px] !px-3 text-xs"
+                  >
+                    <TrainFront size={14} strokeWidth={2} aria-hidden="true" />
+                    <span>
+                      {lang === 'hr' ? 'Prati cijelo putovanje →' : 'Track full journey →'}
+                    </span>
+                  </Link>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setMapJourneyId(isMapOpen ? null : journey.id)}
+                  className={`btn-ghost !min-h-[34px] !px-2.5 text-xs ${
+                    isMapOpen ? '!border-[var(--accent)] !text-[var(--accent-text)]' : ''
+                  }`}
+                >
+                  <MapIcon size={14} strokeWidth={1.75} aria-hidden="true" />
+                  <span>
+                    {isMapOpen
+                      ? lang === 'hr'
+                        ? 'Sakrij brzu kartu'
+                        : 'Hide quick map'
+                      : lang === 'hr'
+                        ? 'Brza karta'
+                        : 'Quick map'}
+                  </span>
+                </button>
+              </div>
             </div>
 
             {mapData && (

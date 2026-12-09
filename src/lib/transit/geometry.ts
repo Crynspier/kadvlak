@@ -178,6 +178,63 @@ export function snapGpsToTrack(
 }
 
 /**
+ * Slices a curved `[lon, lat][]` polyline forward from the nearest projection of `(lat, lon)`
+ * to the end of the polyline. Used so an approaching connecting train visually "eats" its
+ * remaining approach track all the way into the transfer station.
+ * Returns `[]` once the point is within `arriveToleranceMeters` of the destination vertex.
+ */
+export function slicePolylineFromPoint(
+  polyline: [number, number][],
+  lat: number,
+  lon: number,
+  arriveToleranceMeters = 50,
+): [number, number][] {
+  if (polyline.length < 2) return [];
+
+  const mPerDegLat = 111_320;
+  const mPerDegLon = 111_320 * Math.cos((lat * Math.PI) / 180);
+
+  let bestDist = Infinity;
+  let bestSegEndIdx = 1;
+  let bestLon = polyline[0][0];
+  let bestLat = polyline[0][1];
+
+  for (let i = 1; i < polyline.length; i++) {
+    const [aLon, aLat] = polyline[i - 1];
+    const [bLon, bLat] = polyline[i];
+    const ax = (aLon - lon) * mPerDegLon;
+    const ay = (aLat - lat) * mPerDegLat;
+    const bx = (bLon - lon) * mPerDegLon;
+    const by = (bLat - lat) * mPerDegLat;
+    const dx = bx - ax;
+    const dy = by - ay;
+    const lenSq = dx * dx + dy * dy;
+    const t = lenSq > 1e-6 ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / lenSq)) : 0;
+    const dist = Math.hypot(ax + t * dx, ay + t * dy);
+    if (dist < bestDist) {
+      bestDist = dist;
+      bestSegEndIdx = i;
+      bestLon = aLon + (bLon - aLon) * t;
+      bestLat = aLat + (bLat - aLat) * t;
+    }
+  }
+
+  const [endLon, endLat] = polyline[polyline.length - 1];
+  const distToEnd = Math.hypot((endLon - bestLon) * mPerDegLon, (endLat - bestLat) * mPerDegLat);
+  if (distToEnd <= arriveToleranceMeters) return [];
+
+  const tail: [number, number][] = [[bestLon, bestLat]];
+  for (let i = bestSegEndIdx; i < polyline.length; i++) {
+    const pt = polyline[i];
+    const prev = tail[tail.length - 1];
+    if (Math.abs(pt[0] - prev[0]) > 1e-7 || Math.abs(pt[1] - prev[1]) > 1e-7) {
+      tail.push(pt);
+    }
+  }
+  return tail.length >= 2 ? tail : [];
+}
+
+/**
  * Slices an OSRM main-road bus polyline strictly between the first and last overlapping stops
  * of a specific train or journey leg, using exact precomputed stop anchors when available.
  */

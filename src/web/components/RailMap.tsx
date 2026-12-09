@@ -89,6 +89,8 @@ export interface RailMapProps {
   highlightLines?: [number, number][][];
   /** Secondary out-of-interest or suspended rail segments (muted dashed slate) */
   contextLines?: [number, number][][];
+  /** Live remaining approach track of a connecting train heading toward the transfer station (teal, shrinks as train approaches) */
+  approachLines?: [number, number][][];
   /** Temporary replacement bus road routes (animated Amber side-by-side with muted rail) */
   busLines?: [number, number][][];
   /** Exact per-stop replacement bus boarding points (forecourt vs main-road highway pickup) */
@@ -119,6 +121,7 @@ export interface RailMapProps {
   showLegend?: boolean;
   hasContextLegend?: boolean;
   hasBusRouteLegend?: boolean;
+  hasApproachLegend?: boolean;
   lang?: 'hr' | 'en';
 }
 
@@ -428,6 +431,7 @@ export function RailMap({
   stops = EMPTY_STOPS,
   highlightLines,
   contextLines,
+  approachLines,
   busLines,
   busBoardingPoints = EMPTY_BOARDING,
   highlightCoords,
@@ -445,6 +449,7 @@ export function RailMap({
   showLegend = true,
   hasContextLegend = false,
   hasBusRouteLegend = false,
+  hasApproachLegend = false,
   lang = 'hr',
 }: RailMapProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -465,6 +470,7 @@ export function RailMap({
     [highlightLines, highlightCoords],
   );
   const resolvedContextLines = contextLines ?? EMPTY_LINES;
+  const resolvedApproachLines = approachLines ?? EMPTY_LINES;
   const resolvedBusLines = busLines ?? EMPTY_LINES;
 
   const latestProps = useRef({
@@ -475,6 +481,7 @@ export function RailMap({
     stops,
     highlightLines: resolvedHighlightLines,
     contextLines: resolvedContextLines,
+    approachLines: resolvedApproachLines,
     busLines: resolvedBusLines,
     busBoardingPoints,
     transferStops,
@@ -491,6 +498,7 @@ export function RailMap({
     stops,
     highlightLines: resolvedHighlightLines,
     contextLines: resolvedContextLines,
+    approachLines: resolvedApproachLines,
     busLines: resolvedBusLines,
     busBoardingPoints,
     transferStops,
@@ -506,6 +514,9 @@ export function RailMap({
       for (const c of line) allPts.push(c);
     }
     for (const line of latestProps.current.busLines) {
+      for (const c of line) allPts.push(c);
+    }
+    for (const line of latestProps.current.approachLines) {
       for (const c of line) allPts.push(c);
     }
     if (allPts.length < 2) {
@@ -554,6 +565,32 @@ export function RailMap({
         'line-width': 2.8,
         'line-opacity': 0.78,
         'line-dasharray': [2.2, 2.2],
+      },
+    });
+
+    // 2a. Incoming connecting train approach track (Teal, shrinks as train nears transfer station)
+    map.addSource('approach-route', { type: 'geojson', data: buildLinesData(cur.approachLines) });
+    map.addLayer({
+      id: 'approach-route-base',
+      type: 'line',
+      source: 'approach-route',
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: {
+        'line-color': isDark ? '#14B8A6' : '#0D9488',
+        'line-width': 3.8,
+        'line-opacity': 0.42,
+      },
+    });
+    map.addLayer({
+      id: 'approach-route-flow',
+      type: 'line',
+      source: 'approach-route',
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: {
+        'line-color': isDark ? '#5EEAD4' : '#0F766E',
+        'line-width': 2.3,
+        'line-opacity': 0.92,
+        'line-dasharray': [0, 3, 2.5],
       },
     });
 
@@ -1036,13 +1073,17 @@ export function RailMap({
           if (document.hidden || !inViewportRef.current) return;
           const hasHl = latestProps.current.highlightLines.length > 0;
           const hasBus = latestProps.current.busLines.length > 0;
-          if (!hasHl && !hasBus) return;
+          const hasApproach = latestProps.current.approachLines.length > 0;
+          if (!hasHl && !hasBus && !hasApproach) return;
           dashStep = (dashStep + 1) % DASH_FRAMES.length;
           if (hasHl && map.getLayer('highlight-route-flow')) {
             map.setPaintProperty('highlight-route-flow', 'line-dasharray', DASH_FRAMES[dashStep]);
           }
           if (hasBus && map.getLayer('bus-route-flow')) {
             map.setPaintProperty('bus-route-flow', 'line-dasharray', DASH_FRAMES[dashStep]);
+          }
+          if (hasApproach && map.getLayer('approach-route-flow')) {
+            map.setPaintProperty('approach-route-flow', 'line-dasharray', DASH_FRAMES[dashStep]);
           }
         }, 180);
       }
@@ -1201,6 +1242,12 @@ export function RailMap({
     if (!map || !loadedRef.current) return;
     updateGeoJsonSource(map, 'context-route', buildLinesData(resolvedContextLines));
   }, [resolvedContextLines]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !loadedRef.current) return;
+    updateGeoJsonSource(map, 'approach-route', buildLinesData(resolvedApproachLines));
+  }, [resolvedApproachLines]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -1527,8 +1574,16 @@ export function RailMap({
                     {lang === 'hr' ? 'Zamjenski bus' : 'Replacement bus'}
                   </span>
                 </div>
-                {(hasBusRouteLegend || hasContextLegend) && (
+                {(hasBusRouteLegend || hasContextLegend || hasApproachLegend) && (
                   <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1">
+                    {hasApproachLegend && (
+                      <span className="inline-flex items-center gap-1.5">
+                        <span className="w-4 border-t-2 border-[#14B8A6] inline-block" />
+                        {lang === 'hr'
+                          ? 'Dolazak vlaka za presjedanje'
+                          : 'Connecting train approach'}
+                      </span>
+                    )}
                     {hasBusRouteLegend && (
                       <span className="inline-flex items-center gap-1.5">
                         <span className="w-4 border-t-2 border-[#E5A00D] inline-block" />

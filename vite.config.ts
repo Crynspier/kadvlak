@@ -31,9 +31,16 @@ export default defineConfig({
       },
       workbox: {
         globPatterns: ['**/*.{js,css,html,svg,woff2}'],
+        navigateFallbackDenylist: [
+          /^\/api(?:\/|$)/,
+          /^\/data\//,
+          /^\/\.well-known\//,
+          /^\/llms\.txt$/,
+          /^\/robots\.txt$/,
+        ],
         runtimeCaching: [
           {
-            urlPattern: /\/data\/(schedule|rail-network|rail-segments|alerts-snapshot)\.json$/,
+            urlPattern: /\/data\/(schedule|rail-segments|alerts-snapshot)\.json$/,
             handler: 'StaleWhileRevalidate',
             options: {
               cacheName: 'kadvlak-schedule-cache',

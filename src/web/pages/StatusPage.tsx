@@ -12,6 +12,7 @@ import {
   Wrench,
 } from 'lucide-react';
 import { formatRelativeMinutes } from '../../lib/i18n';
+import { isAlertExpiredOnDate } from '../../lib/alerts/alertMatcher';
 import { normalizeCroatianText } from '../../lib/transit/calendar';
 import { buildTrainTrackCoords } from '../../lib/transit/geometry';
 import { getAllActiveTrains } from '../../lib/transit/position';
@@ -133,6 +134,7 @@ export function StatusPage() {
   const filteredAlerts = useMemo(() => {
     const q = normalizeCroatianText(query);
     return alerts.filter((a) => {
+      if (isAlertExpiredOnDate(a, clock.dateStr)) return false;
       if (filter === 'works' && a.category !== 'works' && !a.isReplacementBus) return false;
       if (filter === 'daily' && a.category === 'works') return false;
       if (!q) return true;
@@ -141,7 +143,7 @@ export function StatusPage() {
       );
       return hay.includes(q);
     });
-  }, [alerts, filter, query]);
+  }, [alerts, filter, query, clock.dateStr]);
 
   // Default map selection to the first corridor alert with a replacement bus (or any corridor alert)
   const selectedAlert = useMemo(() => {
@@ -800,8 +802,8 @@ export function StatusPage() {
         {corridors.length === 0 ? (
           <div className="py-6 border-t border-b border-[var(--border)] text-xs text-[var(--fg-muted)]">
             {lang === 'hr'
-              ? 'D1 arhiva se automatski puni svakih 15 minuta putem Cloudflare Crona nakon deploya. Trenutne aktivne obavijesti iznad već su učitane iz službenog HŽPP izvora.'
-              : 'The D1 archive populates automatically every 15 minutes via Cloudflare Cron once deployed. Current active notices above are already loaded from official HŽPP data.'}
+              ? 'D1 arhiva se automatski osvježava u pozadini pri posjetima i periodičnom sinkronizacijom. Trenutne aktivne obavijesti iznad već su učitane iz službenog HŽPP izvora.'
+              : 'The D1 archive refreshes automatically in the background during visits and periodic syncs. Current active notices above are already loaded from official HŽPP data.'}
           </div>
         ) : (
           <div className="flex flex-col">

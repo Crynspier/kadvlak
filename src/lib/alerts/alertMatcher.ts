@@ -184,6 +184,66 @@ export function isAlertActiveOnDateAndTime(
 }
 
 /**
+ * Returns true ONLY when an alert's parsed end date is strictly earlier than `todayDateStr`
+ * (guards against stale notices lingering if HŽPP forgets to remove an expired notice,
+ * while preserving upcoming scheduled works announced in advance).
+ */
+export function isAlertExpiredOnDate(alert: ServiceAlert, todayDateStr: string): boolean {
+  const [yStr, mStr, dStr] = todayDateStr.split('-');
+  const queryYear = Number.parseInt(yStr, 10);
+  const queryMonth = Number.parseInt(mStr, 10);
+  const queryDay = Number.parseInt(dStr, 10);
+  if (Number.isNaN(queryYear) || Number.isNaN(queryMonth) || Number.isNaN(queryDay)) return false;
+
+  const queryMD = toMonthDayNum(queryMonth, queryDay);
+  const queryYMD = toYmdNum(queryYear, queryMonth, queryDay);
+
+  // 1. Past daily notices ("Dnevne obavijesti za 8. prosinca 2026.")
+  if (alert.category === 'daily') {
+    const normTitle = normalizeCroatianText(alert.title);
+    const dm = normTitle.match(/za\s+(\d{1,2})\s+([a-z]+)(?:\s+(\d{4}))?/);
+    if (dm) {
+      const day = Number.parseInt(dm[1], 10);
+      const mIdx = HR_MONTH_STEMS.findIndex((stem) => dm[2].startsWith(stem));
+      if (mIdx >= 0) {
+        const year = dm[3] ? Number.parseInt(dm[3], 10) : queryYear;
+        return queryYMD > toYmdNum(year, mIdx + 1, day);
+      }
+    }
+    return false;
+  }
+
+  // 2. Date-ranged works / replacement bus notices
+  if (!alert.validFrom) return false;
+  const endParsed = alert.validTo ? parseDateToken(alert.validTo) : null;
+  const startParsed = parseDateToken(alert.validFrom, endParsed?.month ?? queryMonth);
+  if (!startParsed) return false;
+
+  // Open-end ("od 13.12.") never expires automatically
+  if (!endParsed && startParsed.prefix === 'od') return false;
+
+  // Determine effective end date
+  const effEnd = endParsed ?? startParsed;
+  if (effEnd.year) {
+    return queryYMD > toYmdNum(effEnd.year, effEnd.month, effEnd.day);
+  }
+
+  const startMD = toMonthDayNum(startParsed.month, startParsed.day);
+  const endMD = toMonthDayNum(effEnd.month, effEnd.day);
+
+  // Year-wrap range (e.g. 20.12. - 5.1.): only expired after Jan 5 and before Dec 20
+  if (endParsed && startMD > endMD) {
+    return queryMD > endMD && queryMD < startMD;
+  }
+
+  // Standard range within same year (avoid false expiry on Dec -> Jan rollover)
+  if (queryMonth === 1 && effEnd.month === 12) return true;
+  if (queryMonth === 12 && effEnd.month === 1) return false;
+
+  return queryMD > endMD;
+}
+
+/**
  * If an HŽPP notice explicitly names the closed railway section in its summary
  * ("između kolodvora <A> i <B>"), narrow the required stop set to that closed slice
  * inside `corridorStopIds`. This prevents branch-line closures like

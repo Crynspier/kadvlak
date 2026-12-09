@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isAlertActiveOnDateAndTime } from '../alerts/alertMatcher';
+import { isAlertActiveOnDateAndTime, isAlertExpiredOnDate } from '../alerts/alertMatcher';
 import {
   classifyStopAccessMode,
   matchBusStopNotes,
@@ -118,6 +118,41 @@ describe('hzppParser', () => {
     expect(isAlertActiveOnDateAndTime(multiRange, '2026-12-06')).toBe(false); // Sun gap
     expect(isAlertActiveOnDateAndTime(multiRange, '2026-12-09')).toBe(true);
     expect(isAlertActiveOnDateAndTime(multiRange, '2026-12-12')).toBe(false); // Works finished -> normal rail!
+  });
+
+  it('detects strictly expired alerts while keeping active and upcoming notices visible', () => {
+    const base: ServiceAlert = {
+      id: 'exp',
+      category: 'works',
+      title: 'Test',
+      summary: '',
+      corridor: null,
+      isReplacementBus: true,
+      trainNumbers: [],
+      stopNames: [],
+      delayMinutes: null,
+      validFrom: null,
+      validTo: null,
+      sourceUrl: 'https://www.hzpp.hr',
+      lastSeenAt: '2026-12-09T00:00:00Z',
+    };
+    expect(isAlertExpiredOnDate({ ...base, validFrom: '1.', validTo: '8.12.' }, '2026-12-09')).toBe(true);
+    expect(isAlertExpiredOnDate({ ...base, validFrom: '9.11.', validTo: '9.12.' }, '2026-12-09')).toBe(false);
+    expect(isAlertExpiredOnDate({ ...base, validFrom: '14.', validTo: '18.12.' }, '2026-12-09')).toBe(false);
+    expect(isAlertExpiredOnDate({ ...base, validFrom: 'do 8.12.', validTo: null }, '2026-12-09')).toBe(true);
+    expect(isAlertExpiredOnDate({ ...base, validFrom: 'do 12.12.', validTo: null }, '2026-12-09')).toBe(false);
+    expect(
+      isAlertExpiredOnDate(
+        { ...base, category: 'daily', title: 'Dnevne obavijesti za 8. prosinca 2026.' },
+        '2026-12-09',
+      ),
+    ).toBe(true);
+    expect(
+      isAlertExpiredOnDate(
+        { ...base, category: 'daily', title: 'Dnevne obavijesti za 9. prosinca 2026.' },
+        '2026-12-09',
+      ),
+    ).toBe(false);
   });
 });
 

@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { isAlertExpiredOnDate } from '../lib/alerts/alertMatcher';
 import { parseHzppInfoHtml } from '../lib/alerts/hzppParser';
 import { fetchBaguetteHzppTripUpdates } from '../lib/realtime/gtfsRtProtobuf';
 import {
@@ -420,7 +421,10 @@ app.get('/api', (c) => {
       },
     },
     200,
-    { 'Cache-Control': 'public, max-age=3600' },
+    {
+      'Cache-Control': 'public, max-age=3600',
+      'Access-Control-Allow-Origin': '*',
+    },
   );
 });
 
@@ -510,7 +514,10 @@ app.get('/api/alerts', async (c) => {
         `SELECT * FROM service_alerts WHERE active = 1
          ORDER BY CASE category WHEN 'disruption' THEN 0 WHEN 'daily' THEN 1 ELSE 2 END, last_seen_at DESC`,
       ).all();
-      alerts = (res.results ?? []).map((r) => rowToAlert(r as Record<string, unknown>));
+      const todayStr = getZagrebNow().dateStr;
+      alerts = (res.results ?? [])
+        .map((r) => rowToAlert(r as Record<string, unknown>))
+        .filter((a) => !isAlertExpiredOnDate(a, todayStr));
       const meta = await c.env.DB.prepare(
         "SELECT updated_at FROM sync_meta WHERE key = 'alerts_last_sync'",
       ).first<{ updated_at: string }>();
@@ -613,7 +620,10 @@ app.post('/api/refresh', async (c) => {
       const res = await c.env.DB.prepare(
         'SELECT * FROM service_alerts WHERE active = 1 ORDER BY last_seen_at DESC',
       ).all();
-      alerts = (res.results ?? []).map((r) => rowToAlert(r as Record<string, unknown>));
+      const todayStr = getZagrebNow().dateStr;
+      alerts = (res.results ?? [])
+        .map((r) => rowToAlert(r as Record<string, unknown>))
+        .filter((a) => !isAlertExpiredOnDate(a, todayStr));
     } catch {
       alerts = [];
     }

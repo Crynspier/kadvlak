@@ -1,5 +1,7 @@
 # Kadvlak
 
+[![On GitHub's Eye View](https://img.shields.io/badge/on-GitHub's_Eye_View-39d0ff)](https://johnnythetank.github.io/githubs-eye-view/#layers=croatia-train-stations)
+
 Nezavisna Web + PWA aplikacija otvorenog koda (MIT) za brzi pregled voznog reda, pametnih presjedanja, karte vlakova i obavijesti o stanju u prometu za hrvatske željeznice (HŽPP).
 
 **Aplikacija uživo:** [kadvlak.pages.dev](https://kadvlak.pages.dev)

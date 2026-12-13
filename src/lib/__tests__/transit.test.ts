@@ -995,6 +995,52 @@ describe('RAPTOR multi-hop routing & transfer risk', () => {
     expect(stabilizeSameStationDelay(8, 11, 21 * 60 + 11, 21 * 60 + 22)).toBe(11);
     // Pre-departure provisional delay cleared BEFORE scheduled departure is accepted as 0
     expect(stabilizeSameStationDelay(8, 0, 21 * 60 + 11, 21 * 60 + 5)).toBe(0);
+
+    // 4. Origin staging before scheduled departure (e.g. HŽPP reports Station=origin, Delay=0 eight minutes early)
+    //    must NEVER be misclassified as "-8 min early"!
+    const synthetic = createSyntheticBundle();
+    const liveOriginStaged = parseHzppLivePayload(
+      { '3601': { TrainNumber: 3601, Station: 'Varaždin', Delay: 0, FinishedAt: null, Status: null } },
+      '2026-12-13T05:52:00Z',
+    )['3601'];
+    const snapStaged = computeTrainSnapshot(
+      synthetic,
+      0,
+      '2026-12-13',
+      360 - 8, // 8 min before 06:00 origin departure
+      true,
+      [],
+      liveOriginStaged,
+    );
+    expect(snapStaged.runState).toBe('upcoming');
+    expect(snapStaged.delayMinutes).toBe(0);
+    expect(snapStaged.timeline[0].delayMin).toBe(0);
+
+    // 5. Express passing-through station (e.g. 415 Zaprešić -> Zagreb GK confirmed at Zagreb ZK +47m)
+    //    clamps live marker at/past Zagreb ZK and keeps timeline delay consistent with estimated times.
+    const match415 = findTripForTrainOnDate(bundle, '415', activeDate522);
+    if (match415 && match415.activeToday) {
+      const zkStop = matchHzppStationToStop('Zagreb ZK', bundle, []);
+      const live415 = parseHzppLivePayload(
+        { '415': { TrainNumber: 415, Station: 'Zagreb ZK', Delay: 47, FinishedAt: null, Status: null } },
+        `${activeDate522}T10:31:00Z`,
+      )['415'];
+      const snap415 = computeTrainSnapshot(
+        bundle,
+        match415.tripIndex,
+        activeDate522,
+        match415.trip.a[match415.trip.a.length - 1] + 45, // 2 min before delayed Zagreb GK arrival
+        true,
+        [],
+        live415,
+      );
+      expect(snap415.confirmedLastStopName).toBe('Zagreb Zapadni Kolodvor');
+      expect(snap415.confirmedLastStopIsPassing).toBe(true);
+      expect(snap415.timeline[0].delayMin).toBe(47);
+      if (zkStop) {
+        expect(snap415.lon).toBeGreaterThanOrEqual(zkStop.lon - 0.002);
+      }
+    }
   });
 
   it('decodes HŽPP rolling-stock compositions, GTFS-RT binary protobufs, and GPS track snapping', () => {

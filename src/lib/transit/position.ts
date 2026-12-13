@@ -511,8 +511,9 @@ export function computeTrainSnapshot(
       // so upstream stops stay clean and downstream stops propagate forward with layover recovery.
       runningDelay = live.delayMinutes;
       estArr = schedArr + runningDelay;
-      // If HŽPP already reports the train at this exact stop earlier than scheduled, reflect early arrival immediately
-      if (isHzppAnchor && activeToday && nowMin < estArr && nowMin >= schedArr - 30) {
+      // If HŽPP already reports the train at an intermediate/final stop earlier than scheduled,
+      // reflect early arrival immediately — NEVER treat origin staging (i === 0) before departure as early!
+      if (isHzppAnchor && i > 0 && activeToday && nowMin < estArr && nowMin >= schedArr - 30) {
         estArr = Math.floor(nowMin);
         runningDelay = estArr - schedArr;
       }
@@ -623,7 +624,7 @@ export function computeTrainSnapshot(
         : isPassingAnchor
           ? trailRec
             ? trailRec.delayMin
-            : 0
+            : arrDelayHere
           : trailRec && !isHzppAnchor && effectiveAnchorPos < 0
             ? trailRec.delayMin
             : i === trip.s.length - 1 || arrDelayHere !== 0
@@ -834,7 +835,47 @@ export function computeTrainSnapshot(
           if (!segPolyline) {
             segPolyline = getSegmentCoords(bundle, railSegments, cur.stopIdx, next.stopIdx);
           }
-          const pt = interpolateAlongPolyline(segPolyline, frac);
+          let clampedFrac = frac;
+          if (isPassingHzppReport && i === passingAnchorPos && matchedHzppStop) {
+            // Never render an express train's live dot BEHIND a passing-through station
+            // that HŽPP already officially confirmed it passed (e.g. 415 past Zagreb ZK)!
+            const cosLat = Math.cos((matchedHzppStop.lat * Math.PI) / 180);
+            let totalLen = 0;
+            const cumLen: number[] = [0];
+            for (let k = 1; k < segPolyline.length; k++) {
+              const dx = (segPolyline[k][0] - segPolyline[k - 1][0]) * cosLat;
+              const dy = segPolyline[k][1] - segPolyline[k - 1][1];
+              totalLen += Math.hypot(dx, dy);
+              cumLen.push(totalLen);
+            }
+            if (totalLen > 1e-7) {
+              let bestDistSq = Infinity;
+              let bestAlong = 0;
+              for (let k = 1; k < segPolyline.length; k++) {
+                const ax = segPolyline[k - 1][0] * cosLat;
+                const ay = segPolyline[k - 1][1];
+                const bx = segPolyline[k][0] * cosLat;
+                const by = segPolyline[k][1];
+                const px = matchedHzppStop.lon * cosLat;
+                const py = matchedHzppStop.lat;
+                const dx = bx - ax;
+                const dy = by - ay;
+                const lenSq = dx * dx + dy * dy;
+                const t =
+                  lenSq > 1e-12
+                    ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lenSq))
+                    : 0;
+                const distSq = (px - (ax + t * dx)) ** 2 + (py - (ay + t * dy)) ** 2;
+                if (distSq < bestDistSq) {
+                  bestDistSq = distSq;
+                  bestAlong = cumLen[k - 1] + t * (cumLen[k] - cumLen[k - 1]);
+                }
+              }
+              const passingFrac = Math.max(0, Math.min(0.98, bestAlong / totalLen));
+              clampedFrac = Math.max(clampedFrac, passingFrac);
+            }
+          }
+          const pt = interpolateAlongPolyline(segPolyline, clampedFrac);
           lat = pt.lat;
           lon = pt.lon;
           bearingDeg = pt.bearingDeg;

@@ -953,17 +953,32 @@ describe('RAPTOR multi-hop routing & transfer risk', () => {
     expect(matchHzppStationToStop('Špišić-Bukovica', bundle, [])?.stopName).toBe('Špišić Bukovica');
 
     // 2. ICN 522 passing through Draganići (+25m): flags isPassing=true and does NOT smear +25m back to Split!
-    const match522 = findTripForTrainOnDate(bundle, '522', '2026-12-06');
+    const bounds = getScheduleDateBounds(bundle);
+    const probeDate = bounds?.minDateStr ?? '2026-12-13';
+    let match522 = findTripForTrainOnDate(bundle, '522', probeDate);
+    let activeDate522 = probeDate;
+    if (match522 && !match522.activeToday) {
+      const nextActive = getNextActiveDates(match522.trip, probeDate, 1)[0];
+      if (nextActive) {
+        activeDate522 = nextActive;
+        match522 = findTripForTrainOnDate(bundle, '522', activeDate522);
+      }
+    }
     expect(match522).not.toBeNull();
+    expect(match522?.activeToday).toBe(true);
     const live522 = parseHzppLivePayload(
       { '522': { TrainNumber: 522, Station: 'Draganići', Delay: 25, FinishedAt: null, Status: null } },
-      '2026-12-06T20:08:00Z',
+      `${activeDate522}T20:08:00Z`,
     )['522'];
+    const midRunMin = Math.min(
+      match522!.trip.a[match522!.trip.a.length - 1] + 10,
+      Math.max(match522!.trip.d[0] + 60, match522!.trip.a[match522!.trip.a.length - 1] - 35),
+    );
     const snap522 = computeTrainSnapshot(
       bundle,
       match522!.tripIndex,
-      '2026-12-06',
-      21 * 60 + 8,
+      activeDate522,
+      midRunMin,
       match522!.activeToday,
       [],
       live522,
@@ -971,7 +986,7 @@ describe('RAPTOR multi-hop routing & transfer risk', () => {
     expect(snap522.confirmedLastStopName).toBe('Draganići');
     expect(snap522.confirmedLastStopIsPassing).toBe(true);
     expect(snap522.confirmedLastStopLat).not.toBeNull();
-    expect(snap522.timeline[0].delayMin).toBe(0); // Split stays clean 14:10, NOT +25m!
+    expect(snap522.timeline[0].delayMin).toBe(0); // Split stays clean, NOT +25m!
     expect(snap522.timeline[snap522.timeline.length - 1].delayMin).toBe(25); // Zagreb GK gets +25m!
 
     // 3. Same-station delay reset guard (e.g. 3073 Zabok 21:11 confirmed +8m at 21:19, then HŽPP flips same stop to 0)

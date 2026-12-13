@@ -255,9 +255,18 @@ async function main() {
     const a: number[] = [];
     const d: number[] = [];
     for (const item of list) {
+      let arr = item.arr;
+      let dep = Math.max(arr, item.dep);
+      if (d.length > 0) {
+        const prevDep = d[d.length - 1];
+        if (arr < prevDep) {
+          arr = prevDep;
+          if (dep < arr) dep = arr;
+        }
+      }
       s.push(item.stopIdx);
-      a.push(item.arr);
-      d.push(item.dep);
+      a.push(arr);
+      d.push(dep);
     }
 
     const sig = `${meta.trainNum}|${meta.routeIdx}|${meta.bikes}|${meta.wheelchair}|${s.join(',')}|${a.join(',')}|${d.join(',')}`;

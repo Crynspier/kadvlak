@@ -1517,7 +1517,22 @@ export function TrainPage() {
                 const isBoard = Boolean(scopeRange && idx === scopeRange.startPos);
                 const isAlight = Boolean(scopeRange && idx === scopeRange.endPos);
                 const isBusStop = busStopIds.has(stop.stopId);
+                const shownEstMin = isFinalStop ? stop.estimatedArrMin : stop.estimatedDepMin;
+                const shownSchedMin = isFinalStop ? stop.scheduledArrMin : stop.scheduledDepMin;
+                const shownDelayMin = Math.round(shownEstMin - shownSchedMin);
                 const isConfirmedReached = Boolean(stop.confirmed && (isPassed || isCurrent));
+                const isUnconfirmedPast = Boolean(
+                  isPassed && !stop.confirmed && snapshot.isLiveConfirmed,
+                );
+                const hasLaterConfirmedDelay =
+                  isUnconfirmedPast &&
+                  shownDelayMin === 0 &&
+                  ((snapshot.confirmedLastStopDelayMin !== null &&
+                    Math.abs(snapshot.confirmedLastStopDelayMin) >= 5) ||
+                    snapshot.timeline
+                      .slice(idx + 1)
+                      .some((later) => later.confirmed && Math.abs(later.delayMin) >= 5));
+                const isEstimatedPast = isUnconfirmedPast && shownDelayMin !== 0;
                 let prevConfirmedDelayMin: number | null = null;
                 if (isConfirmedReached) {
                   for (let p = idx - 1; p >= 0; p--) {
@@ -1531,9 +1546,6 @@ export function TrainPage() {
                 const confirmedSegmentDelta =
                   prevConfirmedDelayMin !== null ? stop.delayMin - prevConfirmedDelayMin : null;
 
-                const shownEstMin = isFinalStop ? stop.estimatedArrMin : stop.estimatedDepMin;
-                const shownSchedMin = isFinalStop ? stop.scheduledArrMin : stop.scheduledDepMin;
-                const shownDelayMin = Math.round(shownEstMin - shownSchedMin);
                 const prevStop = idx > 0 ? snapshot.timeline[idx - 1] : null;
                 const prevShownDelayMin = prevStop
                   ? Math.round(prevStop.estimatedDepMin - prevStop.scheduledDepMin)
@@ -1569,11 +1581,19 @@ export function TrainPage() {
                     <div
                       className="py-2 mono text-right"
                       title={
-                        shownDelayMin !== 0
+                        hasLaterConfirmedDelay
                           ? lang === 'hr'
-                            ? `Redovno ${formatMinutesHHMM(shownSchedMin)} (${shownDelayMin > 0 ? '+' : ''}${shownDelayMin} min)`
-                            : `Scheduled ${formatMinutesHHMM(shownSchedMin)} (${shownDelayMin > 0 ? '+' : ''}${shownDelayMin} min)`
-                          : undefined
+                            ? `Samo po voznom redu (${formatMinutesHHMM(shownSchedMin)}) — HŽPP nije potvrdio stvarni prolazak na ovoj stanici`
+                            : `Timetable time only (${formatMinutesHHMM(shownSchedMin)}) — HŽPP did not confirm this stop`
+                          : isEstimatedPast
+                            ? lang === 'hr'
+                              ? `Procijenjeno na temelju potvrđenih kolodvora · redovno ${formatMinutesHHMM(shownSchedMin)} (${shownDelayMin > 0 ? '+' : ''}${shownDelayMin} min)`
+                              : `Estimated from confirmed stations · scheduled ${formatMinutesHHMM(shownSchedMin)} (${shownDelayMin > 0 ? '+' : ''}${shownDelayMin} min)`
+                            : shownDelayMin !== 0
+                              ? lang === 'hr'
+                                ? `Redovno ${formatMinutesHHMM(shownSchedMin)} (${shownDelayMin > 0 ? '+' : ''}${shownDelayMin} min)`
+                                : `Scheduled ${formatMinutesHHMM(shownSchedMin)} (${shownDelayMin > 0 ? '+' : ''}${shownDelayMin} min)`
+                              : undefined
                       }
                     >
                       <div
@@ -1585,7 +1605,7 @@ export function TrainPage() {
                               : 'text-[var(--fg)]'
                         }`}
                       >
-                        {formatMinutesHHMM(shownEstMin)}
+                        {isEstimatedPast ? `~${formatMinutesHHMM(shownEstMin)}` : formatMinutesHHMM(shownEstMin)}
                       </div>
                       {showDelayDetail ? (
                         <div className="flex items-center justify-end gap-1 text-[11px]">
@@ -1693,7 +1713,7 @@ export function TrainPage() {
                         >
                           {stop.stopName}
                         </Link>
-                        {isConfirmedReached && stopToneColor && (
+                        {isConfirmedReached && stopToneColor ? (
                           <span
                             className="mono text-[10px] font-semibold px-1.5 py-0.5 rounded shrink-0"
                             style={{
@@ -1722,7 +1742,18 @@ export function TrainPage() {
                               </span>
                             )}
                           </span>
-                        )}
+                        ) : hasLaterConfirmedDelay ? (
+                          <span
+                            className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-[var(--surface-subtle)] text-[var(--fg-subtle)] border border-[var(--border)] shrink-0"
+                            title={
+                              lang === 'hr'
+                                ? 'Vrijeme iz voznog reda — HŽPP nije poslao potvrdu polaska/prolaska na ovoj stanici'
+                                : 'Timetable time only — HŽPP did not report a live confirmation at this stop'
+                            }
+                          >
+                            {lang === 'hr' ? 'po VR' : 'sched.'}
+                          </span>
+                        ) : null}
                         {isBusStop && (
                           <span className="mono text-[11px] font-semibold px-1.5 py-0.5 rounded bg-[var(--status-warn-soft)] text-[var(--status-warn)] shrink-0">
                             BUS

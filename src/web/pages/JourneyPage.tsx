@@ -1190,6 +1190,18 @@ export function JourneyPage() {
                         ? stop.scheduledArrMin
                         : stop.scheduledDepMin;
                       const shownDelayMin = Math.round(shownEstMin - shownSchedMin);
+                      const isUnconfirmedPast = Boolean(
+                        isPassed && !stop.confirmed && snap.isLiveConfirmed,
+                      );
+                      const hasLaterConfirmedDelay =
+                        isUnconfirmedPast &&
+                        shownDelayMin === 0 &&
+                        ((snap.confirmedLastStopDelayMin !== null &&
+                          Math.abs(snap.confirmedLastStopDelayMin) >= 5) ||
+                          legSliceEntries
+                            .slice(sliceIdx + 1)
+                            .some((later) => later.confirmed && Math.abs(later.delayMin) >= 5));
+                      const isEstimatedPast = isUnconfirmedPast && shownDelayMin !== 0;
                       const prevStop = sliceIdx > 0 ? legSliceEntries[sliceIdx - 1] : null;
                       const prevShownDelayMin = prevStop
                         ? Math.round(prevStop.estimatedDepMin - prevStop.scheduledDepMin)
@@ -1252,7 +1264,7 @@ export function JourneyPage() {
                                     : 'text-[var(--fg)]'
                               }`}
                             >
-                              {formatMinutesHHMM(shownEstMin)}
+                              {isEstimatedPast ? `~${formatMinutesHHMM(shownEstMin)}` : formatMinutesHHMM(shownEstMin)}
                             </div>
                             {showDelayDetail && (
                               <div className="text-[11px] leading-tight mt-0.5 flex items-center justify-end gap-1">
@@ -1384,6 +1396,17 @@ export function JourneyPage() {
                                     ({confirmedSegmentDelta > 0 ? `+${confirmedSegmentDelta}` : `−${Math.abs(confirmedSegmentDelta)}`})
                                   </span>
                                 )}
+                              </span>
+                            ) : hasLaterConfirmedDelay ? (
+                              <span
+                                className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--surface-subtle)] text-[var(--fg-subtle)] border border-[var(--border)]"
+                                title={
+                                  lang === 'hr'
+                                    ? 'Vrijeme iz voznog reda — HŽPP nije poslao potvrdu na ovoj stanici'
+                                    : 'Timetable time only — not confirmed live by HŽPP'
+                                }
+                              >
+                                {lang === 'hr' ? 'po VR' : 'sched.'}
                               </span>
                             ) : stop.segmentSpeedKmh ? (
                               <span>{stop.segmentSpeedKmh} km/h</span>

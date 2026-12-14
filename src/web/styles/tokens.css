@@ -68,6 +68,7 @@
   --radius-sm: 4px;
   --radius-md: 8px;
   --radius-lg: 10px;
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 [data-theme="light"] {
@@ -254,6 +255,93 @@
 .field-input:focus {
   outline: none;
   border-color: var(--accent-text);
+}
+
+/* Pure-CSS physical motion primitives (0 KB JS, disabled under prefers-reduced-motion) */
+.collapsible-grid {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 210ms var(--ease-out-expo);
+}
+
+.collapsible-grid[data-open="true"] {
+  grid-template-rows: 1fr;
+}
+
+.collapsible-grid > .collapsible-inner {
+  overflow: hidden;
+  opacity: 0;
+  transition: opacity 170ms var(--ease-out-expo);
+}
+
+.collapsible-grid[data-open="true"] > .collapsible-inner {
+  opacity: 1;
+}
+
+.chevron-rotate {
+  transition: transform 190ms var(--ease-out-expo);
+}
+
+.chevron-rotate[data-open="true"] {
+  transform: rotate(180deg);
+}
+
+.segmented-tabs {
+  position: relative;
+  display: inline-grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  padding: 2px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background-color: var(--bg);
+}
+
+.segmented-thumb {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  left: 2px;
+  width: calc(50% - 2px);
+  border-radius: calc(var(--radius-md) - 2px);
+  background-color: var(--accent);
+  transition: transform 210ms var(--ease-out-expo);
+  pointer-events: none;
+}
+
+.segmented-tabs[data-index="1"] .segmented-thumb {
+  transform: translateX(100%);
+}
+
+.swap-icon {
+  transition: transform 240ms var(--ease-out-expo);
+}
+
+@keyframes sheet-backdrop-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes sheet-panel-in {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.sheet-backdrop {
+  animation: sheet-backdrop-in 160ms var(--ease-out-expo) both;
+}
+
+.sheet-panel {
+  animation: sheet-panel-in 210ms var(--ease-out-expo) both;
 }
 
 ::-webkit-scrollbar {

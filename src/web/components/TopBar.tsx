@@ -59,6 +59,27 @@ export function TopBar() {
       : alertsUpdatedAt;
   })();
 
+  const liveAgeMs = liveUpdatedAt ? Math.max(0, nowMs - new Date(liveUpdatedAt).getTime()) : null;
+  const isLiveStale = !isOffline && liveAgeMs !== null && liveAgeMs >= 3 * 60_000;
+  const isLiveVeryStale = !isOffline && liveAgeMs !== null && liveAgeMs >= 6 * 60_000;
+  const freshnessDotColor = isOffline
+    ? 'var(--status-warn)'
+    : isLiveStale
+      ? 'var(--status-warn)'
+      : liveUpdatedAt
+        ? 'var(--status-ok)'
+        : 'var(--fg-subtle)';
+
+  const compactAgeLabel = (() => {
+    if (refreshCooldownSec > 0) return `${refreshCooldownSec}s`;
+    if (!latestUpdatedAt) return '—';
+    const sec = Math.max(0, Math.floor((nowMs - new Date(latestUpdatedAt).getTime()) / 1000));
+    if (sec < 60) return `${sec}s`;
+    const min = Math.floor(sec / 60);
+    if (min < 60) return `${min}m`;
+    return `${Math.floor(min / 60)}h`;
+  })();
+
   const refreshTooltip = refreshError
     ? refreshError
     : lang === 'hr'
@@ -132,18 +153,26 @@ export function TopBar() {
             disabled={refreshing || refreshCooldownSec > 0}
             title={refreshTooltip}
             aria-label={t.refresh}
-            className="btn-ghost !min-h-[36px] !px-2.5 text-xs"
+            className="btn-ghost !min-h-[36px] !px-2 sm:!px-2.5 text-xs"
           >
+            <span
+              className="w-1.5 h-1.5 rounded-full shrink-0"
+              style={{ backgroundColor: freshnessDotColor }}
+              aria-hidden="true"
+            />
             <RefreshCw
-              size={14}
+              size={13}
               strokeWidth={1.75}
               className={refreshing ? 'animate-spin' : ''}
               aria-hidden="true"
             />
-            <span className="hidden md:inline mono">
-              {refreshCooldownSec > 0
-                ? `${refreshCooldownSec}s`
-                : formatRelativeAge(latestUpdatedAt, lang, nowMs)}
+            <span className="mono text-[11px] sm:text-xs font-medium text-[var(--fg-muted)]">
+              <span className="md:hidden">{compactAgeLabel}</span>
+              <span className="hidden md:inline">
+                {refreshCooldownSec > 0
+                  ? `${refreshCooldownSec}s`
+                  : formatRelativeAge(latestUpdatedAt, lang, nowMs)}
+              </span>
             </span>
           </button>
 
@@ -186,6 +215,32 @@ export function TopBar() {
           <div className="container-shell py-1.5 flex items-center gap-2 text-xs font-medium">
             <WifiOff size={14} strokeWidth={1.75} aria-hidden="true" />
             <span>{t.offlineBanner}</span>
+          </div>
+        </div>
+      )}
+
+      {isLiveVeryStale && !refreshError && (
+        <div className="border-t border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--fg-muted)]">
+          <div className="container-shell py-1 flex items-center justify-between gap-2 text-xs">
+            <span className="inline-flex items-center gap-1.5">
+              <span
+                className="w-1.5 h-1.5 rounded-full bg-[var(--status-warn)] shrink-0"
+                aria-hidden="true"
+              />
+              <span>
+                {lang === 'hr'
+                  ? `Podaci uživo stariji su od 6 min (${formatRelativeAge(liveUpdatedAt, lang, nowMs)}).`
+                  : `Live train data is over 6 min old (${formatRelativeAge(liveUpdatedAt, lang, nowMs)}).`}
+              </span>
+            </span>
+            <button
+              type="button"
+              onClick={manualRefresh}
+              disabled={refreshing || refreshCooldownSec > 0}
+              className="mono font-semibold text-[var(--accent-text)] hover:underline cursor-pointer disabled:opacity-50"
+            >
+              {lang === 'hr' ? 'Osvježi' : 'Refresh'}
+            </button>
           </div>
         </div>
       )}

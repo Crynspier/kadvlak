@@ -229,7 +229,7 @@ export default function TicketScannerModal({
       role="dialog"
       aria-modal="true"
       aria-label={lang === 'hr' ? 'Skeniraj HŽPP kartu' : 'Scan HŽPP ticket'}
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 p-0 sm:p-4"
+      className="sheet-backdrop fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 p-0 sm:p-4"
       onClick={(e) => {
         if (e.target === e.currentTarget) {
           stopCamera();
@@ -237,7 +237,7 @@ export default function TicketScannerModal({
         }
       }}
     >
-      <div className="w-full sm:max-w-md rounded-t-[var(--radius-lg)] sm:rounded-[var(--radius-lg)] border border-[var(--border-strong)] bg-[var(--bg)] p-4 sm:p-5 flex flex-col gap-4 max-h-[90vh] overflow-y-auto">
+      <div className="sheet-panel w-full sm:max-w-md rounded-t-[var(--radius-lg)] sm:rounded-[var(--radius-lg)] border border-[var(--border-strong)] bg-[var(--bg)] p-4 sm:p-5 flex flex-col gap-4 max-h-[90vh] overflow-y-auto">
         <div className="flex items-center justify-between gap-2 pb-3 border-b border-[var(--border)]">
           <div className="flex items-center gap-2">
             <ScanLine size={17} strokeWidth={2} className="text-[var(--accent-text)]" aria-hidden="true" />

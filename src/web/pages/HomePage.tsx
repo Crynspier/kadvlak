@@ -71,6 +71,7 @@ export function HomePage() {
   const [selectedMapTrainNum, setSelectedMapTrainNum] = useState<string | null>(null);
   const [validationMsg, setValidationMsg] = useState<string | null>(null);
   const [scannerOpen, setScannerOpen] = useState(false);
+  const [swapTurns, setSwapTurns] = useState(0);
   const [tripLog, setTripLog] = useState<SavedRide[]>(() => loadTripLog());
   const [liveExactMin, setLiveExactMin] = useState<number>(() => getZagrebExactMinutes());
 
@@ -373,6 +374,7 @@ export function HomePage() {
     const prevFrom = fromIdx;
     setFromIdx(toIdx);
     setToIdx(prevFrom);
+    setSwapTurns((n) => n + 1);
   };
 
   const tomorrowStr = addDaysToDateStr(clock.dateStr, 1);
@@ -385,16 +387,22 @@ export function HomePage() {
         className="rounded-[var(--radius-lg)] border border-[var(--border)] bg-[var(--surface)] p-4 sm:p-5"
       >
         <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[var(--border)]">
-          <div role="tablist" aria-label="Način pretrage" className="inline-flex items-center gap-1">
+          <div
+            role="tablist"
+            aria-label="Način pretrage"
+            data-index={mode === 'route' ? '0' : '1'}
+            className="segmented-tabs"
+          >
+            <span className="segmented-thumb" aria-hidden="true" />
             <button
               type="button"
               role="tab"
               aria-selected={mode === 'route'}
               onClick={() => setMode('route')}
-              className={`min-h-[36px] px-3 rounded-[var(--radius-sm)] text-sm font-semibold cursor-pointer transition-colors ${
+              className={`relative z-10 min-h-[34px] px-3.5 text-sm font-semibold cursor-pointer transition-colors ${
                 mode === 'route'
-                  ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
-                  : 'text-[var(--fg-muted)] hover:text-[var(--fg)] hover:bg-[var(--surface-hover)]'
+                  ? 'text-[var(--accent-fg)]'
+                  : 'text-[var(--fg-muted)] hover:text-[var(--fg)]'
               }`}
             >
               {t.searchModeRoute}
@@ -404,10 +412,10 @@ export function HomePage() {
               role="tab"
               aria-selected={mode === 'train'}
               onClick={() => setMode('train')}
-              className={`min-h-[36px] px-3 rounded-[var(--radius-sm)] text-sm font-semibold cursor-pointer transition-colors ${
+              className={`relative z-10 min-h-[34px] px-3.5 text-sm font-semibold cursor-pointer transition-colors ${
                 mode === 'train'
-                  ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
-                  : 'text-[var(--fg-muted)] hover:text-[var(--fg)] hover:bg-[var(--surface-hover)]'
+                  ? 'text-[var(--accent-fg)]'
+                  : 'text-[var(--fg-muted)] hover:text-[var(--fg)]'
               }`}
             >
               {t.searchModeTrain}
@@ -438,40 +446,52 @@ export function HomePage() {
 
         <form onSubmit={handleSubmit} className="pt-4 flex flex-col gap-3">
           {mode === 'route' ? (
-            <div className="grid grid-cols-1 md:grid-cols-[1fr_auto_1fr] gap-2.5 items-end">
-              <StationAutocomplete
-                id="home-from-input"
-                label={lang === 'hr' ? 'Polazak' : 'From'}
-                placeholder={t.fromPlaceholder}
-                stops={stops}
-                selectedIdx={fromIdx}
-                onSelect={(idx) => {
-                  setFromIdx(idx);
-                  setValidationMsg(null);
-                }}
-              />
+            <div className="relative grid grid-cols-1 md:grid-cols-[1fr_auto_1fr] gap-2 md:gap-2.5 items-end">
+              <div className="pr-12 md:pr-0">
+                <StationAutocomplete
+                  id="home-from-input"
+                  label={lang === 'hr' ? 'Polazak' : 'From'}
+                  placeholder={t.fromPlaceholder}
+                  stops={stops}
+                  selectedIdx={fromIdx}
+                  onSelect={(idx) => {
+                    setFromIdx(idx);
+                    setValidationMsg(null);
+                  }}
+                />
+              </div>
 
               <button
                 type="button"
                 onClick={handleSwap}
                 aria-label={t.swapStations}
                 title={t.swapStations}
-                className="btn-ghost !min-h-[44px] !px-3 self-end"
+                className="btn-ghost absolute right-0 top-1/2 -translate-y-1/2 mt-2.5 z-10 !min-h-[40px] !w-[40px] !p-0 rounded-full !bg-[var(--bg)] border-[var(--border-strong)] md:static md:translate-y-0 md:mt-0 md:!min-h-[44px] md:!w-auto md:!px-3 md:rounded-[var(--radius-md)] md:!bg-transparent md:border-[var(--border)] self-end"
               >
-                <ArrowLeftRight size={16} strokeWidth={1.75} aria-hidden="true" />
+                <span className="inline-flex rotate-90 md:rotate-0">
+                  <ArrowLeftRight
+                    size={16}
+                    strokeWidth={1.75}
+                    className="swap-icon"
+                    style={{ transform: `rotate(${swapTurns * 180}deg)` }}
+                    aria-hidden="true"
+                  />
+                </span>
               </button>
 
-              <StationAutocomplete
-                id="home-to-input"
-                label={lang === 'hr' ? 'Odredište' : 'To'}
-                placeholder={t.toPlaceholder}
-                stops={stops}
-                selectedIdx={toIdx}
-                onSelect={(idx) => {
-                  setToIdx(idx);
-                  setValidationMsg(null);
-                }}
-              />
+              <div className="pr-12 md:pr-0">
+                <StationAutocomplete
+                  id="home-to-input"
+                  label={lang === 'hr' ? 'Odredište' : 'To'}
+                  placeholder={t.toPlaceholder}
+                  stops={stops}
+                  selectedIdx={toIdx}
+                  onSelect={(idx) => {
+                    setToIdx(idx);
+                    setValidationMsg(null);
+                  }}
+                />
+              </div>
             </div>
           ) : (
             <div className="relative">
@@ -564,12 +584,6 @@ export function HomePage() {
               aria-label={lang === 'hr' ? 'Datum putovanja' : 'Travel date'}
               className="field-input !w-auto !min-h-[38px] mono text-xs cursor-pointer"
             />
-
-            <span className="hidden sm:inline text-xs text-[var(--fg-subtle)] ml-1">
-              {lang === 'hr'
-                ? 'Prikazuje sve polaske u danu (prošli, u vožnji i budući)'
-                : 'Shows all departures for the full day (past, active, upcoming)'}
-            </span>
 
             <button
               type="submit"

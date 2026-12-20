@@ -31,7 +31,11 @@ import {
   isTripActiveOnDate,
   parseDateStr,
 } from '../transit/calendar';
-import { detectTrainStationHolds } from '../transit/crossings';
+import {
+  detectIncomingTurnaround,
+  detectTrainStationHolds,
+  resolveActiveHoldPin,
+} from '../transit/crossings';
 import {
   computeBearingDeg,
   interpolateAlongPolyline,
@@ -734,11 +738,12 @@ describe('RAPTOR multi-hop routing & transfer risk', () => {
     expect(snap.confirmedLastStopName).toBe('Koprivnica');
     expect(snap.confirmedLastStopLat).toBe(bundle.stops[1].lat);
     expect(snap.lastStopName).toBe('Kloštar');
-    // 10-min layover at Koprivnica trims 12m -> 4m downstream!
+    // Direct HŽPP confirmation at Koprivnica (+12m) is the station departure/passage delay,
+    // so it preserves +12m out of Koprivnica (790 + 12 = 802) instead of falsely trimming the layover!
     expect(snap.timeline[1].estimatedArrMin).toBe(792);
-    expect(snap.timeline[1].estimatedDepMin).toBe(794);
-    expect(snap.timeline[2].estimatedArrMin).toBe(824);
-    expect(snap.delayMinutes).toBe(4);
+    expect(snap.timeline[1].estimatedDepMin).toBe(802);
+    expect(snap.timeline[2].estimatedArrMin).toBe(832);
+    expect(snap.delayMinutes).toBe(12);
 
     // Early arrival: HŽPP already reports train at Koprivnica 3 min before scheduled 780
     const earlyLive = parseHzppLivePayload(
@@ -803,8 +808,11 @@ describe('RAPTOR multi-hop routing & transfer risk', () => {
       km: 200,
     });
     const tripIdx = bundle.trips.length - 1;
-    // Arriving +12m at Koprivnica (pos 1) -> 10m layover trims to 2m dwell -> baseline at Kloštar (pos 2) is +4m
-    expect(computeBaselineDelayAtTarget(bundle.trips[tripIdx], 1, 12, 2)).toBe(4);
+    // Direct HŽPP confirmation at pos 1 (+12m) is already the departure delay out of Koprivnica -> baseline at pos 2 is +12m
+    expect(computeBaselineDelayAtTarget(bundle.trips[tripIdx], 1, 12, 2)).toBe(12);
+    // Across an INTERMEDIATE layover station (pos 0 -> pos 2 via Koprivnica pos 1 with 10m layover),
+    // dwell trims to 2m at pos 1 -> baseline at Kloštar (pos 2) is +4m!
+    expect(computeBaselineDelayAtTarget(bundle.trips[tripIdx], 0, 12, 2)).toBe(4);
 
     // 4. Multi-stop learned kolodvor span (Koprivnica -> Osijek = +4 min over 10 samples)
     // distributes proportionally across Koprivnica->Kloštar (30m) and Kloštar->Osijek (80m)!
@@ -1650,5 +1658,115 @@ describe('RAPTOR multi-hop routing & transfer risk', () => {
     const jTransfer = computeLiveTransferMetrics(snapFeeder, 1, snapMain, 1, 942, true);
     expect(jTransfer.isJunctionFeederConnection).toBe(true);
     expect(jTransfer.outgoingDepartureStatus).toBe('possibly_holding');
+
+    // 8. Active hold pin keeps waiting train (9851) pinned at Kloštar while late feeder (2351) is still approaching,
+    //    and releases immediately once 9851 confirms departure at Pitomača!
+    const holdPin = resolveActiveHoldPin(snapMain, holdsMain, 942, true);
+    expect(holdPin).not.toBeNull();
+    expect(holdPin?.stopName).toBe('Kloštar');
+    expect(holdPin?.waitingForTrainNumber).toBe('2351');
+
+    const live9851Departed = parseHzppLivePayload(
+      { '9851': { TrainNumber: 9851, Station: 'Pitomača', Delay: 12, FinishedAt: null, Status: null } },
+      '2026-12-09T14:58:00Z',
+    )['9851'];
+    const snapMainDeparted = computeTrainSnapshot(
+      junctionBundle,
+      0,
+      '2026-12-09',
+      958,
+      true,
+      [],
+      live9851Departed,
+    );
+    const holdsMainDeparted = detectTrainStationHolds(
+      junctionBundle,
+      0,
+      '2026-12-09',
+      958,
+      true,
+      snapMainDeparted,
+      { '2351': live2351Late },
+    );
+    expect(resolveActiveHoldPin(snapMainDeparted, holdsMainDeparted, 958, true)).toBeNull();
+
+    // 9. HŽPP direct anchor preserves departure delay (does NOT trim scheduled hub dwell at confirmed station)
+    //    Reproduces Varaždin 3613 (arr 17:07, dep 17:12, HŽPP confirmed Varaždin +11m -> dep 17:23, NOT 17:20!)
+    const hubBundle = createSyntheticBundle();
+    hubBundle.trips.push({
+      n: '3613',
+      r: 0,
+      b: 1,
+      w: 1,
+      s: [0, 1, 2, 3],
+      a: [1000, 1027, 1038, 1060],
+      d: [1000, 1032, 1038, 1060], // 5-min dwell at pos 1 (17:07-17:12)
+      c: [[20260101, 20261231, 127]],
+      km: 80,
+    });
+    const tIdx3613 = hubBundle.trips.length - 1;
+    const live3613AtHub = parseHzppLivePayload(
+      { '3613': { TrainNumber: 3613, Station: 'Koprivnica', Delay: 11, FinishedAt: null, Status: null } },
+      '2026-12-20T16:26:00Z',
+    )['3613'];
+    const snap3613 = computeTrainSnapshot(hubBundle, tIdx3613, '2026-12-20', 1047, true, [], live3613AtHub);
+    expect(snap3613.timeline[1].estimatedDepMin).toBe(1043); // 1032 + 11 = 17:23 (NOT trimmed to 1040!)
+    expect(snap3613.timeline[2].estimatedArrMin).toBe(1049); // 1038 + 11 = 17:29 (still before Zbelava at 17:27!)
+
+    // 10. Incoming turnaround consist detection (e.g. Koprivnica->Varaždin 3614 feeding Varaždin->Kotoriba 3312)
+    //     and automatic removal once the outgoing train confirms departure past origin!
+    const turnBundle: ScheduleBundle = {
+      version: 'test-turnaround',
+      generatedAt: '2026-12-20T00:00:00Z',
+      sourceLastModified: null,
+      stops: [
+        { id: 's-kc', name: 'Koprivnica', lat: 46.163, lon: 16.827 },
+        { id: 's-vz', name: 'Varaždin', lat: 46.308, lon: 16.342 },
+        { id: 's-ck', name: 'Čakovec', lat: 46.384, lon: 16.433 },
+      ],
+      routes: [{ id: 'r1', name: 'Regional' }],
+      trips: [
+        // 3614: Koprivnica(0, 16:15) -> Varaždin(1, 16:57)
+        {
+          n: '3614',
+          r: 0,
+          b: 1,
+          w: 1,
+          s: [0, 1],
+          a: [975, 1017],
+          d: [975, 1017],
+          c: [[20260101, 20261231, 127]],
+          km: 42,
+        },
+        // 3312: Varaždin(1, 17:10) -> Čakovec(2, 17:25)
+        {
+          n: '3312',
+          r: 0,
+          b: 1,
+          w: 1,
+          s: [1, 2],
+          a: [1030, 1045],
+          d: [1030, 1045],
+          c: [[20260101, 20261231, 127]],
+          km: 14,
+        },
+      ],
+    };
+    const snap3312Before = computeTrainSnapshot(turnBundle, 1, '2026-12-20', 1010, true, [], null);
+    const turnaround = detectIncomingTurnaround(turnBundle, 1, '2026-12-20', 1010, true, snap3312Before, {});
+    expect(turnaround).not.toBeNull();
+    expect(turnaround?.trainNumber).toBe('3614');
+    expect(turnaround?.originName).toBe('Koprivnica');
+    expect(turnaround?.isApproaching).toBe(true);
+
+    // Once 3312 confirms Čakovec (past origin!), incoming turnaround vanishes automatically
+    const live3312Past = parseHzppLivePayload(
+      { '3312': { TrainNumber: 3312, Station: 'Čakovec', Delay: 2, FinishedAt: null, Status: null } },
+      '2026-12-20T16:27:00Z',
+    )['3312'];
+    const snap3312Past = computeTrainSnapshot(turnBundle, 1, '2026-12-20', 1047, true, [], live3312Past);
+    expect(
+      detectIncomingTurnaround(turnBundle, 1, '2026-12-20', 1047, true, snap3312Past, { '3312': live3312Past }),
+    ).toBeNull();
   });
 });

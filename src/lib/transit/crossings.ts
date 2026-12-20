@@ -57,6 +57,40 @@ export interface TrainStationHoldsResult {
   nextCrossingAhead: StationHoldInfo | null;
 }
 
+export interface IncomingTurnaroundInfo {
+  tripIndex: number;
+  trainNumber: string;
+  category: TrainCategory;
+  originName: string;
+  stationId: string;
+  stationName: string;
+  scheduledArrMin: number;
+  liveArrMin: number;
+  delayMin: number;
+  turnaroundGapMin: number;
+  confidence: 'confirmed' | 'probable';
+  unitCode: string | null;
+  confirmedStopName: string | null;
+  isLiveConfirmed: boolean;
+  /** True while the incoming trainset is still en route to our origin station */
+  isApproaching: boolean;
+  /** True once the incoming trainset has reached our origin station */
+  hasArrived: boolean;
+}
+
+export interface ActiveHoldPin {
+  tripPos: number;
+  stopId: string;
+  stopName: string;
+  lat: number;
+  lon: number;
+  reason: 'junction_connection' | 'crossing' | 'live_crossing' | 'turnaround';
+  waitingForTrainNumber: string;
+  waitingForCategory: TrainCategory;
+  waitingForEtaMin: number;
+  waitingForDelayMin: number;
+}
+
 // Croatia's two main double-track trunk corridors where opposing trains run on parallel tracks
 // without requiring single-track crossings (ukrižanja) at stations between them.
 const DOUBLE_TRACK_ZAGREB_CORRIDOR = new Set([
@@ -142,6 +176,7 @@ function isDoubleTrackAhead(stopNameA: string, stopNameB: string): boolean {
 
 interface ActiveStopVisit {
   trip: CompactTrip;
+  tripIndex: number;
   pos: number;
 }
 
@@ -192,18 +227,22 @@ function getActiveStopIndex(
   if (hit) return hit;
 
   const { dateNum, weekdayBit } = parseDateStr(dateStr);
-  const bestByTrain = new Map<string, CompactTrip>();
+  const bestByTrain = new Map<string, { trip: CompactTrip; tripIndex: number }>();
   for (let i = 0; i < bundle.trips.length; i++) {
     const trip = bundle.trips[i];
     if (!isTripActiveOnDate(trip, dateNum, weekdayBit)) continue;
     const prev = bestByTrain.get(trip.n);
-    if (!prev || trip.s.length > prev.s.length || (trip.s.length === prev.s.length && trip.km > prev.km)) {
-      bestByTrain.set(trip.n, trip);
+    if (
+      !prev ||
+      trip.s.length > prev.trip.s.length ||
+      (trip.s.length === prev.trip.s.length && trip.km > prev.trip.km)
+    ) {
+      bestByTrain.set(trip.n, { trip, tripIndex: i });
     }
   }
 
   const visitsByStop = new Map<number, ActiveStopVisit[]>();
-  for (const trip of bestByTrain.values()) {
+  for (const { trip, tripIndex } of bestByTrain.values()) {
     for (let pos = 0; pos < trip.s.length; pos++) {
       const sIdx = trip.s[pos];
       let list = visitsByStop.get(sIdx);
@@ -211,7 +250,7 @@ function getActiveStopIndex(
         list = [];
         visitsByStop.set(sIdx, list);
       }
-      list.push({ trip, pos });
+      list.push({ trip, tripIndex, pos });
     }
   }
 
@@ -628,4 +667,228 @@ export function detectTrainStationHolds(
   }
 
   return { byPos, currentStopHold, nextCrossingAhead };
+}
+
+function areCompatibleTurnaroundCategories(a: TrainCategory, b: TrainCategory): boolean {
+  if (a === b) return true;
+  const regional = new Set<TrainCategory>(['P', 'U', 'B', 'IR']);
+  if (regional.has(a) && regional.has(b)) return true;
+  const express = new Set<TrainCategory>(['IC', 'ICN']);
+  if (express.has(a) && express.has(b)) return true;
+  return false;
+}
+
+/**
+ * Detects the incoming terminating train that likely (or by exact rolling-stock unitCode,
+ * confirmedly) forms a train originating at a station — e.g. `3614 Koprivnica -> Varaždin`
+ * arriving 13 min before a Varaždin departure.
+ *
+ * Returns `null` immediately once our train is confirmed departed past its origin stop
+ * (or finished), so finished/unneeded incoming consists automatically disappear from the UI/map.
+ */
+export function detectIncomingTurnaround(
+  bundle: ScheduleBundle,
+  tripIndex: number,
+  dateStr: string,
+  nowMin: number,
+  isToday: boolean,
+  snapshot: TrainSnapshot,
+  liveByTrain: Record<string, LiveTrainTelemetry> = {},
+): IncomingTurnaroundInfo | null {
+  if (snapshot.runState === 'finished') return null;
+  const tripA = bundle.trips[tripIndex];
+  if (!tripA || tripA.s.length < 2 || snapshot.timeline.length < 2) return null;
+
+  // Hide immediately once our train has official confirmation past its origin station!
+  const confirmedPastOrigin =
+    isToday && snapshot.timeline.slice(1).some((st) => Boolean(st.confirmed));
+  if (confirmedPastOrigin) return null;
+
+  const originDepEst = snapshot.timeline[0].estimatedDepMin;
+  if (isToday && nowMin > originDepEst + 25) return null;
+
+  const originStopIdx = tripA.s[0];
+  const originStop = bundle.stops[originStopIdx];
+  if (!originStop) return null;
+
+  const isMajorHub = MAJOR_HUB_EXCLUDE_JUNCTION.has(normStopName(originStop.name));
+  const schedDepA = tripA.d[0];
+  const catA = classifyTrainCategory(tripA.n);
+  const liveA = isToday ? liveByTrain[tripA.n] : null;
+  const unitCodeA = liveA?.composition?.unitCode?.trim() || null;
+
+  const { visitsByStop } = getActiveStopIndex(bundle, dateStr);
+  const visits = visitsByStop.get(originStopIdx) ?? [];
+  if (visits.length <= 1) return null;
+
+  const aheadSetA = new Set<number>(tripA.s.slice(1, Math.min(tripA.s.length, 16)));
+
+  let best: { info: IncomingTurnaroundInfo; score: number } | null = null;
+
+  for (const { trip: tripB, tripIndex: tripIndexB, pos: posB } of visits) {
+    if (tripB.n === tripA.n) continue;
+    // Must terminate at our origin station
+    if (posB !== tripB.s.length - 1 || posB < 1) continue;
+
+    const schedArrB = tripB.a[posB];
+    const gapMin = schedDepA - schedArrB;
+    if (gapMin < 3 || gapMin > 65) continue;
+
+    const liveB = isToday ? liveByTrain[tripB.n] : null;
+    const unitCodeB = liveB?.composition?.unitCode?.trim() || null;
+    const exactUnitMatch = Boolean(unitCodeA && unitCodeB && unitCodeA === unitCodeB);
+
+    if (!exactUnitMatch) {
+      // Without an exact rolling-stock match, stay conservative: skip mega-hubs and require 5-40m turnaround
+      if (isMajorHub) continue;
+      if (gapMin < 5 || gapMin > 40) continue;
+      const catB = classifyTrainCategory(tripB.n);
+      if (!areCompatibleTurnaroundCategories(catA, catB)) continue;
+    }
+
+    const resolved = resolveOpposingLiveState(
+      bundle,
+      tripB,
+      posB,
+      liveB,
+      nowMin,
+      isToday,
+      originDepEst,
+    );
+
+    const hasArrived = Boolean(
+      isToday &&
+        (resolved.confirmedCleared ||
+          resolved.status === 'at_station' ||
+          resolved.status === 'cleared' ||
+          nowMin >= resolved.liveArrMin),
+    );
+    const isApproaching = Boolean(
+      isToday &&
+        !hasArrived &&
+        nowMin >= tripB.d[0] - 2 &&
+        nowMin < resolved.liveArrMin,
+    );
+
+    const bBefore = tripB.s.slice(Math.max(0, posB - 12), posB);
+    const reversesSameCorridor = bBefore.some((x) => aheadSetA.has(x));
+    const idealGapPenalty = Math.abs(gapMin - 15);
+    const score =
+      (exactUnitMatch ? 1000 : 100) +
+      (reversesSameCorridor ? 25 : 10) +
+      (isApproaching ? 15 : 0) -
+      idealGapPenalty;
+
+    const info: IncomingTurnaroundInfo = {
+      tripIndex: tripIndexB,
+      trainNumber: tripB.n,
+      category: classifyTrainCategory(tripB.n),
+      originName: bundle.stops[tripB.s[0]]?.name ?? '',
+      stationId: originStop.id,
+      stationName: originStop.name,
+      scheduledArrMin: schedArrB,
+      liveArrMin: resolved.liveArrMin,
+      delayMin: resolved.delayMin,
+      turnaroundGapMin: gapMin,
+      confidence: exactUnitMatch ? 'confirmed' : 'probable',
+      unitCode: exactUnitMatch ? unitCodeB : null,
+      confirmedStopName: resolved.confirmedStopName,
+      isLiveConfirmed: resolved.isLiveConfirmed,
+      isApproaching,
+      hasArrived,
+    };
+
+    if (!best || score > best.score) {
+      best = { info, score };
+    }
+  }
+
+  return best?.info ?? null;
+}
+
+/**
+ * Prevents a train's estimated map marker from falsely gliding away from a station while
+ * it is waiting on an unarrived feeder/crossing train (or late incoming turnaround consist)
+ * and has NOT yet received any downstream HŽPP confirmation.
+ */
+export function resolveActiveHoldPin(
+  snapshot: TrainSnapshot,
+  holdsResult: TrainStationHoldsResult,
+  nowMin: number,
+  isToday: boolean,
+  incomingTurnaround?: IncomingTurnaroundInfo | null,
+): ActiveHoldPin | null {
+  if (!isToday || snapshot.runState === 'finished') return null;
+
+  // 1. Origin turnaround hold: if our confirmed physical trainset hasn't arrived yet and our train
+  //    hasn't been confirmed past origin, keep our marker pinned at the origin station.
+  if (
+    incomingTurnaround &&
+    incomingTurnaround.confidence === 'confirmed' &&
+    incomingTurnaround.isApproaching &&
+    snapshot.timeline.length > 1 &&
+    !snapshot.timeline.slice(1).some((st) => Boolean(st.confirmed))
+  ) {
+    const originEntry = snapshot.timeline[0];
+    if (
+      nowMin >= originEntry.estimatedDepMin - 1 &&
+      nowMin <= Math.min(originEntry.scheduledDepMin + 30, incomingTurnaround.liveArrMin + 5)
+    ) {
+      return {
+        tripPos: 0,
+        stopId: originEntry.stopId,
+        stopName: originEntry.stopName,
+        lat: originEntry.lat,
+        lon: originEntry.lon,
+        reason: 'turnaround',
+        waitingForTrainNumber: incomingTurnaround.trainNumber,
+        waitingForCategory: incomingTurnaround.category,
+        waitingForEtaMin: incomingTurnaround.liveArrMin,
+        waitingForDelayMin: incomingTurnaround.delayMin,
+      };
+    }
+  }
+
+  // 2. Intermediate crossing / junction feeder hold: if the waited-for train has not arrived yet
+  //    and our train has zero downstream confirmation past station `pos`, pin our dot at `pos`.
+  for (const [pos, hold] of holdsResult.byPos.entries()) {
+    if (
+      hold.reason !== 'junction_connection' &&
+      hold.reason !== 'crossing' &&
+      hold.reason !== 'live_crossing'
+    ) {
+      continue;
+    }
+    const opp = hold.opposingTrain;
+    if (!opp || opp.confirmedCleared || opp.status === 'cleared') continue;
+
+    const confirmedPastHere = snapshot.timeline.slice(pos + 1).some((st) => Boolean(st.confirmed));
+    if (confirmedPastHere) continue;
+
+    const entry = snapshot.timeline[pos];
+    if (!entry) continue;
+
+    const oppStillApproaching = opp.liveArrMin > nowMin - 1;
+    const pushesPastDep = opp.liveArrMin > entry.estimatedDepMin - 1;
+    const withinHoldWindow =
+      nowMin >= entry.estimatedArrMin - 0.5 &&
+      nowMin <= Math.min(entry.scheduledDepMin + 25, opp.liveArrMin + 4);
+
+    if (oppStillApproaching && pushesPastDep && withinHoldWindow) {
+      return {
+        tripPos: pos,
+        stopId: entry.stopId,
+        stopName: entry.stopName,
+        lat: entry.lat,
+        lon: entry.lon,
+        reason: hold.reason,
+        waitingForTrainNumber: opp.trainNumber,
+        waitingForCategory: opp.category,
+        waitingForEtaMin: opp.liveArrMin,
+        waitingForDelayMin: opp.delayMin,
+      };
+    }
+  }
+
+  return null;
 }

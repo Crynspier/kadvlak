@@ -31,8 +31,13 @@ import {
   formatMinutesHHMM,
   getZagrebExactMinutes,
 } from '../../lib/transit/calendar';
-import { detectTrainStationHolds } from '../../lib/transit/crossings';
+import {
+  detectIncomingTurnaround,
+  detectTrainStationHolds,
+  resolveActiveHoldPin,
+} from '../../lib/transit/crossings';
 import { splitRailAndBusForSlice } from '../../lib/transit/geometry';
+import { buildShrinkingApproachLine } from '../../lib/transit/journeyTracking';
 import {
   computeTrainSnapshot,
   findTripForTrainOnDate,
@@ -91,7 +96,8 @@ export function TrainPage() {
   const [history, setHistory] = useState<TrainDelayHistory | null>(null);
   const [copied, setCopied] = useState(false);
   const [compCopied, setCompCopied] = useState(false);
-  const [showFullStops, setShowFullStops] = useState(false);
+  const [showBeforeStops, setShowBeforeStops] = useState(false);
+  const [showAfterStops, setShowAfterStops] = useState(false);
   const [watching, setWatching] = useState(false);
   const [watchNotice, setWatchNotice] = useState<string | null>(null);
   const watchBaselineRef = useRef<{
@@ -225,6 +231,72 @@ export function TrainPage() {
     );
   }, [schedule, match, snapshot, dateStr, effectiveNowMin, isToday, liveByTrain]);
 
+  const incomingTurnaround = useMemo(() => {
+    if (!schedule || !match || !snapshot) return null;
+    return detectIncomingTurnaround(
+      schedule,
+      match.tripIndex,
+      dateStr,
+      effectiveNowMin,
+      isToday,
+      snapshot,
+      liveByTrain,
+    );
+  }, [schedule, match, snapshot, dateStr, effectiveNowMin, isToday, liveByTrain]);
+
+  const incomingTurnaroundSnap = useMemo(() => {
+    if (!schedule || !isToday || !incomingTurnaround || !incomingTurnaround.isApproaching) {
+      return null;
+    }
+    return computeTrainSnapshot(
+      schedule,
+      incomingTurnaround.tripIndex,
+      dateStr,
+      effectiveNowMin,
+      true,
+      alerts,
+      liveByTrain[incomingTurnaround.trainNumber] ?? null,
+      railSegments,
+      { includeTrackCoords: false, learned: learnedProfiles },
+    );
+  }, [
+    schedule,
+    isToday,
+    incomingTurnaround,
+    dateStr,
+    effectiveNowMin,
+    alerts,
+    liveByTrain,
+    railSegments,
+    learnedProfiles,
+  ]);
+
+  const incomingApproachLines = useMemo<[number, number][][]>(() => {
+    if (!schedule || !incomingTurnaround || !incomingTurnaroundSnap) return [];
+    const incTrip = schedule.trips[incomingTurnaround.tripIndex];
+    if (!incTrip || incTrip.s.length < 2) return [];
+    const line = buildShrinkingApproachLine(
+      schedule,
+      railSegments,
+      incTrip.s,
+      incTrip.s.length - 1,
+      incomingTurnaroundSnap.lat,
+      incomingTurnaroundSnap.lon,
+    );
+    return line.length >= 2 ? [line] : [];
+  }, [schedule, railSegments, incomingTurnaround, incomingTurnaroundSnap]);
+
+  const activeHoldPin = useMemo(() => {
+    if (!snapshot || !stationHolds) return null;
+    return resolveActiveHoldPin(
+      snapshot,
+      stationHolds,
+      effectiveNowMin,
+      isToday,
+      incomingTurnaround,
+    );
+  }, [snapshot, stationHolds, effectiveNowMin, isToday, incomingTurnaround]);
+
   // Resolve optional scoped segment (?from=...&to=...) independently of 1-second live ticks
   const scopeRange = useMemo(() => {
     if (!schedule || !match || !scopeFromId || !scopeToId) return null;
@@ -256,6 +328,8 @@ export function TrainPage() {
     setOnboardDistanceKm(0);
     setOnboardStartedAt(null);
     setRideSavedToast(false);
+    setShowBeforeStops(false);
+    setShowAfterStops(false);
     onboardLastFixRef.current = null;
   }, [trainId, dateStr]);
 
@@ -612,44 +686,82 @@ export function TrainPage() {
     snapshot.alerts.find((a) => a.isReplacementBus) ?? snapshot.alerts[0] ?? null;
   const extraAlertsCount = Math.max(0, snapshot.alerts.length - 1);
 
-  const singleMapTrain: ActiveMapTrain[] =
-    snapshot.runState === 'running'
-      ? [
-          {
-            tripIndex: snapshot.tripIndex,
-            trainNumber: snapshot.trainNumber,
-            category: snapshot.category,
-            originName: snapshot.originName,
-            destinationName: snapshot.destinationName,
-            lat: snapshot.lat,
-            lon: snapshot.lon,
-            bearingDeg: snapshot.bearingDeg,
-            progressRatio: snapshot.progressRatio,
-            currentPositionLabel: snapshot.currentPositionLabel,
-            lastStopName: snapshot.lastStopName,
-            lastStopLat: snapshot.lastStopLat,
-            lastStopLon: snapshot.lastStopLon,
-            lastStopTimeMin: snapshot.lastStopTimeMin,
-            confirmedLastStopName: snapshot.confirmedLastStopName,
-            confirmedLastStopLat: snapshot.confirmedLastStopLat,
-            confirmedLastStopLon: snapshot.confirmedLastStopLon,
-            confirmedLastStopTimeMin: snapshot.confirmedLastStopTimeMin,
-            confirmedLastStopDelayMin: snapshot.confirmedLastStopDelayMin,
-            confirmedLastStopIsPassing: snapshot.confirmedLastStopIsPassing,
-            nextStopName: snapshot.nextStopName,
-            nextStopTimeMin: snapshot.nextStopTimeMin,
-            delayMinutes: snapshot.delayMinutes,
-            hasReplacementBus: snapshot.hasReplacementBus,
-            isCurrentlyBus: snapshot.isCurrentlyBus,
-            hasAlert: snapshot.alerts.length > 0,
-            avgSpeedKmh: snapshot.overallAvgSpeedKmh,
-            provenance: snapshot.provenance,
-            isLiveConfirmed: snapshot.isLiveConfirmed,
-            isGpsLive: snapshot.isGpsLive,
-            composition: snapshot.composition,
-          },
-        ]
-      : [];
+  const singleMapTrain: ActiveMapTrain[] = [];
+  if (snapshot.runState === 'running' || activeHoldPin) {
+    const pinnedLabel = activeHoldPin
+      ? lang === 'hr'
+        ? `Čeka ${activeHoldPin.waitingForCategory} ${activeHoldPin.waitingForTrainNumber} u ${activeHoldPin.stopName}`
+        : `Holding for ${activeHoldPin.waitingForCategory} ${activeHoldPin.waitingForTrainNumber} at ${activeHoldPin.stopName}`
+      : snapshot.currentPositionLabel;
+    singleMapTrain.push({
+      tripIndex: snapshot.tripIndex,
+      trainNumber: snapshot.trainNumber,
+      category: snapshot.category,
+      originName: snapshot.originName,
+      destinationName: snapshot.destinationName,
+      lat: activeHoldPin ? activeHoldPin.lat : snapshot.lat,
+      lon: activeHoldPin ? activeHoldPin.lon : snapshot.lon,
+      bearingDeg: activeHoldPin ? null : snapshot.bearingDeg,
+      progressRatio: snapshot.progressRatio,
+      currentPositionLabel: pinnedLabel,
+      lastStopName: activeHoldPin ? activeHoldPin.stopName : snapshot.lastStopName,
+      lastStopLat: activeHoldPin ? activeHoldPin.lat : snapshot.lastStopLat,
+      lastStopLon: activeHoldPin ? activeHoldPin.lon : snapshot.lastStopLon,
+      lastStopTimeMin: snapshot.lastStopTimeMin,
+      confirmedLastStopName: snapshot.confirmedLastStopName,
+      confirmedLastStopLat: snapshot.confirmedLastStopLat,
+      confirmedLastStopLon: snapshot.confirmedLastStopLon,
+      confirmedLastStopTimeMin: snapshot.confirmedLastStopTimeMin,
+      confirmedLastStopDelayMin: snapshot.confirmedLastStopDelayMin,
+      confirmedLastStopIsPassing: snapshot.confirmedLastStopIsPassing,
+      nextStopName: snapshot.nextStopName,
+      nextStopTimeMin: snapshot.nextStopTimeMin,
+      delayMinutes: snapshot.delayMinutes,
+      hasReplacementBus: snapshot.hasReplacementBus,
+      isCurrentlyBus: activeHoldPin ? false : snapshot.isCurrentlyBus,
+      hasAlert: snapshot.alerts.length > 0,
+      avgSpeedKmh: snapshot.overallAvgSpeedKmh,
+      provenance: snapshot.provenance,
+      isLiveConfirmed: snapshot.isLiveConfirmed,
+      isGpsLive: snapshot.isGpsLive,
+      composition: snapshot.composition,
+    });
+  }
+  if (incomingTurnaround && incomingTurnaroundSnap && incomingTurnaroundSnap.runState === 'running') {
+    singleMapTrain.push({
+      tripIndex: incomingTurnaroundSnap.tripIndex,
+      trainNumber: incomingTurnaroundSnap.trainNumber,
+      category: incomingTurnaroundSnap.category,
+      originName: incomingTurnaroundSnap.originName,
+      destinationName: incomingTurnaroundSnap.destinationName,
+      lat: incomingTurnaroundSnap.lat,
+      lon: incomingTurnaroundSnap.lon,
+      bearingDeg: incomingTurnaroundSnap.bearingDeg,
+      progressRatio: incomingTurnaroundSnap.progressRatio,
+      currentPositionLabel: incomingTurnaroundSnap.currentPositionLabel,
+      lastStopName: incomingTurnaroundSnap.lastStopName,
+      lastStopLat: incomingTurnaroundSnap.lastStopLat,
+      lastStopLon: incomingTurnaroundSnap.lastStopLon,
+      lastStopTimeMin: incomingTurnaroundSnap.lastStopTimeMin,
+      confirmedLastStopName: incomingTurnaroundSnap.confirmedLastStopName,
+      confirmedLastStopLat: incomingTurnaroundSnap.confirmedLastStopLat,
+      confirmedLastStopLon: incomingTurnaroundSnap.confirmedLastStopLon,
+      confirmedLastStopTimeMin: incomingTurnaroundSnap.confirmedLastStopTimeMin,
+      confirmedLastStopDelayMin: incomingTurnaroundSnap.confirmedLastStopDelayMin,
+      confirmedLastStopIsPassing: incomingTurnaroundSnap.confirmedLastStopIsPassing,
+      nextStopName: incomingTurnaroundSnap.nextStopName,
+      nextStopTimeMin: incomingTurnaroundSnap.nextStopTimeMin,
+      delayMinutes: incomingTurnaroundSnap.delayMinutes,
+      hasReplacementBus: incomingTurnaroundSnap.hasReplacementBus,
+      isCurrentlyBus: incomingTurnaroundSnap.isCurrentlyBus,
+      hasAlert: incomingTurnaroundSnap.alerts.length > 0,
+      avgSpeedKmh: incomingTurnaroundSnap.overallAvgSpeedKmh,
+      provenance: incomingTurnaroundSnap.provenance,
+      isLiveConfirmed: incomingTurnaroundSnap.isLiveConfirmed,
+      isGpsLive: incomingTurnaroundSnap.isGpsLive,
+      composition: incomingTurnaroundSnap.composition,
+    });
+  }
 
   const clearScope = () => {
     const next = new URLSearchParams(searchParams);
@@ -1440,11 +1552,13 @@ export function TrainPage() {
             stops={mapStops}
             highlightLines={highlightLines}
             contextLines={contextLines}
+            approachLines={incomingApproachLines}
             busLines={busLines}
             busBoardingPoints={busBoardingPoints}
             hasContextLegend={contextLines.length > 0}
+            hasApproachLegend={incomingApproachLines.length > 0}
             hasBusRouteLegend={busLines.length > 0}
-            fitKey={`train-${snapshot.trainNumber}-${scopeFromId ?? 'all'}-${scopeToId ?? 'all'}-${busLines.length}`}
+            fitKey={`train-${snapshot.trainNumber}-${scopeFromId ?? 'all'}-${scopeToId ?? 'all'}-${busLines.length}-${incomingApproachLines.length > 0 ? 'inc' : 'noinc'}`}
             lastStopCoord={lastStopCoord}
             confirmedStopCoord={confirmedStopCoord}
             selectedTrainNumber={snapshot.trainNumber}
@@ -1493,23 +1607,73 @@ export function TrainPage() {
 
           {tab === 'stops' && (
             <div className="flex flex-col">
-              {scopeRange && scopeRange.startPos > 0 && !showFullStops && (
+              {incomingTurnaround && (!scopeRange || scopeRange.startPos === 0 || showBeforeStops) && (
+                <Link
+                  to={`/vlak/${encodeURIComponent(incomingTurnaround.trainNumber)}?date=${encodeURIComponent(dateStr)}`}
+                  className="mb-2 py-2 px-3 rounded-[var(--radius-sm)] border border-[#14B8A6]/40 bg-[#14B8A6]/10 text-xs flex flex-wrap items-center justify-between gap-2 hover:bg-[#14B8A6]/15 transition-colors"
+                >
+                  <span className="text-[var(--fg)] font-medium">
+                    <span style={{ color: theme === 'dark' ? '#5EEAD4' : '#0F766E' }} className="font-semibold">
+                      {incomingTurnaround.confidence === 'confirmed'
+                        ? lang === 'hr'
+                          ? `← Dolazeća garnitura${incomingTurnaround.unitCode ? ` (${incomingTurnaround.unitCode})` : ''}`
+                          : `← Incoming consist${incomingTurnaround.unitCode ? ` (${incomingTurnaround.unitCode})` : ''}`
+                        : lang === 'hr'
+                          ? '← Moguća dolazeća garnitura'
+                          : '← Probable incoming consist'}
+                    </span>
+                    {': '}
+                    <span className="mono font-bold">
+                      {incomingTurnaround.category} {incomingTurnaround.trainNumber}
+                    </span>{' '}
+                    <span className="text-[var(--fg-muted)]">
+                      ({incomingTurnaround.originName} → {incomingTurnaround.stationName})
+                    </span>
+                  </span>
+                  <span className="mono text-[11px] font-semibold text-[var(--fg)] shrink-0">
+                    {incomingTurnaround.hasArrived
+                      ? lang === 'hr'
+                        ? `stigao ${formatMinutesHHMM(incomingTurnaround.liveArrMin)}`
+                        : `arrived ${formatMinutesHHMM(incomingTurnaround.liveArrMin)}`
+                      : lang === 'hr'
+                        ? `stiže ${formatMinutesHHMM(incomingTurnaround.liveArrMin)}`
+                        : `ETA ${formatMinutesHHMM(incomingTurnaround.liveArrMin)}`}
+                    {incomingTurnaround.delayMin > 0 ? ` (+${incomingTurnaround.delayMin}m)` : ''}
+                  </span>
+                </Link>
+              )}
+
+              {scopeRange && scopeRange.startPos > 0 && (
                 <button
                   type="button"
-                  onClick={() => setShowFullStops(true)}
-                  className="mb-2 py-2 px-3 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface-subtle)] text-xs text-[var(--fg-muted)] hover:text-[var(--fg)] text-left cursor-pointer"
+                  onClick={() => setShowBeforeStops((v) => !v)}
+                  aria-expanded={showBeforeStops}
+                  className="mb-2 py-2 px-3 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface-subtle)] text-xs text-[var(--fg-muted)] hover:text-[var(--fg)] flex items-center justify-between gap-2 text-left cursor-pointer transition-colors"
                 >
-                  {lang === 'hr'
-                    ? `↑ Vlak dolazi iz smjera ${snapshot.originName} (${scopeRange.startPos} stanica prije ukrcaja) · prikaži sve`
-                    : `↑ Train approaches from ${snapshot.originName} (${scopeRange.startPos} stops before boarding) · show all`}
+                  <span>
+                    {showBeforeStops
+                      ? lang === 'hr'
+                        ? `↑ Sakrij stanice prije ukrcaja (${scopeRange.startPos})`
+                        : `↑ Hide stops before boarding (${scopeRange.startPos})`
+                      : lang === 'hr'
+                        ? `↑ Vlak dolazi iz smjera ${snapshot.originName} (${scopeRange.startPos} stanica prije ukrcaja) · prikaži`
+                        : `↑ Train approaches from ${snapshot.originName} (${scopeRange.startPos} stops before boarding) · show`}
+                  </span>
+                  <ChevronDown
+                    size={14}
+                    className="chevron-rotate shrink-0"
+                    data-open={showBeforeStops}
+                    aria-hidden="true"
+                  />
                 </button>
               )}
 
               {snapshot.timeline.map((stop, idx) => {
-                const outOfScope = Boolean(
-                  scopeRange && (idx < scopeRange.startPos || idx > scopeRange.endPos),
-                );
-                if (outOfScope && !showFullStops) return null;
+                const isBeforeScope = Boolean(scopeRange && idx < scopeRange.startPos);
+                const isAfterScope = Boolean(scopeRange && idx > scopeRange.endPos);
+                const outOfScope = isBeforeScope || isAfterScope;
+                if (isBeforeScope && !showBeforeStops) return null;
+                if (isAfterScope && !showAfterStops) return null;
 
                 const isPassed = stop.status === 'passed';
                 const isCurrent = stop.status === 'current';
@@ -1806,15 +1970,28 @@ export function TrainPage() {
                 );
               })}
 
-              {scopeRange && scopeRange.endPos < snapshot.timeline.length - 1 && !showFullStops && (
+              {scopeRange && scopeRange.endPos < snapshot.timeline.length - 1 && (
                 <button
                   type="button"
-                  onClick={() => setShowFullStops(true)}
-                  className="mt-2 py-2 px-3 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface-subtle)] text-xs text-[var(--fg-muted)] hover:text-[var(--fg)] text-left cursor-pointer"
+                  onClick={() => setShowAfterStops((v) => !v)}
+                  aria-expanded={showAfterStops}
+                  className="mt-2 py-2 px-3 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface-subtle)] text-xs text-[var(--fg-muted)] hover:text-[var(--fg)] flex items-center justify-between gap-2 text-left cursor-pointer transition-colors"
                 >
-                  {lang === 'hr'
-                    ? `↓ Vlak nastavlja prema ${snapshot.destinationName} (${snapshot.timeline.length - 1 - scopeRange.endPos} stanica nakon silaska) · prikaži sve`
-                    : `↓ Train continues to ${snapshot.destinationName} (${snapshot.timeline.length - 1 - scopeRange.endPos} stops after alighting) · show all`}
+                  <span>
+                    {showAfterStops
+                      ? lang === 'hr'
+                        ? `↓ Sakrij stanice nakon silaska (${snapshot.timeline.length - 1 - scopeRange.endPos})`
+                        : `↓ Hide stops after alighting (${snapshot.timeline.length - 1 - scopeRange.endPos})`
+                      : lang === 'hr'
+                        ? `↓ Vlak nastavlja prema ${snapshot.destinationName} (${snapshot.timeline.length - 1 - scopeRange.endPos} stanica nakon silaska) · prikaži`
+                        : `↓ Train continues to ${snapshot.destinationName} (${snapshot.timeline.length - 1 - scopeRange.endPos} stops after alighting) · show`}
+                  </span>
+                  <ChevronDown
+                    size={14}
+                    className="chevron-rotate shrink-0"
+                    data-open={showAfterStops}
+                    aria-hidden="true"
+                  />
                 </button>
               )}
             </div>

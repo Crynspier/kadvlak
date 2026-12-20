@@ -599,11 +599,13 @@ export function computeTrainSnapshot(
     } else if (
       runningDelay > 0 &&
       schedDwell > 2 &&
-      (effectiveAnchorPos < 0 || i >= effectiveAnchorPos) &&
+      (effectiveAnchorPos < 0 || i > effectiveAnchorPos || (isHzppAnchor && Boolean(upd))) &&
       !isPassingAnchor
     ) {
       // Dwell recovery: late trains can trim long scheduled layovers down to a 2-min minimum dwell
-      // (applied at/after confirmed stops, skipping the upstream stop of a passing segment already departed)
+      // at FUTURE downstream stops (i > effectiveAnchorPos) or GTFS-RT arrival-only updates.
+      // Never trim dwell at a direct HŽPP confirmed station (isHzppAnchor without GTFS-RT arrivalDelay),
+      // because HŽPP reports the station's departure/passage delay directly (e.g. Varaždin 17:12 +11m = 17:23).
       estDep = Math.max(schedDep, estArr + 2);
       runningDelay = estDep - schedDep;
     } else {

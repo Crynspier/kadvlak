@@ -68,7 +68,11 @@ export function computeBaselineDelayAtTarget(
     }
 
     let estDep: number;
-    if (runningDelay < 0) {
+    if (i === posA) {
+      // HŽPP confirms the train's delay upon departure/passage at `posA`,
+      // so do NOT subtract scheduled layover dwell at `posA` itself (that would bias hub departures upward!).
+      estDep = runningDelay < 0 ? Math.max(estArr, schedDep) : schedDep + runningDelay;
+    } else if (runningDelay < 0) {
       estDep = Math.max(estArr, schedDep);
     } else if (runningDelay > 0 && schedDwell > 2) {
       estDep = Math.max(schedDep, estArr + 2);

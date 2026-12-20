@@ -25,7 +25,10 @@ import {
   getZagrebExactMinutes,
 } from '../../lib/transit/calendar';
 import {
+  detectIncomingTurnaround,
   detectTrainStationHolds,
+  resolveActiveHoldPin,
+  type IncomingTurnaroundInfo,
   type TrainStationHoldsResult,
 } from '../../lib/transit/crossings';
 import { splitRailAndBusForSlice } from '../../lib/transit/geometry';
@@ -303,6 +306,63 @@ export function JourneyPage() {
     });
   }, [schedule, resolvedLegs, legSnapshots, dateStr, effectiveNowMin, isToday, liveByTrain, liveFallbackByTrain]);
 
+  // Detect incoming turnaround consist (odakle dolazi garnitura) for any leg starting at its trip origin;
+  // returns null automatically once that leg has confirmed departure past origin!
+  const legTurnarounds = useMemo<(IncomingTurnaroundInfo | null)[]>(() => {
+    if (!schedule || resolvedLegs.length === 0) return [];
+    const mergedLive =
+      Object.keys(liveFallbackByTrain).length > 0
+        ? { ...liveFallbackByTrain, ...liveByTrain }
+        : liveByTrain;
+    return resolvedLegs.map((leg, i) => {
+      const snap = legSnapshots[i];
+      if (!snap || leg.boardPos !== 0) return null;
+      return detectIncomingTurnaround(
+        schedule,
+        leg.tripIndex,
+        dateStr,
+        effectiveNowMin,
+        isToday,
+        snap,
+        mergedLive,
+      );
+    });
+  }, [schedule, resolvedLegs, legSnapshots, dateStr, effectiveNowMin, isToday, liveByTrain, liveFallbackByTrain]);
+
+  // Live snapshots for any actively approaching incoming turnaround consists (disappear automatically once leg departs)
+  const legTurnaroundSnaps = useMemo<(TrainSnapshot | null)[]>(() => {
+    if (!schedule || !isToday || legTurnarounds.length === 0) return [];
+    const mergedLive =
+      Object.keys(liveFallbackByTrain).length > 0
+        ? { ...liveFallbackByTrain, ...liveByTrain }
+        : liveByTrain;
+    return legTurnarounds.map((inc) => {
+      if (!inc || !inc.isApproaching) return null;
+      return computeTrainSnapshot(
+        schedule,
+        inc.tripIndex,
+        dateStr,
+        effectiveNowMin,
+        true,
+        alerts,
+        mergedLive[inc.trainNumber] ?? null,
+        railSegments,
+        { includeTrackCoords: false, learned: learnedProfiles },
+      );
+    });
+  }, [
+    schedule,
+    isToday,
+    legTurnarounds,
+    liveByTrain,
+    liveFallbackByTrain,
+    dateStr,
+    effectiveNowMin,
+    alerts,
+    railSegments,
+    learnedProfiles,
+  ]);
+
   // Static rail/bus geometry for the passenger's own journey legs (never recomputed on 1s ticks)
   const alertsSig = legSnapshots.map((s) => s.alerts.map((a) => a.id).join(',')).join('|');
   const staticRouteOverlay = useMemo(() => {
@@ -345,12 +405,13 @@ export function JourneyPage() {
   }, [schedule, resolvedLegs, railSegments, alertsSig]);
 
   // Dynamic shrinking ("eaten") teal approach lines for connecting trains heading toward a transfer station
+  // AND for approaching incoming turnaround consists (automatically cleared once the boarding train confirms departure)
   const approachLines = useMemo<[number, number][][]>(() => {
     if (!schedule || !isToday) return [];
     const lines: [number, number][][] = [];
     for (let i = 0; i < liveTransfers.length; i++) {
       const tr = liveTransfers[i];
-      if (!tr.isApproachingTransfer) continue;
+      if (!tr.isApproachingTransfer || tr.outgoingDepartedConfirmed) continue;
       const outLeg = resolvedLegs[i + 1];
       const outSnap = legSnapshots[i + 1];
       if (!outLeg || !outSnap) continue;
@@ -364,8 +425,33 @@ export function JourneyPage() {
       );
       if (tail.length >= 2) lines.push(tail);
     }
+    for (let i = 0; i < legTurnarounds.length; i++) {
+      const inc = legTurnarounds[i];
+      const incSnap = legTurnaroundSnaps[i];
+      if (!inc || !incSnap || incSnap.runState !== 'running') continue;
+      const incTrip = schedule.trips[inc.tripIndex];
+      if (!incTrip || incTrip.s.length < 2) continue;
+      const tail = buildShrinkingApproachLine(
+        schedule,
+        railSegments,
+        incTrip.s,
+        incTrip.s.length - 1,
+        incSnap.lat,
+        incSnap.lon,
+      );
+      if (tail.length >= 2) lines.push(tail);
+    }
     return lines;
-  }, [schedule, isToday, liveTransfers, resolvedLegs, legSnapshots, railSegments]);
+  }, [
+    schedule,
+    isToday,
+    liveTransfers,
+    resolvedLegs,
+    legSnapshots,
+    legTurnarounds,
+    legTurnaroundSnaps,
+    railSegments,
+  ]);
 
   // Route stops along the passenger's journey (deduplicated at transfer stations)
   const stopSig = legSnapshots
@@ -425,28 +511,87 @@ export function JourneyPage() {
     }));
   }, [liveTransfers]);
 
-  // All currently running trains involved in this journey (leg 1, leg 2 approaching/running, etc.)
+  // Active trains on the map:
+  // - Removes earlier feeder leg(s) automatically once a subsequent leg has confirmed departed!
+  // - Pins any outgoing leg that is `possibly_holding` (or waiting on a crossing/junction feeder) at the station so it cannot falsely glide away!
+  // - Includes approaching incoming turnaround consists until our boarding train confirms departure!
   const mapTrains = useMemo<ActiveMapTrain[]>(() => {
     if (!isToday) return [];
     const out: ActiveMapTrain[] = [];
     const seenNumbers = new Set<string>();
-    for (const snap of legSnapshots) {
-      if (snap.runState !== 'running' || seenNumbers.has(snap.trainNumber)) continue;
+
+    // Find the latest leg index that has already officially confirmed departure past its boarding station
+    let latestConfirmedActiveLegIdx = -1;
+    for (let i = 0; i < liveTransfers.length; i++) {
+      if (liveTransfers[i]?.outgoingDepartureStatus === 'departed_confirmed') {
+        latestConfirmedActiveLegIdx = i + 1;
+      }
+    }
+
+    for (let i = 0; i < legSnapshots.length; i++) {
+      const snap = legSnapshots[i];
+      if (!snap || seenNumbers.has(snap.trainNumber)) continue;
+
+      // Once a later connecting train has confirmed departed, remove earlier feeder train(s) from the map
+      if (i < latestConfirmedActiveLegIdx) continue;
+
+      const transferBefore = i > 0 ? liveTransfers[i - 1] : null;
+      const prevSnap = i > 0 ? legSnapshots[i - 1] : null;
+      const holdingAtTransfer = Boolean(
+        transferBefore && transferBefore.outgoingDepartureStatus === 'possibly_holding',
+      );
+      const stationHoldPin = !holdingAtTransfer
+        ? resolveActiveHoldPin(
+            snap,
+            legStationHolds[i] ?? { byPos: new Map(), currentStopHold: null, nextCrossingAhead: null },
+            effectiveNowMin,
+            isToday,
+            legTurnarounds[i],
+          )
+        : null;
+
+      if (snap.runState !== 'running' && !holdingAtTransfer && !stationHoldPin) continue;
+
       seenNumbers.add(snap.trainNumber);
+      const pinnedLat = holdingAtTransfer
+        ? transferBefore!.lat
+        : stationHoldPin
+          ? stationHoldPin.lat
+          : snap.lat;
+      const pinnedLon = holdingAtTransfer
+        ? transferBefore!.lon
+        : stationHoldPin
+          ? stationHoldPin.lon
+          : snap.lon;
+      const isPinned = holdingAtTransfer || Boolean(stationHoldPin);
+      const pinnedLabel = holdingAtTransfer
+        ? lang === 'hr'
+          ? `Čeka vezu (${prevSnap?.trainNumber ?? ''}) u ${transferBefore!.stationName}`
+          : `Holding for ${prevSnap?.trainNumber ?? ''} at ${transferBefore!.stationName}`
+        : stationHoldPin
+          ? lang === 'hr'
+            ? `Čeka ${stationHoldPin.waitingForCategory} ${stationHoldPin.waitingForTrainNumber} u ${stationHoldPin.stopName}`
+            : `Holding for ${stationHoldPin.waitingForCategory} ${stationHoldPin.waitingForTrainNumber} at ${stationHoldPin.stopName}`
+          : snap.currentPositionLabel;
+
       out.push({
         tripIndex: snap.tripIndex,
         trainNumber: snap.trainNumber,
         category: snap.category,
         originName: snap.originName,
         destinationName: snap.destinationName,
-        lat: snap.lat,
-        lon: snap.lon,
-        bearingDeg: snap.bearingDeg,
+        lat: pinnedLat,
+        lon: pinnedLon,
+        bearingDeg: isPinned ? null : snap.bearingDeg,
         progressRatio: snap.progressRatio,
-        currentPositionLabel: snap.currentPositionLabel,
-        lastStopName: snap.lastStopName,
-        lastStopLat: snap.lastStopLat,
-        lastStopLon: snap.lastStopLon,
+        currentPositionLabel: pinnedLabel,
+        lastStopName: holdingAtTransfer
+          ? transferBefore!.stationName
+          : stationHoldPin
+            ? stationHoldPin.stopName
+            : snap.lastStopName,
+        lastStopLat: pinnedLat,
+        lastStopLon: pinnedLon,
         lastStopTimeMin: snap.lastStopTimeMin,
         confirmedLastStopName: snap.confirmedLastStopName,
         confirmedLastStopLat: snap.confirmedLastStopLat,
@@ -458,7 +603,7 @@ export function JourneyPage() {
         nextStopTimeMin: snap.nextStopTimeMin,
         delayMinutes: snap.delayMinutes,
         hasReplacementBus: snap.hasReplacementBus,
-        isCurrentlyBus: snap.isCurrentlyBus,
+        isCurrentlyBus: isPinned ? false : snap.isCurrentlyBus,
         hasAlert: snap.alerts.length > 0,
         avgSpeedKmh: snap.overallAvgSpeedKmh,
         provenance: snap.provenance,
@@ -467,8 +612,61 @@ export function JourneyPage() {
         composition: snap.composition,
       });
     }
+
+    // Add approaching incoming turnaround consist(s) for legs that haven't departed yet
+    for (let i = 0; i < legTurnaroundSnaps.length; i++) {
+      if (i < latestConfirmedActiveLegIdx) continue;
+      const incSnap = legTurnaroundSnaps[i];
+      if (!incSnap || incSnap.runState !== 'running' || seenNumbers.has(incSnap.trainNumber)) {
+        continue;
+      }
+      seenNumbers.add(incSnap.trainNumber);
+      out.push({
+        tripIndex: incSnap.tripIndex,
+        trainNumber: incSnap.trainNumber,
+        category: incSnap.category,
+        originName: incSnap.originName,
+        destinationName: incSnap.destinationName,
+        lat: incSnap.lat,
+        lon: incSnap.lon,
+        bearingDeg: incSnap.bearingDeg,
+        progressRatio: incSnap.progressRatio,
+        currentPositionLabel: incSnap.currentPositionLabel,
+        lastStopName: incSnap.lastStopName,
+        lastStopLat: incSnap.lastStopLat,
+        lastStopLon: incSnap.lastStopLon,
+        lastStopTimeMin: incSnap.lastStopTimeMin,
+        confirmedLastStopName: incSnap.confirmedLastStopName,
+        confirmedLastStopLat: incSnap.confirmedLastStopLat,
+        confirmedLastStopLon: incSnap.confirmedLastStopLon,
+        confirmedLastStopTimeMin: incSnap.confirmedLastStopTimeMin,
+        confirmedLastStopDelayMin: incSnap.confirmedLastStopDelayMin,
+        confirmedLastStopIsPassing: incSnap.confirmedLastStopIsPassing,
+        nextStopName: incSnap.nextStopName,
+        nextStopTimeMin: incSnap.nextStopTimeMin,
+        delayMinutes: incSnap.delayMinutes,
+        hasReplacementBus: incSnap.hasReplacementBus,
+        isCurrentlyBus: incSnap.isCurrentlyBus,
+        hasAlert: incSnap.alerts.length > 0,
+        avgSpeedKmh: incSnap.overallAvgSpeedKmh,
+        provenance: incSnap.provenance,
+        isLiveConfirmed: incSnap.isLiveConfirmed,
+        isGpsLive: incSnap.isGpsLive,
+        composition: incSnap.composition,
+      });
+    }
+
     return out;
-  }, [isToday, legSnapshots]);
+  }, [
+    isToday,
+    legSnapshots,
+    liveTransfers,
+    legStationHolds,
+    legTurnarounds,
+    legTurnaroundSnaps,
+    effectiveNowMin,
+    lang,
+  ]);
 
   const handleShare = async () => {
     const shareUrl = window.location.href;
@@ -1141,6 +1339,48 @@ export function JourneyPage() {
                         )}
                       </div>
                     )}
+
+                    {legTurnarounds[legIdx] && (() => {
+                      const inc = legTurnarounds[legIdx]!;
+                      return (
+                        <Link
+                          to={`/vlak/${encodeURIComponent(inc.trainNumber)}?date=${encodeURIComponent(dateStr)}`}
+                          className="mt-0.5 px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[#14B8A6]/35 bg-[#14B8A6]/10 text-xs flex flex-wrap items-center justify-between gap-2 hover:bg-[#14B8A6]/15 transition-colors"
+                        >
+                          <span className="text-[var(--fg)] font-medium">
+                            <span
+                              style={{ color: theme === 'dark' ? '#5EEAD4' : '#0F766E' }}
+                              className="font-semibold"
+                            >
+                              {inc.confidence === 'confirmed'
+                                ? lang === 'hr'
+                                  ? `← Dolazeća garnitura${inc.unitCode ? ` (${inc.unitCode})` : ''}`
+                                  : `← Incoming consist${inc.unitCode ? ` (${inc.unitCode})` : ''}`
+                                : lang === 'hr'
+                                  ? '← Moguća dolazeća garnitura'
+                                  : '← Probable incoming consist'}
+                            </span>
+                            {': '}
+                            <span className="mono font-bold">
+                              {inc.category} {inc.trainNumber}
+                            </span>{' '}
+                            <span className="text-[var(--fg-muted)]">
+                              ({inc.originName} → {inc.stationName})
+                            </span>
+                          </span>
+                          <span className="mono text-[11px] font-semibold text-[var(--fg)] shrink-0">
+                            {inc.hasArrived
+                              ? lang === 'hr'
+                                ? `stigao ${formatMinutesHHMM(inc.liveArrMin)}`
+                                : `arrived ${formatMinutesHHMM(inc.liveArrMin)}`
+                              : lang === 'hr'
+                                ? `stiže ${formatMinutesHHMM(inc.liveArrMin)}`
+                                : `ETA ${formatMinutesHHMM(inc.liveArrMin)}`}
+                            {inc.delayMin > 0 ? ` (+${inc.delayMin}m)` : ''}
+                          </span>
+                        </Link>
+                      );
+                    })()}
 
                     {primaryAlert && (
                       <Link

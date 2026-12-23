@@ -60,6 +60,7 @@ export function RailMap({
         'pointermove',
         'pointerdown',
         'wheel',
+        'scroll',
         'keydown',
         'touchstart',
       ];

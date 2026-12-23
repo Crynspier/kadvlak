@@ -6,6 +6,7 @@ import {
   ArrowRight,
   Bike,
   Bus,
+  CalendarPlus,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -24,6 +25,8 @@ import {
   formatMinutesHHMM,
   getZagrebExactMinutes,
 } from '../../lib/transit/calendar';
+import { buildJourneyIcs } from '../../lib/transit/calendarExport';
+import { downloadJourneyIcs } from '../utils/downloadIcs';
 import {
   detectIncomingTurnaround,
   detectTrainStationHolds,
@@ -698,6 +701,32 @@ export function JourneyPage() {
     }
   };
 
+  const handleDownloadIcs = () => {
+    if (!originStop || !destStop || resolvedLegs.length === 0 || legSnapshots.length === 0) return;
+    const ics = buildJourneyIcs({
+      dateStr,
+      fromName: originStop.name,
+      toName: destStop.name,
+      legs: resolvedLegs.map((leg, i) => {
+        const snap = legSnapshots[i];
+        const boardEntry = snap?.timeline[leg.boardPos];
+        const alightEntry = snap?.timeline[leg.alightPos];
+        return {
+          trainNumber: leg.trip.n,
+          category: snap?.category,
+          fromStopName: boardEntry?.stopName ?? originStop.name,
+          toStopName: alightEntry?.stopName ?? destStop.name,
+          depMin: boardEntry?.scheduledDepMin ?? 0,
+          arrMin: alightEntry?.scheduledArrMin ?? 0,
+          hasReplacementBus: Boolean(snap?.hasReplacementBus),
+        };
+      }),
+      url: window.location.href,
+    });
+    const trainTag = resolvedLegs.map((l) => l.trip.n).join('-');
+    downloadJourneyIcs(`kadvlak-${dateStr}-${trainTag}.ics`, ics);
+  };
+
   if (scheduleLoading) {
     return <PageSkeleton label={t.loadingSchedule} />;
   }
@@ -822,6 +851,18 @@ export function JourneyPage() {
           <span className="text-xs text-[var(--fg-muted)]">
             {formatHumanDate(dateStr, lang)}
           </span>
+          <button
+            type="button"
+            onClick={handleDownloadIcs}
+            aria-label={lang === 'hr' ? 'Dodaj u kalendar (.ics)' : 'Add to calendar (.ics)'}
+            title={lang === 'hr' ? 'Dodaj putovanje u kalendar (.ics)' : 'Add journey to calendar (.ics)'}
+            className="btn-ghost !min-h-[34px] !px-2.5 text-xs"
+          >
+            <CalendarPlus size={14} strokeWidth={1.75} aria-hidden="true" />
+            <span className="hidden sm:inline">
+              {lang === 'hr' ? 'Kalendar' : 'Calendar'}
+            </span>
+          </button>
           <button
             type="button"
             onClick={handleShare}
@@ -2001,6 +2042,31 @@ export function JourneyPage() {
                           </div>
                         );
                       })()}
+
+                      {/* 1-click next alternatives recovery link whenever transfer is tight, risky, holding, or departed */}
+                      {(transferAfter.liveRisk !== 'safe' ||
+                        isPossiblyHolding ||
+                        isDepartedConfirmed ||
+                        isDepartedEstimated) && (
+                        <div className="px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs bg-[var(--surface)]">
+                          <span className="text-[var(--fg-muted)]">
+                            {lang === 'hr'
+                              ? 'Trebaš drugu vezu ako ne stigneš?'
+                              : 'Need a backup connection?'}
+                          </span>
+                          <Link
+                            to={`/relacija?from=${encodeURIComponent(transferAfter.stationId)}&to=${encodeURIComponent(destStop.id)}&date=${encodeURIComponent(dateStr)}`}
+                            className="inline-flex items-center gap-1 font-semibold text-[var(--accent-text)] hover:underline"
+                          >
+                            <span>
+                              {lang === 'hr'
+                                ? `Sljedeće veze ${transferAfter.stationName} → ${destStop.name}`
+                                : `Next connections ${transferAfter.stationName} → ${destStop.name}`}
+                            </span>
+                            <ArrowRight size={12} strokeWidth={2} aria-hidden="true" />
+                          </Link>
+                        </div>
+                      )}
 
                       {/* Optional collapsed drawer for incoming connecting train's pre-boarding stops */}
                       {approachStops.length > 1 && (

@@ -1,10 +1,9 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { unzipSync, strFromU8 } from 'fflate';
-import type { RailNetworkGeoJSON, ScheduleBundle } from '../src/lib/transit/types.ts';
+import type { ScheduleBundle } from '../src/lib/transit/types.ts';
 
 const SCHEDULE_PATH = path.resolve(process.cwd(), 'public/data/schedule.json');
-const OUT_NETWORK_PATH = path.resolve(process.cwd(), 'public/data/rail-network.json');
 const OUT_SEGMENTS_PATH = path.resolve(process.cwd(), 'public/data/rail-segments.json');
 
 const HOTOSM_CROATIA_RAIL_URL =
@@ -446,28 +445,11 @@ async function main() {
   await fs.writeFile(SCHEDULE_PATH, JSON.stringify(bundle), 'utf8');
   console.log(`[rail] Aligned ${updatedStops}/${bundle.stops.length} stop markers onto track centerline.`);
 
-  const segFeatures: RailNetworkGeoJSON['features'] = Object.entries(segments).map(
-    ([key, coords]) => ({
-      type: 'Feature',
-      properties: { ref: key, usage: 'main' },
-      geometry: { type: 'LineString', coordinates: coords },
-    }),
-  );
-
-  const network: RailNetworkGeoJSON = {
-    type: 'FeatureCollection',
-    generatedAt: new Date().toISOString(),
-    source: 'osm',
-    features: segFeatures,
-  };
-
-  await fs.mkdir(path.dirname(OUT_NETWORK_PATH), { recursive: true });
-  const netJson = JSON.stringify(network);
+  await fs.mkdir(path.dirname(OUT_SEGMENTS_PATH), { recursive: true });
   const segJson = JSON.stringify(segments);
-  await fs.writeFile(OUT_NETWORK_PATH, netJson, 'utf8');
   await fs.writeFile(OUT_SEGMENTS_PATH, segJson, 'utf8');
   console.log(
-    `[rail] Wrote smooth rail-network.json (${network.features.length} segments, ${(netJson.length / 1024).toFixed(1)} KB) and rail-segments.json (${(segJson.length / 1024).toFixed(1)} KB).`,
+    `[rail] Wrote smooth rail-segments.json (${Object.keys(segments).length} segments, ${(segJson.length / 1024).toFixed(1)} KB).`,
   );
 }
 

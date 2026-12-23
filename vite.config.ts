@@ -9,7 +9,14 @@ export default defineConfig({
     tailwindcss(),
     VitePWA({
       registerType: 'autoUpdate',
-      includeAssets: ['favicon.svg', 'fonts/*.woff2'],
+      includeAssets: [
+        'favicon.svg',
+        'apple-touch-icon.png',
+        'icon-192.png',
+        'icon-512.png',
+        'icon-512-maskable.png',
+        'fonts/*.woff2',
+      ],
       manifest: {
         name: 'Kadvlak - HŽPP vozni red i stanje vlakova',
         short_name: 'Kadvlak',
@@ -22,10 +29,54 @@ export default defineConfig({
         lang: 'hr',
         icons: [
           {
+            src: '/icon-192.png',
+            sizes: '192x192',
+            type: 'image/png',
+            purpose: 'any',
+          },
+          {
+            src: '/icon-512.png',
+            sizes: '512x512',
+            type: 'image/png',
+            purpose: 'any',
+          },
+          {
+            src: '/icon-512-maskable.png',
+            sizes: '512x512',
+            type: 'image/png',
+            purpose: 'maskable',
+          },
+          {
             src: '/favicon.svg',
             sizes: 'any',
             type: 'image/svg+xml',
-            purpose: 'any maskable',
+            purpose: 'any',
+          },
+        ],
+        shortcuts: [
+          {
+            name: 'Pretraga relacije',
+            short_name: 'Pretraga',
+            url: '/',
+            icons: [{ src: '/icon-192.png', sizes: '192x192' }],
+          },
+          {
+            name: 'Složi rutu po karti',
+            short_name: 'Planer',
+            url: '/planer',
+            icons: [{ src: '/icon-192.png', sizes: '192x192' }],
+          },
+          {
+            name: 'Karta vlakova uživo',
+            short_name: 'Karta',
+            url: '/karta',
+            icons: [{ src: '/icon-192.png', sizes: '192x192' }],
+          },
+          {
+            name: 'Stanje u prometu',
+            short_name: 'Stanje',
+            url: '/stanje',
+            icons: [{ src: '/icon-192.png', sizes: '192x192' }],
           },
         ],
       },

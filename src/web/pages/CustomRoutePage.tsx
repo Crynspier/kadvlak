@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   ArrowRight,
   Bus,
+  CalendarPlus,
   Check,
   Clock,
   GitBranch,
@@ -20,6 +21,8 @@ import {
   formatDuration,
   formatMinutesHHMM,
 } from '../../lib/transit/calendar';
+import { buildJourneyIcs } from '../../lib/transit/calendarExport';
+import { downloadJourneyIcs } from '../utils/downloadIcs';
 import {
   buildCustomLeg,
   buildReachableCorridorLines,
@@ -411,6 +414,27 @@ export function CustomRoutePage() {
     }
   };
 
+  const handleDownloadIcs = () => {
+    if (!summary || legs.length === 0) return;
+    const ics = buildJourneyIcs({
+      dateStr,
+      fromName: legs[0].fromStopName,
+      toName: legs[legs.length - 1].toStopName,
+      legs: legs.map((l) => ({
+        trainNumber: l.trainNumber,
+        category: l.category,
+        fromStopName: l.fromStopName,
+        toStopName: l.toStopName,
+        depMin: l.depMin,
+        arrMin: l.arrMin,
+        hasReplacementBus: l.hasReplacementBus,
+      })),
+      url: `${window.location.origin}${summary.journeyUrl}`,
+    });
+    const trainTag = legs.map((l) => l.trainNumber).join('-');
+    downloadJourneyIcs(`kadvlak-${dateStr}-${trainTag}.ics`, ics);
+  };
+
   if (scheduleLoading) {
     return <PageSkeleton label={t.loadingSchedule} />;
   }
@@ -685,6 +709,15 @@ export function CustomRoutePage() {
                   <TrainFront size={14} strokeWidth={2} aria-hidden="true" />
                   <span>{isHr ? 'Prati cijelo putovanje →' : 'Track full journey →'}</span>
                 </Link>
+                <button
+                  type="button"
+                  onClick={handleDownloadIcs}
+                  className="btn-ghost !min-h-[38px] !px-3 text-xs"
+                  title={isHr ? 'Dodaj putovanje u kalendar (.ics)' : 'Add journey to calendar (.ics)'}
+                >
+                  <CalendarPlus size={14} strokeWidth={1.75} aria-hidden="true" />
+                  <span>{isHr ? 'Kalendar' : 'Calendar'}</span>
+                </button>
                 <button
                   type="button"
                   onClick={handleCopyLink}

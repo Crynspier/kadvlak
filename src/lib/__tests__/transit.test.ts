@@ -31,6 +31,7 @@ import {
   isTripActiveOnDate,
   parseDateStr,
 } from '../transit/calendar';
+import { buildJourneyIcs, formatIcsLocalDateTime } from '../transit/calendarExport';
 import {
   detectIncomingTurnaround,
   detectTrainStationHolds,
@@ -1812,5 +1813,48 @@ describe('RAPTOR multi-hop routing & transfer risk', () => {
     expect(parsedSpecs).toHaveLength(2);
     expect(parsedSpecs[0].trainNumber).toBe(leg1!.trainNumber);
     expect(parsedSpecs[1].trainNumber).toBe(leg2!.trainNumber);
+  });
+
+  it('builds valid RFC 5545 .ics calendar exports including post-midnight rollover and multi-leg transfers', () => {
+    expect(formatIcsLocalDateTime('2026-12-31', 23 * 60 + 45)).toBe('20261231T234500');
+    expect(formatIcsLocalDateTime('2026-12-31', 24 * 60 + 35)).toBe('20270101T003500');
+
+    const ics = buildJourneyIcs(
+      {
+        dateStr: '2026-12-24',
+        fromName: 'Varaždin',
+        toName: 'Zagreb GK',
+        legs: [
+          {
+            trainNumber: '3601',
+            category: 'P',
+            fromStopName: 'Varaždin',
+            toStopName: 'Koprivnica',
+            depMin: 6 * 60,
+            arrMin: 6 * 60 + 50,
+          },
+          {
+            trainNumber: '2203',
+            category: 'U',
+            fromStopName: 'Koprivnica',
+            toStopName: 'Zagreb GK',
+            depMin: 7 * 60 + 5,
+            arrMin: 8 * 60 + 25,
+            hasReplacementBus: true,
+          },
+        ],
+        url: 'https://kadvlak.pages.dev/putovanje?date=2026-12-24&legs=3601:s-vz:s-kc,2203:s-kc:s-zg',
+      },
+      new Date('2026-12-24T05:00:00Z'),
+    );
+
+    expect(ics).toContain('BEGIN:VCALENDAR\r\n');
+    expect(ics).toContain('TZID:Europe/Zagreb\r\n');
+    expect(ics).toContain('DTSTART;TZID=Europe/Zagreb:20261224T060000\r\n');
+    expect(ics).toContain('DTEND;TZID=Europe/Zagreb:20261224T082500\r\n');
+    expect(ics).toContain('SUMMARY:Vlak Varaždin → Zagreb GK (3601+2203)\r\n');
+    expect(ics).toContain('Presjedanje: Koprivnica (15 min)');
+    expect(ics).toContain('[Zamjenski autobus]');
+    expect(ics).toContain('END:VCALENDAR\r\n');
   });
 });

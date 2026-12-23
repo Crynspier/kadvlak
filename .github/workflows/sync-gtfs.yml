@@ -36,10 +36,10 @@ jobs:
       - name: Commit updated schedule and alerts if changed
         id: commit_data
         run: |
-          if [ -n "$(git status --porcelain public/data/schedule.json public/data/rail-network.json public/data/rail-segments.json public/data/alerts-snapshot.json)" ]; then
+          if [ -n "$(git status --porcelain public/data/schedule.json public/data/rail-segments.json public/data/alerts-snapshot.json)" ]; then
             git config user.name "kadvlak-bot"
             git config user.email "kadvlak-bot@users.noreply.github.com"
-            git add public/data/schedule.json public/data/rail-network.json public/data/rail-segments.json public/data/alerts-snapshot.json
+            git add public/data/schedule.json public/data/rail-segments.json public/data/alerts-snapshot.json
             git commit -m "chore(data): update daily HŽPP GTFS schedule, rail geometry, and alerts snapshot"
             git push
             echo "changed=true" >> "$GITHUB_OUTPUT"

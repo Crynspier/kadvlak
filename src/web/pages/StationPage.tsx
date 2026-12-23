@@ -18,6 +18,7 @@ import { classifyPunctuality, getPunctualityHex } from '../../lib/transit/punctu
 import { useApp } from '../context/AppContext';
 import { PageSkeleton } from '../components/PageSkeleton';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
+import { useWakeLock } from '../hooks/useWakeLock';
 
 export function StationPage() {
   const { stopId = '' } = useParams();
@@ -38,6 +39,9 @@ export function StationPage() {
   const [dateStr, setDateStr] = useState(clock.dateStr);
   const [showPast, setShowPast] = useState(false);
   const [boardMode, setBoardMode] = useState(false);
+
+  // Keep screen awake automatically while platform display board mode is active
+  useWakeLock(boardMode);
 
   useEffect(() => {
     if (!boardMode) return;

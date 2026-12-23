@@ -52,6 +52,60 @@ app.use('/api/*', async (c, next) => {
   }
 });
 
+// Shared Cloudflare Edge Cache (caches.default) for public GET /api/* responses.
+// Reduces Worker cold-start upstream fetches & D1 reads across concurrent visitors in the same PoP,
+// while always bypassing for Kadvlak-Cron sampling and explicit ?force=1 / no-cache requests.
+app.use('/api/*', async (c, next) => {
+  if (c.req.method !== 'GET') {
+    await next();
+    return;
+  }
+
+  const ua = c.req.header('user-agent') || '';
+  const reqCacheControl = c.req.header('cache-control') || '';
+  const bypass =
+    c.req.query('force') === '1' ||
+    c.req.query('refresh') === '1' ||
+    reqCacheControl.includes('no-cache') ||
+    ua.startsWith('Kadvlak-Cron');
+
+  const edgeCache = (globalThis as unknown as { caches?: { default?: Cache } }).caches?.default;
+  if (bypass || !edgeCache) {
+    await next();
+    return;
+  }
+
+  const cacheKey = new Request(c.req.url, { method: 'GET' });
+  try {
+    const cached = await edgeCache.match(cacheKey);
+    if (cached) {
+      const hit = new Response(cached.body, cached);
+      hit.headers.set('Access-Control-Allow-Origin', '*');
+      hit.headers.set('X-Kadvlak-Cache', 'HIT');
+      return hit;
+    }
+  } catch {
+    // Edge cache unavailable in local dev/tests; fall through cleanly
+  }
+
+  await next();
+
+  const resCacheControl = c.res.headers.get('cache-control') || '';
+  if (
+    c.res.status === 200 &&
+    resCacheControl.includes('public') &&
+    !resCacheControl.includes('no-cache')
+  ) {
+    const toCache = c.res.clone();
+    toCache.headers.set('Access-Control-Allow-Origin', '*');
+    try {
+      c.executionCtx.waitUntil(edgeCache.put(cacheKey, toCache));
+    } catch {
+      // No ExecutionContext in test/dev environments
+    }
+  }
+});
+
 const RATE_WINDOW_SEC = 60;
 const MAX_REFRESH_PER_WINDOW = 6;
 const STALE_REVALIDATE_MS = 15 * 60 * 1000;

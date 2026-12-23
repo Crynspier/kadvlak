@@ -650,6 +650,16 @@ export function HomePage() {
             </span>
             {favorites.map((fav) => {
               const nextDeps = fav.type === 'route' ? favoriteRouteNextMap.get(fav.id) : undefined;
+              let reverseRouteUrl: string | null = null;
+              if (fav.type === 'route') {
+                const qPart = fav.url.includes('?') ? fav.url.split('?')[1] : '';
+                const sp = new URLSearchParams(qPart);
+                const fId = sp.get('from');
+                const tId = sp.get('to');
+                if (fId && tId) {
+                  reverseRouteUrl = `/relacija?from=${encodeURIComponent(tId)}&to=${encodeURIComponent(fId)}`;
+                }
+              }
               return (
                 <span
                   key={fav.id}
@@ -683,6 +693,20 @@ export function HomePage() {
                       </span>
                     )}
                   </Link>
+                  {reverseRouteUrl && (
+                    <Link
+                      to={reverseRouteUrl}
+                      aria-label={
+                        lang === 'hr'
+                          ? `Povratni smjer za ${fav.label}`
+                          : `Return direction for ${fav.label}`
+                      }
+                      title={lang === 'hr' ? 'Obrnuti smjer (povratak)' : 'Reverse direction (return)'}
+                      className="px-1.5 py-1 text-[var(--accent-text)] hover:bg-[var(--accent)]/15 inline-flex items-center border-l border-[var(--accent-border)]"
+                    >
+                      <ArrowLeftRight size={11} strokeWidth={2} aria-hidden="true" />
+                    </Link>
+                  )}
                   <button
                     type="button"
                     onClick={() => removeFavorite(fav.id)}

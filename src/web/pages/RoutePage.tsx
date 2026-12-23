@@ -884,6 +884,18 @@ export function RoutePage() {
                 <span>{lang === 'hr' ? 'Kupi kartu' : 'Buy ticket'}</span>
               </a>
               <Link
+                to={`/relacija?from=${encodeURIComponent(toStop.id)}&to=${encodeURIComponent(fromStop.id)}&date=${encodeURIComponent(dateParam)}`}
+                className="btn-ghost !min-h-[34px] !px-2.5 text-xs"
+                title={
+                  lang === 'hr'
+                    ? `Povratni smjer: ${toStop.name} → ${fromStop.name}`
+                    : `Return trip: ${toStop.name} → ${fromStop.name}`
+                }
+              >
+                <ArrowLeftRight size={14} strokeWidth={1.75} aria-hidden="true" />
+                <span>{lang === 'hr' ? 'Povratak' : 'Return'}</span>
+              </Link>
+              <Link
                 to={`/planer?from=${encodeURIComponent(fromStop.id)}&date=${encodeURIComponent(dateParam)}`}
                 className="btn-ghost !min-h-[34px] !px-2.5 text-xs"
                 title={

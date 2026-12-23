@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import {
+  AlarmClock,
   AlertTriangle,
   ArrowLeft,
   Bell,
@@ -63,8 +64,10 @@ import {
   ActiveStationHoldBanner,
   StationHoldBadge,
 } from '../components/StationHoldBadge';
+import { TrainConsistVisual } from '../components/TrainConsistVisual';
 import { useApp } from '../context/AppContext';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
+import { useWakeLock } from '../hooks/useWakeLock';
 
 export function TrainPage() {
   const { trainId = '' } = useParams();
@@ -113,7 +116,12 @@ export function TrainPage() {
   const [onboardDistanceKm, setOnboardDistanceKm] = useState(0);
   const [onboardStartedAt, setOnboardStartedAt] = useState<number | null>(null);
   const [rideSavedToast, setRideSavedToast] = useState(false);
+  const [alightAlarmEnabled, setAlightAlarmEnabled] = useState(false);
+  const [alightAlarmTriggered, setAlightAlarmTriggered] = useState(false);
   const onboardLastFixRef = useRef<{ lat: number; lon: number; ts: number } | null>(null);
+
+  // Keep screen awake while local onboard GPS tracking is active
+  useWakeLock(onboardActive);
 
   const liveTelemetry: LiveTrainTelemetry | null = isToday
     ? (trainId ? liveByTrain[trainId] : undefined) ?? trainLiveFallback
@@ -328,6 +336,8 @@ export function TrainPage() {
     setOnboardDistanceKm(0);
     setOnboardStartedAt(null);
     setRideSavedToast(false);
+    setAlightAlarmEnabled(false);
+    setAlightAlarmTriggered(false);
     setShowBeforeStops(false);
     setShowAfterStops(false);
     onboardLastFixRef.current = null;
@@ -466,6 +476,79 @@ export function TrainPage() {
     setWatchNotice(null);
     setWatching(true);
   };
+
+  const alightTargetStop = snapshot
+    ? scopeRange
+      ? snapshot.timeline[scopeRange.endPos] ?? snapshot.timeline[snapshot.timeline.length - 1]
+      : snapshot.timeline[snapshot.timeline.length - 1]
+    : null;
+  const onboardDistToAlightKm =
+    onboardCoords && alightTargetStop
+      ? Number(haversineKm(onboardCoords.lat, onboardCoords.lon, alightTargetStop.lat, alightTargetStop.lon).toFixed(1))
+      : null;
+
+  // Trigger a one-shot gentle local arrival alarm when within 3 km of the alighting stop
+  useEffect(() => {
+    if (!onboardActive || !alightAlarmEnabled || alightAlarmTriggered) return;
+    if (onboardDistToAlightKm === null || onboardDistToAlightKm > 3.0) return;
+    setAlightAlarmTriggered(true);
+
+    try {
+      navigator.vibrate?.([220, 120, 220]);
+    } catch {
+      // ignore unsupported vibrate
+    }
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (AudioCtx) {
+        const ctx = new AudioCtx();
+        const now = ctx.currentTime;
+        const notes = [659.25, 880]; // E5 -> A5 gentle transit chime
+        notes.forEach((freq, idx) => {
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(freq, now + idx * 0.22);
+          gain.gain.setValueAtTime(0.001, now + idx * 0.22);
+          gain.gain.exponentialRampToValueAtTime(0.14, now + idx * 0.22 + 0.04);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.22 + 0.35);
+          osc.connect(gain);
+          gain.connect(ctx.destination);
+          osc.start(now + idx * 0.22);
+          osc.stop(now + idx * 0.22 + 0.38);
+        });
+        window.setTimeout(() => void ctx.close().catch(() => {}), 1000);
+      }
+    } catch {
+      // ignore audio autoplay restriction
+    }
+    if (typeof Notification !== 'undefined' && Notification.permission === 'granted' && alightTargetStop) {
+      try {
+        new Notification(
+          lang === 'hr'
+            ? `Približavaš se: ${alightTargetStop.stopName}`
+            : `Approaching: ${alightTargetStop.stopName}`,
+          {
+            body:
+              lang === 'hr'
+                ? `Manje od 3 km do silaska (${onboardDistToAlightKm} km). Pripremi se za izlazak.`
+                : `Under 3 km to your stop (${onboardDistToAlightKm} km). Prepare to alight.`,
+          },
+        );
+      } catch {
+        // ignore notification errors
+      }
+    }
+  }, [
+    onboardActive,
+    alightAlarmEnabled,
+    alightAlarmTriggered,
+    onboardDistToAlightKm,
+    alightTargetStop,
+    lang,
+  ]);
 
   // Memoize rail/bus/context polylines so 1-second motion ticks never re-compute or re-upload lines!
   const routeOverlay = useMemo(() => {
@@ -1066,7 +1149,46 @@ export function TrainPage() {
                 <span className="text-[var(--status-warn)]">{onboardError}</span>
               )}
             </div>
-            <div className="flex items-center gap-2 shrink-0">
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {alightTargetStop && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextEnabled = !alightAlarmEnabled;
+                    setAlightAlarmEnabled(nextEnabled);
+                    setAlightAlarmTriggered(false);
+                    if (
+                      nextEnabled &&
+                      typeof Notification !== 'undefined' &&
+                      Notification.permission === 'default'
+                    ) {
+                      void Notification.requestPermission().catch(() => {});
+                    }
+                  }}
+                  aria-pressed={alightAlarmEnabled}
+                  className={`btn-ghost !min-h-[28px] !px-2 text-[11px] ${
+                    alightAlarmEnabled
+                      ? '!border-[var(--accent-border)] !bg-[var(--accent-soft)] !text-[var(--accent-text)]'
+                      : ''
+                  }`}
+                  title={
+                    lang === 'hr'
+                      ? `Zvučni/vibracijski podsjetnik 3 km prije kolodvora ${alightTargetStop.stopName}`
+                      : `Sound/vibration alert 3 km before ${alightTargetStop.stopName}`
+                  }
+                >
+                  <AlarmClock size={12} strokeWidth={1.85} aria-hidden="true" />
+                  <span>
+                    {alightAlarmTriggered
+                      ? lang === 'hr'
+                        ? `Blizu: ${alightTargetStop.stopName}!`
+                        : `Near: ${alightTargetStop.stopName}!`
+                      : lang === 'hr'
+                        ? `Alarm 3 km (${alightTargetStop.stopName})`
+                        : `3 km alert (${alightTargetStop.stopName})`}
+                  </span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={handleSaveRide}
@@ -1086,12 +1208,36 @@ export function TrainPage() {
               </button>
               <button
                 type="button"
-                onClick={() => setOnboardActive(false)}
+                onClick={() => {
+                  setOnboardActive(false);
+                  setAlightAlarmEnabled(false);
+                  setAlightAlarmTriggered(false);
+                }}
                 className="font-semibold text-[var(--fg-muted)] hover:text-[var(--fg)] cursor-pointer"
               >
                 {lang === 'hr' ? 'Završi' : 'Stop'}
               </button>
             </div>
+            {alightAlarmTriggered && alightTargetStop && (
+              <div className="w-full pt-2 mt-1 border-t border-[var(--border)] flex items-center justify-between gap-2 text-[var(--status-warn)] font-semibold">
+                <span className="inline-flex items-center gap-1.5">
+                  <AlarmClock size={13} strokeWidth={2} aria-hidden="true" />
+                  {lang === 'hr'
+                    ? `Približavaš se kolodvoru ${alightTargetStop.stopName} (${onboardDistToAlightKm ?? '< 3'} km) — pripremi se za silazak.`
+                    : `Approaching ${alightTargetStop.stopName} (${onboardDistToAlightKm ?? '< 3'} km) — prepare to alight.`}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAlightAlarmTriggered(false);
+                    setAlightAlarmEnabled(false);
+                  }}
+                  className="text-[11px] underline cursor-pointer shrink-0"
+                >
+                  {lang === 'hr' ? 'U redu' : 'Dismiss'}
+                </button>
+              </div>
+            )}
           </div>
         )}
 
@@ -1464,9 +1610,15 @@ export function TrainPage() {
                 ? `Stvarni sastav vlaka iz GTFS-RT podataka (${snapshot.composition.rawLabel})`
                 : `Real-time train consist from GTFS-RT (${snapshot.composition.rawLabel})`
             }
-            className="inline-flex flex-wrap items-center gap-1.5 px-2 py-0.5 rounded bg-[var(--accent-soft)] border border-[var(--accent-border)] text-[var(--accent-text)] font-semibold"
+            className="inline-flex flex-wrap items-center gap-2 px-2.5 py-1 rounded bg-[var(--accent-soft)] border border-[var(--accent-border)] text-[var(--accent-text)] font-semibold"
           >
-            <TrainFront size={13} strokeWidth={2} aria-hidden="true" />
+            <TrainConsistVisual
+              family={snapshot.composition.family}
+              coachCount={snapshot.composition.coachCount}
+              isLowFloor={snapshot.composition.isLowFloor}
+              hasSleeper={snapshot.composition.hasSleeper}
+              hasCouchette={snapshot.composition.hasCouchette}
+            />
             <span>
               {lang === 'hr' ? snapshot.composition.labelHr : snapshot.composition.labelEn}
             </span>
@@ -1484,9 +1636,12 @@ export function TrainPage() {
                 ? `Zabilježeno na ${history.typicalComposition.count} od ${history.typicalComposition.totalDays} praćenih dana`
                 : `Observed on ${history.typicalComposition.count} of ${history.typicalComposition.totalDays} tracked days`
             }
-            className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-[var(--surface)] border border-[var(--border)] text-[var(--fg)] font-medium"
+            className="inline-flex flex-wrap items-center gap-2 px-2.5 py-1 rounded bg-[var(--surface)] border border-[var(--border)] text-[var(--fg)] font-medium"
           >
-            <TrainFront size={13} strokeWidth={1.75} className="text-[var(--fg-muted)]" aria-hidden="true" />
+            <TrainConsistVisual
+              family={history.typicalComposition.family}
+              isLowFloor={history.typicalComposition.isLowFloor}
+            />
             <span>
               {lang === 'hr' ? 'Najčešće:' : 'Typically:'}{' '}
               {lang === 'hr'

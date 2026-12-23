@@ -200,7 +200,7 @@ export function AboutPage() {
                 rel="noreferrer"
                 className="font-semibold text-[var(--fg)] hover:underline"
               >
-                Crynspier
+                Leon Zjakić (Crynspier)
               </a>{' '}
               kao nezavisni projekt otvorenog koda pod MIT licencom. Read-only JSON podaci dostupni
               su bez registracije za otvorene i zajedničke projekte.
@@ -214,7 +214,7 @@ export function AboutPage() {
                 rel="noreferrer"
                 className="font-semibold text-[var(--fg)] hover:underline"
               >
-                Crynspier
+                Leon Zjakić (Crynspier)
               </a>{' '}
               as an independent open-source project under the MIT License. Read-only JSON endpoints
               are open for community reuse without registration.

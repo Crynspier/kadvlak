@@ -37,6 +37,7 @@ export default defineConfig({
           /^\/\.well-known\//,
           /^\/llms\.txt$/,
           /^\/robots\.txt$/,
+          /^\/google[a-z0-9]+\.html$/,
         ],
         runtimeCaching: [
           {

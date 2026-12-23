@@ -1,4 +1,5 @@
 import React, { createContext, startTransition, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { isAlertExpiredOnDate } from '../../lib/alerts/alertMatcher';
 import { COPY, type Lang } from '../../lib/i18n';
 import { getZagrebNow, type ZagrebClock } from '../../lib/transit/calendar';
 import { findNearestStops, type NearestStopResult } from '../../lib/transit/position';
@@ -360,62 +361,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           }
         }
 
-        const mergeWithSnap = (incoming: ServiceAlert[]): ServiceAlert[] => {
-          if (snapAlerts.length === 0) return incoming;
-          const snapByCorridor = new Map<string, ServiceAlert>();
-          for (const sa of snapAlerts) {
-            if (sa.corridor) snapByCorridor.set(sa.corridor, sa);
-          }
-          return incoming.map((a) => {
-            const match = a.corridor ? snapByCorridor.get(a.corridor) : undefined;
-            if (!match) return a;
-            const liveHasV2Bus = Boolean(a.busStopPoints && a.busStopPoints.length > 0);
-            const snapHasV2Bus = Boolean(match.busStopPoints && match.busStopPoints.length > 0);
-            const snapIsTighterCorridor = Boolean(
-              match.corridorStopIds &&
-                a.corridorStopIds &&
-                match.corridorStopIds.length >= 2 &&
-                match.corridorStopIds.length < a.corridorStopIds.length,
-            );
-            const useSnapBus = (!liveHasV2Bus && snapHasV2Bus) || snapIsTighterCorridor;
-            return {
-              ...a,
-              corridorStopIds: useSnapBus
-                ? match.corridorStopIds ?? a.corridorStopIds
-                : a.corridorStopIds ?? match.corridorStopIds,
-              corridorStopNames: useSnapBus
-                ? match.corridorStopNames ?? a.corridorStopNames
-                : a.corridorStopNames ?? match.corridorStopNames,
-              busStopLocations:
-                match.busStopLocations &&
-                match.busStopLocations.length > (a.busStopLocations?.length ?? 0)
-                  ? match.busStopLocations
-                  : a.busStopLocations && a.busStopLocations.length > 0
-                    ? a.busStopLocations
-                    : match.busStopLocations,
-              busRouteCoords: useSnapBus
-                ? match.busRouteCoords
-                : a.busRouteCoords ?? match.busRouteCoords,
-              busStopPoints: useSnapBus
-                ? match.busStopPoints
-                : a.busStopPoints ?? match.busStopPoints,
-              busDistanceKm: useSnapBus
-                ? match.busDistanceKm ?? a.busDistanceKm
-                : a.busDistanceKm ?? match.busDistanceKm,
-              busDurationMin: useSnapBus
-                ? match.busDurationMin ?? a.busDurationMin
-                : a.busDurationMin ?? match.busDurationMin,
-            };
-          });
-        };
+        const todayStr = getZagrebNow().dateStr;
+        const filterActiveAlerts = (list: ServiceAlert[]) =>
+          list.filter((a) => !isAlertExpiredOnDate(a, todayStr));
 
         let nextAlerts: ServiceAlert[] | null = null;
         let nextAlertsUpdatedAt: string | null = null;
         if (liveAlerts.length > 0) {
-          nextAlerts = mergeWithSnap(liveAlerts);
+          nextAlerts = filterActiveAlerts(liveAlerts);
           nextAlertsUpdatedAt = liveUpdatedAt ?? new Date().toISOString();
         } else if (snapAlerts.length > 0) {
-          nextAlerts = snapAlerts;
+          nextAlerts = filterActiveAlerts(snapAlerts);
           nextAlertsUpdatedAt = snapUpdatedAt;
         }
 
@@ -483,8 +439,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
                   updatedAt?: string | null;
                 };
                 if (active && freshData.alerts && freshData.alerts.length > 0) {
+                  const curDateStr = getZagrebNow().dateStr;
                   startTransition(() => {
-                    setAlerts(mergeWithSnap(freshData.alerts!));
+                    setAlerts(freshData.alerts!.filter((a) => !isAlertExpiredOnDate(a, curDateStr)));
                     if (freshData.updatedAt) setAlertsUpdatedAt(freshData.updatedAt);
                   });
                 }
@@ -547,7 +504,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         };
         if (!active) return;
         lastAlertsFetchMs = Date.now();
-        if (ad.alerts && ad.alerts.length > 0) setAlerts(ad.alerts);
+        if (ad.alerts && ad.alerts.length > 0) {
+          const curDateStr = getZagrebNow().dateStr;
+          setAlerts(ad.alerts.filter((a) => !isAlertExpiredOnDate(a, curDateStr)));
+        }
         if (ad.updatedAt) setAlertsUpdatedAt(ad.updatedAt);
         if (ad.revalidating) {
           window.setTimeout(() => {
@@ -616,7 +576,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           alerts?: ServiceAlert[];
           updatedAt?: string;
         };
-        if (data.alerts) setAlerts(data.alerts);
+        if (data.alerts) {
+          const curDateStr = getZagrebNow().dateStr;
+          setAlerts(data.alerts.filter((a) => !isAlertExpiredOnDate(a, curDateStr)));
+        }
         setAlertsUpdatedAt(data.updatedAt ?? new Date().toISOString());
       }
       setRefreshCooldownSec(REFRESH_COOLDOWN_SEC);

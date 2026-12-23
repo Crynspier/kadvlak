@@ -29,10 +29,21 @@ export function MapPage() {
     requestLocation,
   } = useApp();
 
-  const [filter, setFilter] = useState<'all' | 'fast' | 'delayed' | 'bus' | 'alerts'>('all');
+  const [activeFilters, setActiveFilters] = useState<Set<'fast' | 'delayed' | 'bus' | 'works'>>(
+    () => new Set(),
+  );
   const [listQuery, setListQuery] = useState('');
   const [selectedTrainNum, setSelectedTrainNum] = useState<string | null>(null);
   const [liveExactMin, setLiveExactMin] = useState<number>(() => getZagrebExactMinutes());
+
+  const toggleFilter = (key: 'fast' | 'delayed' | 'bus' | 'works') => {
+    setActiveFilters((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
 
   useDocumentTitle(lang === 'hr' ? 'Karta vlakova uživo' : 'Live train map');
 
@@ -71,24 +82,48 @@ export function MapPage() {
     [allActive, selectedTrainNum],
   );
 
+  const filterCounts = useMemo(() => {
+    let fast = 0;
+    let delayed = 0;
+    let bus = 0;
+    let works = 0;
+    for (const tr of allActive) {
+      if (
+        tr.category === 'ICN' ||
+        tr.category === 'IC' ||
+        tr.category === 'B' ||
+        tr.category === 'IR'
+      ) {
+        fast++;
+      }
+      if (typeof tr.delayMinutes === 'number' && tr.delayMinutes > 0) delayed++;
+      if (tr.isCurrentlyBus) bus++;
+      if (tr.hasAlert || tr.hasReplacementBus) works++;
+    }
+    return { fast, delayed, bus, works };
+  }, [allActive]);
+
   const filtered = useMemo(() => {
     let list = allActive;
-    if (filter === 'fast') {
-      list = allActive.filter(
+    if (activeFilters.has('fast')) {
+      list = list.filter(
         (tr) =>
           tr.category === 'ICN' ||
           tr.category === 'IC' ||
           tr.category === 'B' ||
           tr.category === 'IR',
       );
-    } else if (filter === 'delayed') {
-      list = allActive
+    }
+    if (activeFilters.has('delayed')) {
+      list = list
         .filter((tr) => typeof tr.delayMinutes === 'number' && tr.delayMinutes > 0)
         .sort((a, b) => (b.delayMinutes ?? 0) - (a.delayMinutes ?? 0));
-    } else if (filter === 'bus') {
-      list = allActive.filter((tr) => Boolean(tr.isCurrentlyBus));
-    } else if (filter === 'alerts') {
-      list = allActive.filter((tr) => tr.hasAlert || tr.hasReplacementBus);
+    }
+    if (activeFilters.has('bus')) {
+      list = list.filter((tr) => Boolean(tr.isCurrentlyBus));
+    }
+    if (activeFilters.has('works')) {
+      list = list.filter((tr) => tr.hasAlert || tr.hasReplacementBus);
     }
     const q = listQuery.trim().toLowerCase();
     if (!q) return list;
@@ -99,7 +134,7 @@ export function MapPage() {
         tr.destinationName.toLowerCase().includes(q) ||
         tr.currentPositionLabel.toLowerCase().includes(q),
     );
-  }, [allActive, filter, listQuery]);
+  }, [allActive, activeFilters, listQuery]);
 
   const selectedTripIndex = selected?.tripIndex ?? null;
 
@@ -224,29 +259,80 @@ export function MapPage() {
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label={lang === 'hr' ? 'Filteri karte (mogu se kombinirati)' : 'Map filters (combinable)'}>
+          <button
+            type="button"
+            onClick={() => setActiveFilters(new Set())}
+            aria-pressed={activeFilters.size === 0}
+            className={`min-h-[34px] px-2.5 rounded-[var(--radius-sm)] text-xs font-medium border cursor-pointer ${
+              activeFilters.size === 0
+                ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]'
+                : 'border-[var(--border)] text-[var(--fg-muted)] hover:text-[var(--fg)]'
+            }`}
+          >
+            {lang === 'hr' ? 'Svi' : 'All'}{' '}
+            <span className="mono opacity-80">({allActive.length})</span>
+          </button>
+
           {(
             [
-              ['all', lang === 'hr' ? 'Svi' : 'All'],
-              ['fast', lang === 'hr' ? 'Brzi / IC' : 'Fast / IC'],
-              ['delayed', lang === 'hr' ? 'Kasni' : 'Delayed'],
-              ['bus', lang === 'hr' ? 'Samo bus' : 'Bus only'],
-              ['alerts', lang === 'hr' ? 'Radovi / Bus' : 'Works / Bus'],
-            ] as const
-          ).map(([key, label]) => (
-            <button
-              key={key}
-              type="button"
-              onClick={() => setFilter(key)}
-              className={`min-h-[34px] px-2.5 rounded-[var(--radius-sm)] text-xs font-medium border cursor-pointer ${
-                filter === key
-                  ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]'
-                  : 'border-[var(--border)] text-[var(--fg-muted)] hover:text-[var(--fg)]'
-              }`}
-            >
-              {label}
-            </button>
-          ))}
+              {
+                key: 'fast' as const,
+                label: lang === 'hr' ? 'Brzi / IC' : 'Fast / IC',
+                count: filterCounts.fast,
+                title:
+                  lang === 'hr'
+                    ? 'Samo brzi i IC vlakovi (ICN, IC, B, IR) — može se kombinirati s ostalim filterima'
+                    : 'Fast and IC trains only (ICN, IC, B, IR) — combinable with other filters',
+              },
+              {
+                key: 'delayed' as const,
+                label: lang === 'hr' ? 'Kasni' : 'Delayed',
+                count: filterCounts.delayed,
+                title:
+                  lang === 'hr'
+                    ? 'Vlakovi i busevi s kašnjenjem > 0 min, poredani od najvećeg kašnjenja'
+                    : 'Trains and buses delayed > 0 min, sorted by largest delay',
+              },
+              {
+                key: 'bus' as const,
+                label: lang === 'hr' ? 'Sada bus' : 'Bus now',
+                count: filterCounts.bus,
+                title:
+                  lang === 'hr'
+                    ? 'Samo linije koje upravo u ovom trenutku voze zamjenskim autobusom'
+                    : 'Only services currently operating as a replacement bus right now',
+              },
+              {
+                key: 'works' as const,
+                label: lang === 'hr' ? 'Radovi' : 'Works',
+                count: filterCounts.works,
+                title:
+                  lang === 'hr'
+                    ? 'Sve linije s aktivnom HŽPP obavijesti o radovima ili zamjenskom busu na dijelu rute (uključuje i vlakove dok su na pruzi)'
+                    : 'All services with an active HŽPP works or bus notice anywhere on their route (includes trains currently on rail)',
+              },
+            ]
+          ).map((item) => {
+            const isOn = activeFilters.has(item.key);
+            return (
+              <button
+                key={item.key}
+                type="button"
+                onClick={() => toggleFilter(item.key)}
+                aria-pressed={isOn}
+                title={item.title}
+                className={`min-h-[34px] px-2.5 rounded-[var(--radius-sm)] text-xs font-medium border cursor-pointer transition-colors ${
+                  isOn
+                    ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]'
+                    : 'border-[var(--border)] text-[var(--fg-muted)] hover:text-[var(--fg)]'
+                }`}
+              >
+                {item.label}{' '}
+                <span className="mono opacity-80">({item.count})</span>
+              </button>
+            );
+          })}
 
           <button
             type="button"
@@ -442,8 +528,26 @@ export function MapPage() {
 
             <div className="flex flex-col max-h-[380px] overflow-y-auto">
               {filtered.length === 0 ? (
-                <div className="py-6 text-xs text-[var(--fg-muted)] border-t border-[var(--border)]">
-                  {t.noActiveTrains}
+                <div className="py-6 text-xs text-[var(--fg-muted)] border-t border-[var(--border)] flex flex-col items-start gap-2">
+                  <span>
+                    {activeFilters.size > 0 || listQuery.trim()
+                      ? lang === 'hr'
+                        ? 'Nema aktivnih vlakova za odabranu kombinaciju filtera.'
+                        : 'No active trains match the selected filter combination.'
+                      : t.noActiveTrains}
+                  </span>
+                  {(activeFilters.size > 0 || listQuery.trim()) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveFilters(new Set());
+                        setListQuery('');
+                      }}
+                      className="text-xs font-semibold text-[var(--accent-text)] hover:underline cursor-pointer"
+                    >
+                      {lang === 'hr' ? 'Poništi filtere' : 'Reset filters'}
+                    </button>
+                  )}
                 </div>
               ) : (
                 filtered.map((tr) => {

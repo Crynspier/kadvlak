@@ -16,8 +16,10 @@
 - [Compiled HŽPP GTFS Schedule](https://kadvlak.pages.dev/data/schedule.json): Daily-synced compact Croatian rail timetable, stops, and calendar masks.
 - [OSM-Snapped Rail Geometry](https://kadvlak.pages.dev/data/rail-segments.json): Curated OpenStreetMap railway track segments aligned to all HŽPP stops.
 
-## Documentation & Source
+## Documentation & App Views
 
+- [Interactive Custom Route Builder](https://kadvlak.pages.dev/planer): Step-by-step map-based multi-leg itinerary composer with live `/putovanje` export and `.ics` calendar download.
+- [Live Croatia Rail Map](https://kadvlak.pages.dev/karta): Real-time map of active trains and replacement buses with combinable filters.
 - [About Kadvlak](https://kadvlak.pages.dev/o-aplikaciji): Project architecture, data provenance rules (`live_gps`, `live_hzpp`, `live_gtfs_rt`, `hzpp_notice`, `schedule_estimate`), and open-source credits.
 - [Legal Notice](https://kadvlak.pages.dev/pravna-napomena): Non-affiliation statement and official HŽPP ticketing disclaimer.
 - [Privacy Policy](https://kadvlak.pages.dev/privatnost): Zero-account, zero-cookie, browser-local privacy architecture.

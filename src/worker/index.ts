@@ -654,7 +654,10 @@ app.post('/api/refresh', async (c) => {
           const res = await c.env.DB.prepare(
             'SELECT * FROM service_alerts WHERE active = 1 ORDER BY last_seen_at DESC',
           ).all();
-          const alerts = (res.results ?? []).map((r) => rowToAlert(r as Record<string, unknown>));
+          const todayStr = getZagrebNow().dateStr;
+          const alerts = (res.results ?? [])
+            .map((r) => rowToAlert(r as Record<string, unknown>))
+            .filter((a) => !isAlertExpiredOnDate(a, todayStr));
           return c.json({
             refreshedFromUpstream: false,
             updatedAt: meta.updated_at,

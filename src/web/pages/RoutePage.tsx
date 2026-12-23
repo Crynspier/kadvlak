@@ -85,6 +85,10 @@ export function RoutePage() {
     setDraftFromIdx(initialFromIdx);
     setDraftToIdx(initialToIdx);
     setDraftDate(dateParam);
+    setSimDelayMin(0);
+    setExpandedId(null);
+    setMapJourneyId(null);
+    setShowPast(false);
   }, [initialFromIdx, initialToIdx, dateParam]);
   const [simDelayMin, setSimDelayMin] = useState(0);
   const [expandedId, setExpandedId] = useState<string | null>(null);
@@ -140,16 +144,24 @@ export function RoutePage() {
         past.push(j);
       } else if (!isToday) {
         upcoming.push(j);
-      } else if (j.arrMin < clock.minutesOfDay) {
-        past.push(j);
-      } else if (j.depMin <= clock.minutesOfDay && j.arrMin >= clock.minutesOfDay) {
-        active.push(j);
       } else {
-        upcoming.push(j);
+        const firstLeg = j.legs[0];
+        const lastLeg = j.legs[j.legs.length - 1];
+        const firstDelay = firstLeg ? liveByTrain[firstLeg.trainNumber]?.delayMinutes ?? 0 : 0;
+        const lastDelay = lastLeg ? liveByTrain[lastLeg.trainNumber]?.delayMinutes ?? 0 : 0;
+        const effectiveDep = j.depMin + Math.max(0, firstDelay);
+        const effectiveArr = j.arrMin + Math.max(0, lastDelay);
+        if (effectiveArr < clock.minutesOfDay) {
+          past.push(j);
+        } else if (effectiveDep <= clock.minutesOfDay && effectiveArr >= clock.minutesOfDay) {
+          active.push(j);
+        } else {
+          upcoming.push(j);
+        }
       }
     }
     return { past, active, upcoming };
-  }, [allJourneys, dateParam, isToday, clock.dateStr, clock.minutesOfDay]);
+  }, [allJourneys, dateParam, isToday, clock.dateStr, clock.minutesOfDay, liveByTrain]);
 
   const fromStop = activeFromIdx !== null ? stops[activeFromIdx] : null;
   const toStop = activeToIdx !== null ? stops[activeToIdx] : null;

@@ -115,7 +115,8 @@ export function AboutPage() {
                 <strong className="text-[var(--fg)]">Vozni red i offline pretraga (GTFS):</strong>{' '}
                 automatski se gradi svake noći iz službenog javnog HŽPP GTFS paketa (
                 {schedule?.version ? `zadnja verzija: ${formatShortHumanDate(schedule.version, 'hr')}` : 'dnevno osvježavanje'}
-                ). Rutiranje s 0–3 presjedanja (RAPTOR) i ploče svih 460 kolodvora rade izravno na
+                ). Rutiranje s 0–3 presjedanja (RAPTOR) i ploče svih{' '}
+                {schedule?.stops.length ?? 460} kolodvora rade izravno na
                 uređaju, uključujući i bez internetskog signala.
               </li>
               <li>
@@ -152,7 +153,8 @@ export function AboutPage() {
                 <strong className="text-[var(--fg)]">Timetable &amp; offline routing (GTFS):</strong>{' '}
                 rebuilt nightly from HŽPP&apos;s official public GTFS feed (
                 {schedule?.version ? `latest build: ${formatShortHumanDate(schedule.version, 'en')}` : 'daily sync'}
-                ). 0–3 transfer RAPTOR routing and all 460 station boards run locally on your device,
+                ). 0–3 transfer RAPTOR routing and all {schedule?.stops.length ?? 460} station boards
+                run locally on your device,
                 even offline.
               </li>
               <li>

@@ -136,6 +136,7 @@ export function StationPage() {
                 : lang === 'hr'
                   ? 'Dolasci vlakova'
                   : 'Train arrivals'}
+              {!isToday && ` · ${formatHumanDate(dateStr, lang)}`}
             </div>
             <h1 className="text-xl sm:text-3xl font-bold truncate">{stop.name}</h1>
           </div>
@@ -187,9 +188,13 @@ export function StationPage() {
 
           {boardRows.length === 0 ? (
             <div className="py-12 text-center text-sm text-[#94A3B8]">
-              {lang === 'hr'
-                ? 'Nema nadolazećih vlakova na današnji datum.'
-                : 'No upcoming trains remaining today.'}
+              {isToday
+                ? lang === 'hr'
+                  ? 'Nema nadolazećih vlakova na današnji datum.'
+                  : 'No upcoming trains remaining today.'
+                : lang === 'hr'
+                  ? 'Nema polazaka ni dolazaka na odabrani datum.'
+                  : 'No scheduled trains on the selected date.'}
             </div>
           ) : (
             <div className="divide-y divide-white/10">

@@ -147,10 +147,24 @@ export function StatusPage() {
     };
   }, [alertsUpdatedAt]);
 
+  const activeAlerts = useMemo(
+    () => alerts.filter((a) => !isAlertExpiredOnDate(a, clock.dateStr)),
+    [alerts, clock.dateStr],
+  );
+
+  const tabCounts = useMemo(() => {
+    let works = 0;
+    let daily = 0;
+    for (const a of activeAlerts) {
+      if (a.category === 'works' || a.isReplacementBus) works++;
+      if (a.category !== 'works') daily++;
+    }
+    return { all: activeAlerts.length, works, daily };
+  }, [activeAlerts]);
+
   const filteredAlerts = useMemo(() => {
     const q = normalizeCroatianText(query);
-    return alerts.filter((a) => {
-      if (isAlertExpiredOnDate(a, clock.dateStr)) return false;
+    return activeAlerts.filter((a) => {
       if (filter === 'works' && a.category !== 'works' && !a.isReplacementBus) return false;
       if (filter === 'daily' && a.category === 'works') return false;
       if (!q) return true;
@@ -159,7 +173,7 @@ export function StatusPage() {
       );
       return hay.includes(q);
     });
-  }, [alerts, filter, query, clock.dateStr]);
+  }, [activeAlerts, filter, query]);
 
   // Default map selection to the first corridor alert with a replacement bus (or any corridor alert)
   const selectedAlert = useMemo(() => {
@@ -401,7 +415,7 @@ export function StatusPage() {
           </h1>
           <p className="text-xs text-[var(--fg-muted)] mt-0.5">
             {lang === 'hr' ? 'Izvor: službene HŽPP obavijesti' : 'Source: official HŽPP traffic notices'} ·{' '}
-            <span className="mono">{alerts.length}</span>{' '}
+            <span className="mono">{activeAlerts.length}</span>{' '}
             {lang === 'hr' ? 'obavijesti' : 'notices'} ·{' '}
             <span className="mono">{formatRelativeMinutes(alertsUpdatedAt, lang)}</span>
           </p>
@@ -542,11 +556,11 @@ export function StatusPage() {
         <div className="inline-flex items-center gap-1">
           {(
             [
-              ['all', t.filterAll],
-              ['works', t.filterWorks],
-              ['daily', t.filterDaily],
+              ['all', t.filterAll, tabCounts.all],
+              ['works', t.filterWorks, tabCounts.works],
+              ['daily', t.filterDaily, tabCounts.daily],
             ] as const
-          ).map(([key, label]) => (
+          ).map(([key, label, count]) => (
             <button
               key={key}
               type="button"
@@ -557,7 +571,7 @@ export function StatusPage() {
                   : 'border-[var(--border)] text-[var(--fg-muted)] hover:text-[var(--fg)]'
               }`}
             >
-              {label}
+              {label} <span className="mono opacity-80">({count})</span>
             </button>
           ))}
         </div>

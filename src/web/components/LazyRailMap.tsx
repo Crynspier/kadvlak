@@ -13,34 +13,71 @@ export interface LazyRailMapProps extends RailMapProps {
    * Keeps initial mobile Total Blocking Time near zero on search-first pages.
    */
   deferUntilVisible?: boolean;
+  /**
+   * When true, defers initializing MapLibre WebGL until the user's first interaction
+   * (pointer move/down, wheel, touch, or key press) or explicit click — keeping desktop
+   * first paint and search input instant while still auto-loading seamlessly without requiring a click.
+   */
+  deferUntilInteraction?: boolean;
 }
 
-export function RailMap({ deferUntilVisible = false, ...props }: LazyRailMapProps) {
+export function RailMap({
+  deferUntilVisible = false,
+  deferUntilInteraction = false,
+  ...props
+}: LazyRailMapProps) {
   const heightClass = props.heightClass ?? 'h-[320px]';
-  const [activated, setActivated] = useState(!deferUntilVisible);
+  const shouldDefer = deferUntilVisible || deferUntilInteraction;
+  const [activated, setActivated] = useState(!shouldDefer);
   const hostRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    if (!deferUntilVisible || activated) return;
-    const el = hostRef.current;
-    if (!el || typeof IntersectionObserver === 'undefined') {
-      setActivated(true);
-      return;
+    if (!shouldDefer || activated) return;
+
+    const activate = () => setActivated(true);
+    let observer: IntersectionObserver | null = null;
+
+    if (deferUntilVisible) {
+      const el = hostRef.current;
+      if (!el || typeof IntersectionObserver === 'undefined') {
+        activate();
+        return;
+      }
+      observer = new IntersectionObserver(
+        (entries) => {
+          if (entries.some((entry) => entry.isIntersecting && entry.intersectionRatio >= 0.5)) {
+            activate();
+            observer?.disconnect();
+          }
+        },
+        { threshold: [0.5] },
+      );
+      observer.observe(el);
     }
 
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((entry) => entry.isIntersecting && entry.intersectionRatio >= 0.5)) {
-          setActivated(true);
-          observer.disconnect();
+    if (deferUntilInteraction && typeof window !== 'undefined') {
+      const events: (keyof WindowEventMap)[] = [
+        'pointermove',
+        'pointerdown',
+        'wheel',
+        'keydown',
+        'touchstart',
+      ];
+      for (const ev of events) {
+        window.addEventListener(ev, activate, { once: true, passive: true });
+      }
+      return () => {
+        observer?.disconnect();
+        for (const ev of events) {
+          window.removeEventListener(ev, activate);
         }
-      },
-      { threshold: [0.5] },
-    );
+      };
+    }
 
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [deferUntilVisible, activated]);
+    return () => {
+      observer?.disconnect();
+    };
+  }, [shouldDefer, deferUntilVisible, deferUntilInteraction, activated]);
 
   if (!activated) {
     const trainCount = props.trains.length;

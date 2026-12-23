@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, startTransition, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { COPY, type Lang } from '../../lib/i18n';
 import { getZagrebNow, type ZagrebClock } from '../../lib/transit/calendar';
 import { findNearestStops, type NearestStopResult } from '../../lib/transit/position';
@@ -321,9 +321,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           learnedPromise,
         ]);
 
+        let segJson: RailSegmentsMap | null = null;
         if (active && segRes && segRes.ok) {
-          const segJson = (await segRes.json()) as RailSegmentsMap;
-          if (active) setRailSegments(segJson);
+          segJson = (await segRes.json()) as RailSegmentsMap;
         }
 
         let liveAlerts: ServiceAlert[] = [];
@@ -409,48 +409,27 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           });
         };
 
-        if (active) {
-          if (liveAlerts.length > 0) {
-            setAlerts(mergeWithSnap(liveAlerts));
-            setAlertsUpdatedAt(liveUpdatedAt ?? new Date().toISOString());
-
-            // If our request just triggered background stale-while-revalidate on the Worker,
-            // silently pick up the freshly synced alerts 4 seconds later!
-            if (alertsRevalidating) {
-              window.setTimeout(async () => {
-                if (!active) return;
-                try {
-                  const freshRes = await fetch('/api/alerts', { cache: 'no-store' });
-                  if (!active || !freshRes.ok) return;
-                  const ct = freshRes.headers.get('content-type') || '';
-                  if (!ct.includes('json')) return;
-                  const freshData = (await freshRes.json()) as {
-                    alerts?: ServiceAlert[];
-                    updatedAt?: string | null;
-                  };
-                  if (active && freshData.alerts && freshData.alerts.length > 0) {
-                    setAlerts(mergeWithSnap(freshData.alerts));
-                    if (freshData.updatedAt) setAlertsUpdatedAt(freshData.updatedAt);
-                  }
-                } catch {
-                  // Keep existing alerts cleanly
-                }
-              }, 4500);
-            }
-          } else if (snapAlerts.length > 0) {
-            setAlerts(snapAlerts);
-            setAlertsUpdatedAt(snapUpdatedAt);
-          }
+        let nextAlerts: ServiceAlert[] | null = null;
+        let nextAlertsUpdatedAt: string | null = null;
+        if (liveAlerts.length > 0) {
+          nextAlerts = mergeWithSnap(liveAlerts);
+          nextAlertsUpdatedAt = liveUpdatedAt ?? new Date().toISOString();
+        } else if (snapAlerts.length > 0) {
+          nextAlerts = snapAlerts;
+          nextAlertsUpdatedAt = snapUpdatedAt;
         }
 
+        let nextRealtimeEnabled: boolean | null = null;
         if (active && statusRes && statusRes.ok) {
           const ct = statusRes.headers.get('content-type') || '';
           if (ct.includes('json')) {
             const st = (await statusRes.json()) as { realtimeEnabled?: boolean };
-            setRealtimeEnabled(Boolean(st.realtimeEnabled));
+            nextRealtimeEnabled = Boolean(st.realtimeEnabled);
           }
         }
 
+        let nextLiveByTrain: Record<string, LiveTrainTelemetry> | null = null;
+        let nextLiveUpdatedAt: string | null = null;
         if (active && liveRes && liveRes.ok) {
           const ct = liveRes.headers.get('content-type') || '';
           if (ct.includes('json')) {
@@ -459,19 +438,60 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               updatedAt?: string | null;
               realtimeEnabled?: boolean;
             };
-            if (ld.live) setLiveByTrain(ld.live);
-            if (ld.updatedAt) setLiveUpdatedAt(ld.updatedAt);
-            if (ld.realtimeEnabled) setRealtimeEnabled(true);
+            if (ld.live) nextLiveByTrain = ld.live;
+            if (ld.updatedAt) nextLiveUpdatedAt = ld.updatedAt;
+            if (ld.realtimeEnabled) nextRealtimeEnabled = true;
           }
         }
 
+        let nextLearned: LearnedProfilesBundle | null = null;
         if (active && learnedRes && learnedRes.ok) {
           const ct = learnedRes.headers.get('content-type') || '';
           if (ct.includes('json')) {
             const lp = (await learnedRes.json()) as LearnedProfilesBundle;
             if (lp && lp.segments && lp.trains) {
-              setLearnedProfiles(lp);
+              nextLearned = lp;
             }
+          }
+        }
+
+        // Batch all secondary telemetry & geometry hydration into a single interruptible transition
+        // so React runs one merged pass instead of 5 cascading synchronous re-renders during boot!
+        if (active) {
+          startTransition(() => {
+            if (segJson) setRailSegments(segJson);
+            if (nextAlerts) {
+              setAlerts(nextAlerts);
+              setAlertsUpdatedAt(nextAlertsUpdatedAt);
+            }
+            if (nextRealtimeEnabled !== null) setRealtimeEnabled(nextRealtimeEnabled);
+            if (nextLiveByTrain) setLiveByTrain(nextLiveByTrain);
+            if (nextLiveUpdatedAt) setLiveUpdatedAt(nextLiveUpdatedAt);
+            if (nextLearned) setLearnedProfiles(nextLearned);
+          });
+
+          if (liveAlerts.length > 0 && alertsRevalidating) {
+            window.setTimeout(async () => {
+              if (!active) return;
+              try {
+                const freshRes = await fetch('/api/alerts', { cache: 'no-store' });
+                if (!active || !freshRes.ok) return;
+                const ct = freshRes.headers.get('content-type') || '';
+                if (!ct.includes('json')) return;
+                const freshData = (await freshRes.json()) as {
+                  alerts?: ServiceAlert[];
+                  updatedAt?: string | null;
+                };
+                if (active && freshData.alerts && freshData.alerts.length > 0) {
+                  startTransition(() => {
+                    setAlerts(mergeWithSnap(freshData.alerts!));
+                    if (freshData.updatedAt) setAlertsUpdatedAt(freshData.updatedAt);
+                  });
+                }
+              } catch {
+                // Keep existing alerts cleanly
+              }
+            }, 4500);
           }
         }
       } catch {

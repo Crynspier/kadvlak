@@ -856,6 +856,7 @@ export function HomePage() {
             onClearSelection={() => setSelectedMapTrainNum(null)}
             lang={lang}
             deferUntilVisible={typeof window !== 'undefined' && window.innerWidth < 1024}
+            deferUntilInteraction={typeof window !== 'undefined' && window.innerWidth >= 1024}
           />
 
           {selectedMapTrain && (
@@ -946,7 +947,21 @@ export function HomePage() {
           </div>
 
           {scheduleLoading ? (
-            <div className="py-8 text-sm text-[var(--fg-muted)]">{t.loadingSchedule}</div>
+            <div className="flex flex-col" aria-busy="true" aria-label={t.loadingSchedule}>
+              {Array.from({ length: 6 }).map((_, idx) => (
+                <div
+                  key={idx}
+                  className="hairline-row py-2.5 px-1 min-h-[58px] grid grid-cols-[64px_1fr_auto] gap-3 items-center"
+                >
+                  <span className="h-4 w-12 rounded bg-[var(--surface-subtle)] animate-pulse" />
+                  <div className="flex flex-col gap-1.5">
+                    <span className="h-3.5 w-40 max-w-full rounded bg-[var(--surface-subtle)] animate-pulse" />
+                    <span className="h-3 w-24 rounded bg-[var(--surface-subtle)] animate-pulse" />
+                  </div>
+                  <span className="h-3.5 w-10 rounded bg-[var(--surface-subtle)] animate-pulse" />
+                </div>
+              ))}
+            </div>
           ) : nearbyTrains.length === 0 ? (
             <div className="py-8 text-sm text-[var(--fg-muted)] border-t border-[var(--border)]">
               {t.noActiveTrains}

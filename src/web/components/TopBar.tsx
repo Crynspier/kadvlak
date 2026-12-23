@@ -166,9 +166,9 @@ export function TopBar() {
               className={refreshing ? 'animate-spin' : ''}
               aria-hidden="true"
             />
-            <span className="mono text-[11px] sm:text-xs font-medium text-[var(--fg-muted)]">
-              <span className="md:hidden">{compactAgeLabel}</span>
-              <span className="hidden md:inline">
+            <span className="mono text-[11px] sm:text-xs font-medium text-[var(--fg-muted)] text-right">
+              <span className="md:hidden inline-block min-w-[3ch]">{compactAgeLabel}</span>
+              <span className="hidden md:inline-block min-w-[7ch]">
                 {refreshCooldownSec > 0
                   ? `${refreshCooldownSec}s`
                   : formatRelativeAge(latestUpdatedAt, lang, nowMs)}

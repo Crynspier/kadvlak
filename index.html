@@ -16,13 +16,19 @@
       content="Nezavisni otvoreni pregled HŽPP voznog reda, kašnjenja uživo, karte pruga, sastava vlakova i zamjenskih autobusa — bez računa i bez oglasa."
     />
     <meta property="og:url" content="https://kadvlak.pages.dev/" />
+    <meta property="og:image" content="https://kadvlak.pages.dev/og-image.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="Kadvlak — HŽPP vozni red, kašnjenja uživo, presjedanja i karta pruga" />
     <meta property="og:locale" content="hr_HR" />
-    <meta name="twitter:card" content="summary" />
+    <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:title" content="Kadvlak | HŽPP vozni red i stanje vlakova" />
     <meta
       name="twitter:description"
       content="HŽPP vozni red, kašnjenja uživo, presjedanja, karta pruga i zamjenski autobusi."
     />
+    <meta name="twitter:image" content="https://kadvlak.pages.dev/og-image.png" />
+    <link rel="canonical" href="https://kadvlak.pages.dev/" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link
       rel="preload"
@@ -42,6 +48,24 @@
     <link rel="service-desc" type="application/json" href="/api" />
     <link rel="ard" type="application/json" href="/.well-known/ard.json" />
     <title>Kadvlak | HŽPP vozni red i stanje vlakova</title>
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "WebApplication",
+        "name": "Kadvlak",
+        "url": "https://kadvlak.pages.dev/",
+        "applicationCategory": "TravelApplication",
+        "operatingSystem": "Web, Android, iOS",
+        "inLanguage": ["hr", "en"],
+        "isAccessibleForFree": true,
+        "description": "Nezavisni open-source pregled HŽPP voznog reda, kašnjenja uživo, presjedanja, karte pruga i zamjenskih autobusa u Hrvatskoj.",
+        "author": {
+          "@type": "Person",
+          "name": "Leon Zjakić",
+          "url": "https://github.com/Crynspier"
+        }
+      }
+    </script>
     <script>
       (function () {
         try {
@@ -56,7 +80,25 @@
     </script>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <header class="border-b border-[var(--border)] bg-[var(--bg)]">
+        <nav aria-label="Glavna navigacija" class="container-shell flex items-center gap-4 h-14 text-sm">
+          <a href="/" class="font-bold">Kadvlak</a>
+          <a href="/karta" class="text-[var(--fg-muted)]">Karta</a>
+          <a href="/stanje" class="text-[var(--fg-muted)]">Stanje u prometu</a>
+          <a href="/o-aplikaciji" class="text-[var(--fg-muted)]">O aplikaciji</a>
+        </nav>
+      </header>
+      <main class="container-shell py-6">
+        <h1 class="text-xl font-bold mb-2">Kadvlak — HŽPP vozni red i vlakovi uživo</h1>
+        <p class="text-sm text-[var(--fg-muted)] m-0">
+          Nezavisni open-source pregled voznog reda, pametnih presjedanja (0–3), kašnjenja uživo, karte pruga i zamjenskih autobusa za svih 460 kolodvora u Hrvatskoj.
+        </p>
+      </main>
+      <footer class="container-shell py-4 text-xs text-[var(--fg-subtle)]">
+        Nezavisna neslužbena aplikacija (MIT). Podaci su informativni; za promet i karte nadležan je isključivo HŽPP.
+      </footer>
+    </div>
     <script type="module" src="/src/web/main.tsx"></script>
   </body>
 </html>

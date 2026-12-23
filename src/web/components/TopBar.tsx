@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link, NavLink } from 'react-router-dom';
 import {
   AlertTriangle,
+  GitBranch,
   Info,
   Map as MapIcon,
   Moon,
@@ -98,6 +99,10 @@ export function TopBar() {
       <NavLink to="/" end className={navLinkClass}>
         <Search size={15} strokeWidth={1.75} aria-hidden="true" />
         <span>{t.navSearch}</span>
+      </NavLink>
+      <NavLink to="/planer" className={navLinkClass}>
+        <GitBranch size={15} strokeWidth={1.75} aria-hidden="true" />
+        <span>{lang === 'hr' ? 'Planer' : 'Builder'}</span>
       </NavLink>
       <NavLink to="/karta" className={navLinkClass}>
         <MapIcon size={15} strokeWidth={1.75} aria-hidden="true" />

@@ -1,5 +1,5 @@
 import { NavLink } from 'react-router-dom';
-import { AlertTriangle, Map as MapIcon, Search } from 'lucide-react';
+import { AlertTriangle, GitBranch, Map as MapIcon, Search } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 
 export function MobileBottomNav() {
@@ -15,18 +15,33 @@ export function MobileBottomNav() {
       aria-label={lang === 'hr' ? 'Mobilna navigacija' : 'Mobile navigation'}
       className="sm:hidden fixed bottom-0 inset-x-0 z-30 border-t border-[var(--border)] bg-[var(--bg)]/95 backdrop-blur-sm pb-[env(safe-area-inset-bottom)]"
     >
-      <div className="grid grid-cols-3">
+      <div className="grid grid-cols-4">
         <NavLink to="/" end className={linkClass}>
           {({ isActive }) => (
             <>
               {isActive && (
                 <span
-                  className="absolute top-0 inset-x-6 h-[2px] bg-[var(--accent)] rounded-full"
+                  className="absolute top-0 inset-x-4 h-[2px] bg-[var(--accent)] rounded-full"
                   aria-hidden="true"
                 />
               )}
               <Search size={18} strokeWidth={isActive ? 2.1 : 1.75} aria-hidden="true" />
               <span>{t.navSearch}</span>
+            </>
+          )}
+        </NavLink>
+
+        <NavLink to="/planer" className={linkClass}>
+          {({ isActive }) => (
+            <>
+              {isActive && (
+                <span
+                  className="absolute top-0 inset-x-4 h-[2px] bg-[var(--accent)] rounded-full"
+                  aria-hidden="true"
+                />
+              )}
+              <GitBranch size={18} strokeWidth={isActive ? 2.1 : 1.75} aria-hidden="true" />
+              <span>{lang === 'hr' ? 'Planer' : 'Builder'}</span>
             </>
           )}
         </NavLink>

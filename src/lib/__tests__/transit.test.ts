@@ -37,6 +37,12 @@ import {
   resolveActiveHoldPin,
 } from '../transit/crossings';
 import {
+  buildCustomLeg,
+  buildReachableCorridorLines,
+  computeCustomPlanSummary,
+  findCandidateDepartures,
+} from '../transit/customPlanner';
+import {
   computeBearingDeg,
   interpolateAlongPolyline,
   slicePolylineFromPoint,
@@ -1768,5 +1774,43 @@ describe('RAPTOR multi-hop routing & transfer risk', () => {
     expect(
       detectIncomingTurnaround(turnBundle, 1, '2026-12-20', 1047, true, snap3312Past, { '3312': live3312Past }),
     ).toBeNull();
+  });
+
+  it('chains custom multi-leg routes step by step and exports a valid /putovanje URL', () => {
+    const bundle = createSyntheticBundle();
+    // Leg 1 candidates from Varaždin (idx 0) after 06:00 (360)
+    const cands1 = findCandidateDepartures(bundle, 0, '2026-12-24', 360);
+    expect(cands1.length).toBeGreaterThan(0);
+    const corridors = buildReachableCorridorLines(bundle, null, cands1);
+    expect(corridors.length).toBeGreaterThan(0);
+
+    // Pick a candidate train from Varaždin (idx 0) that stops at Koprivnica (stopIdx 1)
+    const firstTrain = cands1.find((c) => c.stopsAhead.some((s) => s.stopIdx === 1));
+    expect(firstTrain).toBeDefined();
+    const kcStop = firstTrain!.stopsAhead.find((s) => s.stopIdx === 1);
+    expect(kcStop).toBeDefined();
+    const leg1 = buildCustomLeg(bundle, firstTrain!, kcStop!.pos, '2026-12-24');
+    expect(leg1).not.toBeNull();
+    expect(leg1?.fromStopId).toBe('s-vz');
+    expect(leg1?.toStopId).toBe('s-kc');
+
+    // Chain Leg 2 from Koprivnica (idx 1) after leg1.arrMin + 3m
+    const cands2 = findCandidateDepartures(bundle, 1, '2026-12-24', leg1!.arrMin + 3);
+    expect(cands2.length).toBeGreaterThan(0);
+    const leg2 = buildCustomLeg(bundle, cands2[0], cands2[0].stopsAhead[cands2[0].stopsAhead.length - 1].pos, '2026-12-24');
+    expect(leg2).not.toBeNull();
+
+    const summary = computeCustomPlanSummary(bundle, [leg1!, leg2!], '2026-12-24');
+    expect(summary).not.toBeNull();
+    expect(summary?.transfers.length).toBe(1);
+    expect(summary?.transfers[0].stationName).toBe('Koprivnica');
+    expect(summary?.journeyUrl).toContain('/putovanje?');
+
+    // Verify round-trip parsing of the generated /putovanje legs query param
+    const urlObj = new URL(`https://kadvlak.pages.dev${summary!.journeyUrl}`);
+    const parsedSpecs = parseJourneyLegsParam(urlObj.searchParams.get('legs'));
+    expect(parsedSpecs).toHaveLength(2);
+    expect(parsedSpecs[0].trainNumber).toBe(leg1!.trainNumber);
+    expect(parsedSpecs[1].trainNumber).toBe(leg2!.trainNumber);
   });
 });

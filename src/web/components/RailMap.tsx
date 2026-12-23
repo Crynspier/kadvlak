@@ -116,12 +116,14 @@ export interface RailMapProps {
   zoom?: number;
   heightClass?: string;
   onSelectTrain?: (train: ActiveMapTrain) => void;
+  onSelectStop?: (stopId: string) => void;
   onClearSelection?: () => void;
   selectedTrainNumber?: string | null;
   showLegend?: boolean;
   hasContextLegend?: boolean;
   hasBusRouteLegend?: boolean;
   hasApproachLegend?: boolean;
+  approachLegendLabel?: string;
   lang?: 'hr' | 'en';
 }
 
@@ -463,12 +465,14 @@ export function RailMap({
   zoom = 6.7,
   heightClass = 'h-[320px]',
   onSelectTrain,
+  onSelectStop,
   onClearSelection,
   selectedTrainNumber,
   showLegend = true,
   hasContextLegend = false,
   hasBusRouteLegend = false,
   hasApproachLegend = false,
+  approachLegendLabel,
   lang = 'hr',
 }: RailMapProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -481,6 +485,8 @@ export function RailMap({
   const lastFitKeyRef = useRef<string | undefined>(undefined);
   const onSelectRef = useRef(onSelectTrain);
   onSelectRef.current = onSelectTrain;
+  const onSelectStopRef = useRef(onSelectStop);
+  onSelectStopRef.current = onSelectStop;
 
   const resolvedHighlightLines = useMemo(
     () =>
@@ -1152,9 +1158,15 @@ export function RailMap({
         .addTo(map);
     });
 
-    map.on('click', 'route-stops-dots', (e) => {
+    const handleStopClick = (e: maplibregl.MapLayerMouseEvent) => {
       const feat = e.features?.[0];
       if (!feat || feat.geometry.type !== 'Point') return;
+      const stopId = String(feat.properties?.id ?? '');
+      if (stopId && onSelectStopRef.current) {
+        if (popupRef.current) popupRef.current.remove();
+        onSelectStopRef.current(stopId);
+        return;
+      }
       const coords = feat.geometry.coordinates as [number, number];
       const name = escapeHtml(String(feat.properties?.name ?? ''));
       const timeLabel = escapeHtml(String(feat.properties?.timeLabel ?? ''));
@@ -1191,7 +1203,10 @@ export function RailMap({
             `</div>`,
         )
         .addTo(map);
-    });
+    };
+
+    map.on('click', 'route-stops-dots', handleStopClick);
+    map.on('click', 'route-stops-labels', handleStopClick);
 
     map.on('click', 'bus-boarding-dots', (e) => {
       const feat = e.features?.[0];
@@ -1223,6 +1238,7 @@ export function RailMap({
       'active-trains-heading',
       'active-trains-dots',
       'route-stops-dots',
+      'route-stops-labels',
       'bus-boarding-dots',
     ]) {
       map.on('mouseenter', layer, () => {
@@ -1605,9 +1621,10 @@ export function RailMap({
                     {hasApproachLegend && (
                       <span className="inline-flex items-center gap-1.5">
                         <span className="w-4 border-t-2 border-[#14B8A6] inline-block" />
-                        {lang === 'hr'
-                          ? 'Dolazak vlaka za presjedanje'
-                          : 'Connecting train approach'}
+                        {approachLegendLabel ??
+                          (lang === 'hr'
+                            ? 'Dolazak vlaka za presjedanje'
+                            : 'Connecting train approach')}
                       </span>
                     )}
                     {hasBusRouteLegend && (

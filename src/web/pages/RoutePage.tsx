@@ -10,6 +10,7 @@ import {
   ChevronUp,
   Clock,
   Gauge,
+  GitBranch,
   Map as MapIcon,
   Search,
   Share2,
@@ -882,6 +883,18 @@ export function RoutePage() {
                 <Ticket size={14} strokeWidth={1.75} aria-hidden="true" />
                 <span>{lang === 'hr' ? 'Kupi kartu' : 'Buy ticket'}</span>
               </a>
+              <Link
+                to={`/planer?from=${encodeURIComponent(fromStop.id)}&date=${encodeURIComponent(dateParam)}`}
+                className="btn-ghost !min-h-[34px] !px-2.5 text-xs"
+                title={
+                  lang === 'hr'
+                    ? 'Ručno složi rutu i presjedanja po karti'
+                    : 'Build a custom step-by-step route on the map'
+                }
+              >
+                <GitBranch size={14} strokeWidth={1.75} aria-hidden="true" />
+                <span>{lang === 'hr' ? 'Složi po karti' : 'Custom map'}</span>
+              </Link>
             </div>
             <p className="text-xs text-[var(--fg-muted)] m-0">
               {formatHumanDate(dateParam, lang)} ·{' '}

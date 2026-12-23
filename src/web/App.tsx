@@ -11,6 +11,9 @@ import { HomePage } from './pages/HomePage';
 const RoutePage = lazy(() =>
   import('./pages/RoutePage').then((m) => ({ default: m.RoutePage })),
 );
+const CustomRoutePage = lazy(() =>
+  import('./pages/CustomRoutePage').then((m) => ({ default: m.CustomRoutePage })),
+);
 const JourneyPage = lazy(() =>
   import('./pages/JourneyPage').then((m) => ({ default: m.JourneyPage })),
 );
@@ -51,6 +54,7 @@ export function App() {
                 <Routes>
                   <Route path="/" element={<HomePage />} />
                   <Route path="/relacija" element={<RoutePage />} />
+                  <Route path="/planer" element={<CustomRoutePage />} />
                   <Route path="/putovanje" element={<JourneyPage />} />
                   <Route path="/vlak/:trainId" element={<TrainPage />} />
                   <Route path="/kolodvor/:stopId" element={<StationPage />} />

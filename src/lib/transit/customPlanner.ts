@@ -325,6 +325,41 @@ export function buildCustomLeg(
   };
 }
 
+export interface DirectionChip {
+  stopIdx: number;
+  stopId: string;
+  stopName: string;
+  trainCount: number;
+}
+
+/**
+ * Extracts the top outgoing rail directions (final destinations) from `candidates`
+ * so passengers at busy hubs can narrow 50+ departures to one corridor in a single tap.
+ */
+export function getTopDirectionChips(
+  candidates: CandidateDeparture[],
+  maxChips = 6,
+): DirectionChip[] {
+  if (candidates.length === 0) return [];
+  const counts = new Map<number, DirectionChip>();
+  for (const c of candidates) {
+    const existing = counts.get(c.finalStopIdx);
+    if (existing) {
+      existing.trainCount += 1;
+    } else {
+      counts.set(c.finalStopIdx, {
+        stopIdx: c.finalStopIdx,
+        stopId: c.finalStopId,
+        stopName: c.finalStopName,
+        trainCount: 1,
+      });
+    }
+  }
+  return [...counts.values()]
+    .sort((a, b) => b.trainCount - a.trainCount || a.stopName.localeCompare(b.stopName))
+    .slice(0, maxChips);
+}
+
 /**
  * Aggregates total duration, distance, per-transfer wait/risk, and the shareable `/putovanje` URL
  * for an arbitrary N-leg custom journey built on the map.

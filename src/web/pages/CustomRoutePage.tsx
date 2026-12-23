@@ -26,6 +26,7 @@ import {
   computeCustomPlanSummary,
   findCandidateDepartures,
   getInitialHubStops,
+  getTopDirectionChips,
   type CandidateDeparture,
   type CustomPlannedLeg,
 } from '../../lib/transit/customPlanner';
@@ -115,6 +116,11 @@ export function CustomRoutePage() {
       c.stopsAhead.some((st) => st.stopIdx === targetFilterStopIdx),
     );
   }, [allCandidates, targetFilterStopIdx]);
+
+  const directionChips = useMemo(
+    () => getTopDirectionChips(allCandidates, 6),
+    [allCandidates],
+  );
 
   const candidateKey = (c: CandidateDeparture) => `${c.tripIndex}:${c.depMin}`;
 
@@ -556,6 +562,51 @@ export function CustomRoutePage() {
 
         {/* RIGHT COLUMN: Locked Route Chain + Active Step Picker */}
         <section className="flex flex-col gap-4 min-w-0">
+          {/* Compact 3-Step Visual Breadcrumb */}
+          <ol
+            aria-label={isHr ? 'Koraci slaganja rute' : 'Route builder steps'}
+            className="grid grid-cols-3 gap-1.5 text-[11px] m-0 p-0 list-none"
+          >
+            {(
+              [
+                {
+                  num: 1,
+                  label: isHr ? 'Polazak' : 'Start',
+                  active: currentStopIdx === null,
+                  done: currentStopIdx !== null,
+                },
+                {
+                  num: 2,
+                  label: isHr ? 'Vlak i silazak' : 'Train & stop',
+                  active: currentStopIdx !== null && legs.length === 0,
+                  done: legs.length > 0,
+                },
+                {
+                  num: 3,
+                  label: isHr ? 'Dalje ili Prati' : 'Chain or Track',
+                  active: legs.length > 0,
+                  done: false,
+                },
+              ] as const
+            ).map((step) => (
+              <li
+                key={step.num}
+                className={`px-2.5 py-1.5 rounded-[var(--radius-sm)] border flex items-center gap-1.5 truncate ${
+                  step.active
+                    ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-text)] font-semibold'
+                    : step.done
+                      ? 'border-[var(--border)] bg-[var(--surface)] text-[var(--fg)]'
+                      : 'border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--fg-subtle)]'
+                }`}
+              >
+                <span className="mono font-bold shrink-0">
+                  {step.done ? '✓' : step.num}
+                </span>
+                <span className="truncate">{step.label}</span>
+              </li>
+            ))}
+          </ol>
+
           {/* 1. Committed Route Summary Card (appears as soon as Leg 1 is locked) */}
           {legs.length > 0 && summary && (
             <div className="rounded-[var(--radius-md)] border border-[var(--accent-border)] bg-[var(--surface)] overflow-hidden divide-y divide-[var(--border)]">
@@ -848,6 +899,45 @@ export function CustomRoutePage() {
                   </div>
                 )}
 
+                {/* Quick outgoing direction chips (huge clarity win on busy hubs & mobile!) */}
+                {directionChips.length > 1 && (
+                  <div className="flex flex-wrap items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setTargetFilterStopIdx(null)}
+                      className={`min-h-[28px] px-2 rounded-[var(--radius-sm)] text-[11px] font-medium border cursor-pointer transition-colors ${
+                        targetFilterStopIdx === null
+                          ? 'border-[#14B8A6] bg-[#14B8A6]/15 text-[var(--fg)] font-semibold'
+                          : 'border-[var(--border)] bg-[var(--bg)] text-[var(--fg-muted)] hover:text-[var(--fg)]'
+                      }`}
+                    >
+                      {isHr ? 'Svi smjerovi' : 'All'} ({allCandidates.length})
+                    </button>
+                    {directionChips.map((chip) => {
+                      const isSel = targetFilterStopIdx === chip.stopIdx;
+                      const shortName =
+                        chip.stopName === 'Zagreb Glavni kolodvor' ? 'Zagreb GK' : chip.stopName;
+                      return (
+                        <button
+                          key={chip.stopId}
+                          type="button"
+                          onClick={() =>
+                            setTargetFilterStopIdx(isSel ? null : chip.stopIdx)
+                          }
+                          className={`min-h-[28px] px-2 rounded-[var(--radius-sm)] text-[11px] font-medium border cursor-pointer transition-colors ${
+                            isSel
+                              ? 'border-[#14B8A6] bg-[#14B8A6]/15 text-[var(--fg)] font-semibold'
+                              : 'border-[var(--border)] bg-[var(--bg)] text-[var(--fg-muted)] hover:text-[var(--fg)]'
+                          }`}
+                        >
+                          → {shortName}{' '}
+                          <span className="mono opacity-75">({chip.trainCount})</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
                 {/* Optional direction / target station filter */}
                 {targetFilterStop ? (
                   <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[#14B8A6]/45 bg-[#14B8A6]/10 text-xs">
@@ -882,21 +972,45 @@ export function CustomRoutePage() {
 
               {/* Candidate departures list */}
               {filteredCandidates.length === 0 ? (
-                <div className="p-4 text-xs text-[var(--fg-muted)] flex flex-col gap-2">
+                <div className="p-4 text-xs text-[var(--fg-muted)] flex flex-col gap-2.5">
                   <span>
-                    {isHr
-                      ? 'Nema daljnjih polazaka iz ovog kolodvora za odabrano vrijeme/filter.'
-                      : 'No further departures from this station for the selected time/filter.'}
+                    {legs.length === 0 && isToday && firstLegMinDep > 0
+                      ? isHr
+                        ? 'Nema više polazaka danas iz ovog kolodvora nakon odabranog vremena.'
+                        : 'No more departures today from this station after the selected time.'
+                      : isHr
+                        ? 'Nema daljnjih polazaka iz ovog kolodvora za odabrano vrijeme/filter.'
+                        : 'No further departures from this station for the selected time/filter.'}
                   </span>
-                  {targetFilterStopIdx !== null && (
-                    <button
-                      type="button"
-                      onClick={() => setTargetFilterStopIdx(null)}
-                      className="btn-ghost !min-h-[34px] text-xs self-start"
-                    >
-                      {isHr ? 'Prikaži sve smjerove' : 'Show all directions'}
-                    </button>
-                  )}
+                  <div className="flex flex-wrap items-center gap-2">
+                    {targetFilterStopIdx !== null && (
+                      <button
+                        type="button"
+                        onClick={() => setTargetFilterStopIdx(null)}
+                        className="btn-ghost !min-h-[34px] text-xs"
+                      >
+                        {isHr ? 'Prikaži sve smjerove' : 'Show all directions'}
+                      </button>
+                    )}
+                    {legs.length === 0 && firstLegMinDep > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setFirstLegMinDep(0)}
+                        className="btn-ghost !min-h-[34px] text-xs"
+                      >
+                        {isHr ? 'Prikaži cijeli dan' : 'Show full day'}
+                      </button>
+                    )}
+                    {legs.length === 0 && isToday && (
+                      <button
+                        type="button"
+                        onClick={() => handleDateChange(tomorrowStr)}
+                        className="btn-primary !min-h-[34px] text-xs"
+                      >
+                        {isHr ? 'Prebaci na sutra →' : 'Switch to tomorrow →'}
+                      </button>
+                    )}
+                  </div>
                 </div>
               ) : (
                 <div className="max-h-[430px] overflow-y-auto divide-y divide-[var(--border)]">
@@ -977,12 +1091,12 @@ export function CustomRoutePage() {
                             className="btn-primary !min-h-[32px] !px-2.5 text-[11px] shrink-0"
                             title={
                               isHr
-                                ? `Dodaj dionicu do ${targetStopMatch.stopName}`
+                                ? `Zaključaj dionicu do ${targetStopMatch.stopName}`
                                 : `Add leg to ${targetStopMatch.stopName}`
                             }
                           >
                             <span className="mono">
-                              → {formatMinutesHHMM(targetStopMatch.arrMin)}
+                              + {isHr ? 'Dodaj' : 'Add'} ({formatMinutesHHMM(targetStopMatch.arrMin)})
                             </span>
                           </button>
                         ) : (

@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowRight, Bus, Compass, Gauge, MapPin, TrainFront } from 'lucide-react';
+import { ArrowRight, Bus, Compass, Gauge, MapPin, Search, TrainFront } from 'lucide-react';
 import { formatHumanDate } from '../../lib/i18n';
 import { formatMinutesHHMM, getZagrebExactMinutes } from '../../lib/transit/calendar';
 import { splitRailAndBusForSlice } from '../../lib/transit/geometry';
 import { computeTrainSnapshot, getAllActiveTrains } from '../../lib/transit/position';
+import { classifyPunctuality, getPunctualityHex } from '../../lib/transit/punctuality';
 import { matchAlertsForTrip } from '../../lib/transit/raptor';
 import type { BusBoardingPoint } from '../../lib/transit/types';
 import { RailMap, type MapRouteStop } from '../components/LazyRailMap';
@@ -28,7 +29,8 @@ export function MapPage() {
     requestLocation,
   } = useApp();
 
-  const [filter, setFilter] = useState<'all' | 'fast' | 'alerts'>('all');
+  const [filter, setFilter] = useState<'all' | 'fast' | 'delayed' | 'bus' | 'alerts'>('all');
+  const [listQuery, setListQuery] = useState('');
   const [selectedTrainNum, setSelectedTrainNum] = useState<string | null>(null);
   const [liveExactMin, setLiveExactMin] = useState<number>(() => getZagrebExactMinutes());
 
@@ -70,20 +72,34 @@ export function MapPage() {
   );
 
   const filtered = useMemo(() => {
+    let list = allActive;
     if (filter === 'fast') {
-      return allActive.filter(
+      list = allActive.filter(
         (tr) =>
           tr.category === 'ICN' ||
           tr.category === 'IC' ||
           tr.category === 'B' ||
           tr.category === 'IR',
       );
+    } else if (filter === 'delayed') {
+      list = allActive
+        .filter((tr) => typeof tr.delayMinutes === 'number' && tr.delayMinutes > 0)
+        .sort((a, b) => (b.delayMinutes ?? 0) - (a.delayMinutes ?? 0));
+    } else if (filter === 'bus') {
+      list = allActive.filter((tr) => Boolean(tr.isCurrentlyBus));
+    } else if (filter === 'alerts') {
+      list = allActive.filter((tr) => tr.hasAlert || tr.hasReplacementBus);
     }
-    if (filter === 'alerts') {
-      return allActive.filter((tr) => tr.hasAlert || tr.hasReplacementBus);
-    }
-    return allActive;
-  }, [allActive, filter]);
+    const q = listQuery.trim().toLowerCase();
+    if (!q) return list;
+    return list.filter(
+      (tr) =>
+        tr.trainNumber.toLowerCase().includes(q) ||
+        tr.originName.toLowerCase().includes(q) ||
+        tr.destinationName.toLowerCase().includes(q) ||
+        tr.currentPositionLabel.toLowerCase().includes(q),
+    );
+  }, [allActive, filter, listQuery]);
 
   const selectedTripIndex = selected?.tripIndex ?? null;
 
@@ -213,6 +229,8 @@ export function MapPage() {
             [
               ['all', lang === 'hr' ? 'Svi' : 'All'],
               ['fast', lang === 'hr' ? 'Brzi / IC' : 'Fast / IC'],
+              ['delayed', lang === 'hr' ? 'Kasni' : 'Delayed'],
+              ['bus', lang === 'hr' ? 'Samo bus' : 'Bus only'],
               ['alerts', lang === 'hr' ? 'Radovi / Bus' : 'Works / Bus'],
             ] as const
           ).map(([key, label]) => (
@@ -394,50 +412,90 @@ export function MapPage() {
             </div>
           )}
 
-          <div className="flex flex-col max-h-[380px] overflow-y-auto">
-            <div className="text-xs font-semibold text-[var(--fg-subtle)] pb-2">
-              {lang === 'hr' ? 'Aktivni vlakovi na karti' : 'Active trains on map'}
+          <div className="flex flex-col gap-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-[var(--fg-subtle)]">
+                {lang === 'hr' ? 'Aktivni vlakovi na karti' : 'Active trains on map'}{' '}
+                <span className="mono">({filtered.length})</span>
+              </span>
             </div>
-            {filtered.length === 0 ? (
-              <div className="py-6 text-xs text-[var(--fg-muted)] border-t border-[var(--border)]">
-                {t.noActiveTrains}
-              </div>
-            ) : (
-              filtered.slice(0, 50).map((tr) => (
-                <button
-                  key={tr.trainNumber}
-                  type="button"
-                  onClick={() => setSelectedTrainNum(tr.trainNumber)}
-                  className={`hairline-row py-2 px-1.5 text-left grid grid-cols-[58px_1fr_auto] gap-2 items-center cursor-pointer transition-colors ${
-                    selected?.trainNumber === tr.trainNumber
-                      ? 'bg-[var(--surface)]'
-                      : 'hover:bg-[var(--surface-subtle)]'
-                  }`}
-                >
-                  <span className="mono text-xs font-bold text-[var(--fg)] inline-flex items-center gap-1">
-                    <TrainFront
-                      size={12}
-                      strokeWidth={1.75}
-                      className={
-                        tr.hasReplacementBus
-                          ? 'text-[var(--status-warn)]'
-                          : tr.delayMinutes
-                            ? 'text-[var(--status-danger)]'
-                            : 'text-[var(--accent-text)]'
-                      }
-                      aria-hidden="true"
-                    />
-                    {tr.trainNumber}
-                  </span>
-                  <span className="text-xs text-[var(--fg-muted)] truncate">
-                    {tr.originName} → {tr.destinationName}
-                  </span>
-                  <span className="mono text-[11px] text-[var(--fg-subtle)]">
-                    {tr.hasReplacementBus ? 'BUS' : `${tr.avgSpeedKmh}`}
-                  </span>
-                </button>
-              ))
-            )}
+            <div className="relative">
+              <Search
+                size={13}
+                strokeWidth={1.75}
+                className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--fg-subtle)] pointer-events-none"
+                aria-hidden="true"
+              />
+              <input
+                type="search"
+                value={listQuery}
+                onChange={(e) => setListQuery(e.target.value)}
+                placeholder={
+                  lang === 'hr'
+                    ? 'Filtriraj broj vlaka ili kolodvor…'
+                    : 'Filter train number or station…'
+                }
+                aria-label={lang === 'hr' ? 'Filtriraj aktivne vlakove' : 'Filter active trains'}
+                className="field-input !min-h-[34px] !pl-8 text-xs"
+              />
+            </div>
+
+            <div className="flex flex-col max-h-[380px] overflow-y-auto">
+              {filtered.length === 0 ? (
+                <div className="py-6 text-xs text-[var(--fg-muted)] border-t border-[var(--border)]">
+                  {t.noActiveTrains}
+                </div>
+              ) : (
+                filtered.map((tr) => {
+                  const hasDelay = typeof tr.delayMinutes === 'number' && tr.delayMinutes !== 0;
+                  const tone = classifyPunctuality(
+                    tr.delayMinutes,
+                    tr.isLiveConfirmed,
+                    Boolean(tr.isCurrentlyBus),
+                  );
+                  const toneHex = getPunctualityHex(tone, theme === 'dark');
+                  return (
+                    <button
+                      key={tr.trainNumber}
+                      type="button"
+                      onClick={() => setSelectedTrainNum(tr.trainNumber)}
+                      className={`hairline-row py-2 px-1.5 text-left grid grid-cols-[60px_1fr_auto] gap-2 items-center cursor-pointer transition-colors ${
+                        selected?.trainNumber === tr.trainNumber
+                          ? 'bg-[var(--surface)]'
+                          : 'hover:bg-[var(--surface-subtle)]'
+                      }`}
+                    >
+                      <span className="mono text-xs font-bold text-[var(--fg)] inline-flex items-center gap-1">
+                        <TrainFront
+                          size={12}
+                          strokeWidth={1.75}
+                          style={{ color: toneHex }}
+                          aria-hidden="true"
+                        />
+                        {tr.trainNumber}
+                      </span>
+                      <span className="text-xs text-[var(--fg-muted)] truncate">
+                        {tr.originName} → {tr.destinationName}
+                      </span>
+                      <span
+                        className="mono text-[11px] font-semibold"
+                        style={{
+                          color: tr.isCurrentlyBus || hasDelay ? toneHex : 'var(--fg-subtle)',
+                        }}
+                      >
+                        {tr.isCurrentlyBus
+                          ? 'BUS'
+                          : hasDelay
+                            ? tr.delayMinutes! > 0
+                              ? `+${tr.delayMinutes}m`
+                              : `${tr.delayMinutes}m`
+                            : `${tr.avgSpeedKmh}`}
+                      </span>
+                    </button>
+                  );
+                })
+              )}
+            </div>
           </div>
         </aside>
       </div>

@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   Bike,
   Bus,
+  GitBranch,
   Monitor,
   Route as RouteIcon,
   Star,
@@ -334,6 +335,13 @@ export function StationPage() {
           >
             <RouteIcon size={14} strokeWidth={1.75} aria-hidden="true" />
             <span>{lang === 'hr' ? 'Planiraj put' : 'Plan trip'}</span>
+          </Link>
+          <Link
+            to={`/planer?from=${encodeURIComponent(stop.id)}&date=${encodeURIComponent(dateStr)}`}
+            className="btn-ghost !min-h-[34px] !px-2.5 text-xs"
+          >
+            <GitBranch size={14} strokeWidth={1.75} aria-hidden="true" />
+            <span className="hidden sm:inline">{lang === 'hr' ? 'Složi po karti' : 'Map builder'}</span>
           </Link>
         </div>
       </div>

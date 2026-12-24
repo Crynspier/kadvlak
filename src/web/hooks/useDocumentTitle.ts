@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 
-const DEFAULT_TITLE = 'Kadvlak | HŽPP vozni red i stanje vlakova';
+const DEFAULT_TITLE = 'Kadvlak (Kad vlak) | HŽPP vozni red i stanje vlakova';
 
 /**
  * Sets a clear, scannable browser tab title for the current view and restores

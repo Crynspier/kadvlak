@@ -91,6 +91,7 @@ export default defineConfig({
           /^\/\.well-known\//,
           /^\/llms\.txt$/,
           /^\/robots\.txt$/,
+          /^\/sitemap\.xml$/,
           /^\/google[a-z0-9]+\.html$/,
         ],
         runtimeCaching: [

@@ -1,2 +1,4 @@
 User-agent: *
 Allow: /
+
+Sitemap: https://kadvlak.pages.dev/sitemap.xml

@@ -403,6 +403,7 @@ export function JourneyPage() {
         leg.stopSliceIndices,
         snap.alerts,
         false,
+        snap.trainNumber,
       );
       highlightLines.push(...split.highlightLines);
       busLines.push(...split.busLines);

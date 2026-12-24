@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { ArrowRight, Bus, Compass, Gauge, MapPin, Search, TrainFront } from 'lucide-react';
 import { formatHumanDate } from '../../lib/i18n';
-import { formatMinutesHHMM, getZagrebExactMinutes } from '../../lib/transit/calendar';
+import { formatMinutesHHMM, getZagrebExactMinutes, normalizeCroatianText } from '../../lib/transit/calendar';
 import { splitRailAndBusForSlice } from '../../lib/transit/geometry';
 import { computeTrainSnapshot, getAllActiveTrains } from '../../lib/transit/position';
 import { classifyPunctuality, getPunctualityHex } from '../../lib/transit/punctuality';
@@ -29,6 +29,7 @@ export function MapPage() {
     requestLocation,
   } = useApp();
 
+  const navigate = useNavigate();
   const [activeFilters, setActiveFilters] = useState<Set<'fast' | 'delayed' | 'bus' | 'works'>>(
     () => new Set(),
   );
@@ -131,6 +132,21 @@ export function MapPage() {
     );
   }, [allActive, activeFilters, listQuery]);
 
+  const matchingStops = useMemo(() => {
+    if (!schedule) return [];
+    const q = normalizeCroatianText(listQuery.trim());
+    if (q.length < 2) return [];
+    const starts: typeof schedule.stops = [];
+    const contains: typeof schedule.stops = [];
+    for (const s of schedule.stops) {
+      const n = normalizeCroatianText(s.name);
+      if (n.startsWith(q)) starts.push(s);
+      else if (n.includes(q)) contains.push(s);
+      if (starts.length >= 5) break;
+    }
+    return [...starts, ...contains].slice(0, 5);
+  }, [schedule, listQuery]);
+
   // Resolve selection strictly against filtered trains so hidden trains never leave orphan routes/inspectors
   const selected = useMemo(
     () => filtered.find((x) => x.trainNumber === selectedTrainNum) ?? null,
@@ -168,7 +184,7 @@ export function MapPage() {
       trip.d[0],
       trip.a[trip.a.length - 1],
     );
-    const split = splitRailAndBusForSlice(schedule, railSegments, trip.s, matchedAlerts, false);
+    const split = splitRailAndBusForSlice(schedule, railSegments, trip.s, matchedAlerts, false, trip.n);
     const snap = computeTrainSnapshot(
       schedule,
       selectedTripIndex,
@@ -353,6 +369,7 @@ export function MapPage() {
           railNetwork={railNetwork}
           trains={filtered}
           stops={selectedRouteOverlay.stops}
+          networkStops={schedule?.stops}
           highlightLines={selectedRouteOverlay.highlightLines}
           busLines={selectedRouteOverlay.busLines}
           busBoardingPoints={selectedRouteOverlay.busBoardingPoints}
@@ -365,6 +382,7 @@ export function MapPage() {
           selectedTrainNumber={selected?.trainNumber ?? null}
           fitKey={selected ? `map-train-${selected.trainNumber}` : 'map-all'}
           onSelectTrain={(tr) => setSelectedTrainNum(tr.trainNumber)}
+          onOpenStation={(sid) => navigate(`/kolodvor/${encodeURIComponent(sid)}`)}
           onClearSelection={() => setSelectedTrainNum(null)}
           heightClass="h-[460px] sm:h-[580px]"
           lang={lang}
@@ -494,8 +512,8 @@ export function MapPage() {
           ) : (
             <div className="px-3.5 py-2.5 rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface-subtle)] text-xs text-[var(--fg-muted)]">
               {lang === 'hr'
-                ? 'Klikni bilo koji vlak na karti ili popisu da vidiš njegovu stvarnu prugu, sva manja stajališta, zadnju i predviđenu lokaciju.'
-                : 'Click any train on the map or list to inspect its curved track, all stops and halts, last stop, and predicted position.'}
+                ? 'Klikni bilo koji vlak na karti ili popisu, ili zumiraj kartu da klikneš pojedino stajalište i otvoriš red vožnje.'
+                : 'Click any train on the map or list, or zoom in to click any railway stop and open its station board.'}
             </div>
           )}
 
@@ -519,13 +537,31 @@ export function MapPage() {
                 onChange={(e) => setListQuery(e.target.value)}
                 placeholder={
                   lang === 'hr'
-                    ? 'Filtriraj broj vlaka ili kolodvor…'
-                    : 'Filter train number or station…'
+                    ? 'Traži broj vlaka ili stajalište…'
+                    : 'Search train number or station…'
                 }
-                aria-label={lang === 'hr' ? 'Filtriraj aktivne vlakove' : 'Filter active trains'}
+                aria-label={lang === 'hr' ? 'Traži vlak ili stajalište' : 'Search train or station'}
                 className="field-input !min-h-[34px] !pl-8 text-xs"
               />
             </div>
+
+            {matchingStops.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 pb-1">
+                <span className="text-[11px] font-semibold text-[var(--fg-subtle)]">
+                  {lang === 'hr' ? 'Kolodvori:' : 'Stations:'}
+                </span>
+                {matchingStops.map((st) => (
+                  <Link
+                    key={st.id}
+                    to={`/kolodvor/${encodeURIComponent(st.id)}`}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--radius-sm)] border border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-text)] text-xs font-medium hover:underline"
+                  >
+                    <MapPin size={11} strokeWidth={2} aria-hidden="true" />
+                    <span>{st.name}</span>
+                  </Link>
+                ))}
+              </div>
+            )}
 
             <div className="flex flex-col max-h-[380px] overflow-y-auto">
               {filtered.length === 0 ? (

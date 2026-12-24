@@ -252,6 +252,7 @@ export function RoutePage() {
         leg.stopSliceIndices,
         leg.matchedAlerts,
         false,
+        leg.trainNumber,
       );
       highlightLines.push(...split.highlightLines);
       busLines.push(...split.busLines);

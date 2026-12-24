@@ -80,11 +80,20 @@ type GeoJsonCollection = {
   }>;
 };
 
+export interface MapNetworkStop {
+  id: string;
+  name: string;
+  lat: number;
+  lon: number;
+}
+
 export interface RailMapProps {
   theme: Theme;
   railNetwork: RailNetworkGeoJSON | null;
   trains: ActiveMapTrain[];
   stops?: MapRouteStop[];
+  /** Optional full station catalog rendered ONLY when zoomed in (minzoom 10.5) so whole-country view stays uncluttered */
+  networkStops?: MapNetworkStop[];
   /** Primary highlighted route segments (animated directional flow in Railway Cobalt Blue) */
   highlightLines?: [number, number][][];
   /** Secondary out-of-interest or suspended rail segments (muted dashed slate) */
@@ -117,6 +126,7 @@ export interface RailMapProps {
   heightClass?: string;
   onSelectTrain?: (train: ActiveMapTrain) => void;
   onSelectStop?: (stopId: string) => void;
+  onOpenStation?: (stopId: string) => void;
   onClearSelection?: () => void;
   selectedTrainNumber?: string | null;
   showLegend?: boolean;
@@ -134,6 +144,7 @@ const STYLE_URLS: Record<Theme, string> = {
 
 const EMPTY_LINES: [number, number][][] = [];
 const EMPTY_STOPS: MapRouteStop[] = [];
+const EMPTY_NETWORK_STOPS: MapNetworkStop[] = [];
 const EMPTY_BOARDING: BusBoardingPoint[] = [];
 const EMPTY_TRANSFERS: MapTransferStop[] = [];
 
@@ -287,6 +298,22 @@ function buildTransferData(curTransfers: MapTransferStop[]): GeoJsonCollection {
         risk: tr.risk,
       },
       geometry: { type: 'Point', coordinates: [tr.lon, tr.lat] },
+    })),
+  };
+}
+
+function buildNetworkStopsData(curStops: MapNetworkStop[]): GeoJsonCollection {
+  return {
+    type: 'FeatureCollection',
+    features: curStops.map((st) => ({
+      type: 'Feature',
+      properties: {
+        id: st.id,
+        name: st.name,
+        lat: st.lat,
+        lon: st.lon,
+      },
+      geometry: { type: 'Point', coordinates: [st.lon, st.lat] },
     })),
   };
 }
@@ -456,6 +483,7 @@ export function RailMap({
   railNetwork,
   trains,
   stops = EMPTY_STOPS,
+  networkStops = EMPTY_NETWORK_STOPS,
   highlightLines,
   contextLines,
   approachLines,
@@ -472,6 +500,7 @@ export function RailMap({
   heightClass = 'h-[320px]',
   onSelectTrain,
   onSelectStop,
+  onOpenStation,
   onClearSelection,
   selectedTrainNumber,
   showLegend = true,
@@ -493,6 +522,8 @@ export function RailMap({
   onSelectRef.current = onSelectTrain;
   const onSelectStopRef = useRef(onSelectStop);
   onSelectStopRef.current = onSelectStop;
+  const onOpenStationRef = useRef(onOpenStation);
+  onOpenStationRef.current = onOpenStation;
 
   const resolvedHighlightLines = useMemo(
     () =>
@@ -510,6 +541,7 @@ export function RailMap({
     railNetwork,
     trains,
     stops,
+    networkStops,
     highlightLines: resolvedHighlightLines,
     contextLines: resolvedContextLines,
     approachLines: resolvedApproachLines,
@@ -527,6 +559,7 @@ export function RailMap({
     railNetwork,
     trains,
     stops,
+    networkStops,
     highlightLines: resolvedHighlightLines,
     contextLines: resolvedContextLines,
     approachLines: resolvedApproachLines,
@@ -727,6 +760,46 @@ export function RailMap({
       },
       paint: {
         'text-color': isDark ? '#FCD34D' : '#92400E',
+        'text-halo-color': isDark ? '#111214' : '#F6F5F0',
+        'text-halo-width': 1.5,
+      },
+    });
+
+    // 3b. Zoom-progressive clickable railway stations (hidden at country zoom < 10.5 to avoid clutter!)
+    map.addSource('network-stops', {
+      type: 'geojson',
+      data: buildNetworkStopsData(cur.networkStops),
+    });
+    map.addLayer({
+      id: 'network-stops-dots',
+      type: 'circle',
+      source: 'network-stops',
+      minzoom: 10.5,
+      paint: {
+        'circle-radius': ['interpolate', ['linear'], ['zoom'], 10.5, 3.0, 13, 5.2],
+        'circle-color': isDark ? '#CBD5E1' : '#334155',
+        'circle-opacity': 0.85,
+        'circle-stroke-width': 1.5,
+        'circle-stroke-color': isDark ? '#111214' : '#F6F5F0',
+      },
+    });
+    map.addLayer({
+      id: 'network-stops-labels',
+      type: 'symbol',
+      source: 'network-stops',
+      minzoom: 11.2,
+      layout: {
+        'text-field': ['get', 'name'],
+        'text-font': ['Noto Sans Regular'],
+        'text-size': 10.5,
+        'text-variable-anchor': ['top', 'bottom', 'right', 'left'],
+        'text-radial-offset': 0.9,
+        'text-padding': 4,
+        'text-allow-overlap': false,
+        'text-optional': true,
+      },
+      paint: {
+        'text-color': isDark ? '#CBD5E1' : '#334155',
         'text-halo-color': isDark ? '#111214' : '#F6F5F0',
         'text-halo-width': 1.5,
       },
@@ -1245,6 +1318,18 @@ export function RailMap({
             formatPunctualityText(delayVal, true, curLang),
           )}</div>`
         : '';
+      const stationHref = stopId ? `/kolodvor/${encodeURIComponent(stopId)}` : '';
+      const mapsHref = `https://www.google.com/maps/dir/?api=1&destination=${coords[1].toFixed(6)},${coords[0].toFixed(6)}`;
+      const actionsHtml = stopId
+        ? `<div style="margin-top:6px;padding-top:5px;border-top:1px solid #E2E8F0;display:flex;align-items:center;gap:10px;font-size:11px;font-weight:600;">` +
+          `<a href="${stationHref}" data-kadvlak-station-id="${escapeHtml(stopId)}" style="color:#1D4ED8;text-decoration:none;">${
+            curLang === 'hr' ? 'Otvori kolodvor →' : 'Open station →'
+          }</a>` +
+          `<a href="${mapsHref}" target="_blank" rel="noopener noreferrer" style="color:#475569;text-decoration:none;">${
+            curLang === 'hr' ? 'Upute ↗' : 'Directions ↗'
+          }</a>` +
+          `</div>`
+        : '';
       if (popupRef.current) popupRef.current.remove();
       popupRef.current = new maplibregl.Popup({ closeButton: false, offset: 10, maxWidth: '280px' })
         .setLngLat(coords)
@@ -1259,13 +1344,69 @@ export function RailMap({
                   curLang === 'hr' ? 'Autobus:' : 'Bus:'
                 }</strong> ${busNote}</div>`
               : '') +
+            actionsHtml +
             `</div>`,
         )
         .addTo(map);
+      if (stopId && onOpenStationRef.current) {
+        const anchor = popupRef.current
+          .getElement()
+          ?.querySelector<HTMLAnchorElement>('a[data-kadvlak-station-id]');
+        if (anchor) {
+          anchor.addEventListener('click', (ev) => {
+            ev.preventDefault();
+            popupRef.current?.remove();
+            onOpenStationRef.current?.(stopId);
+          });
+        }
+      }
     };
 
     map.on('click', 'route-stops-dots', handleStopClick);
     map.on('click', 'route-stops-labels', handleStopClick);
+
+    const handleNetworkStopClick = (e: maplibregl.MapLayerMouseEvent) => {
+      if (!claimClick(e)) return;
+      const feat = e.features?.[0];
+      if (!feat || feat.geometry.type !== 'Point') return;
+      const stopId = String(feat.properties?.id ?? '');
+      const name = escapeHtml(String(feat.properties?.name ?? ''));
+      const coords = feat.geometry.coordinates as [number, number];
+      const curLang = latestProps.current.lang;
+      const stationHref = `/kolodvor/${encodeURIComponent(stopId)}`;
+      const mapsHref = `https://www.google.com/maps/dir/?api=1&destination=${coords[1].toFixed(6)},${coords[0].toFixed(6)}`;
+      if (popupRef.current) popupRef.current.remove();
+      popupRef.current = new maplibregl.Popup({ closeButton: false, offset: 10, maxWidth: '260px' })
+        .setLngLat(coords)
+        .setHTML(
+          `<div style="font-family:var(--font-sans);font-size:12px;color:#111214;padding:2px 4px;line-height:1.35;">` +
+            `<div style="font-weight:700;">${name}</div>` +
+            `<div style="margin-top:6px;display:flex;align-items:center;gap:10px;font-size:11px;font-weight:600;">` +
+            `<a href="${stationHref}" data-kadvlak-station-id="${escapeHtml(stopId)}" style="color:#1D4ED8;text-decoration:none;">${
+              curLang === 'hr' ? 'Otvori kolodvor →' : 'Open station →'
+            }</a>` +
+            `<a href="${mapsHref}" target="_blank" rel="noopener noreferrer" style="color:#475569;text-decoration:none;">${
+              curLang === 'hr' ? 'Upute ↗' : 'Directions ↗'
+            }</a>` +
+            `</div>` +
+            `</div>`,
+        )
+        .addTo(map);
+      if (stopId && onOpenStationRef.current) {
+        const anchor = popupRef.current
+          .getElement()
+          ?.querySelector<HTMLAnchorElement>('a[data-kadvlak-station-id]');
+        if (anchor) {
+          anchor.addEventListener('click', (ev) => {
+            ev.preventDefault();
+            popupRef.current?.remove();
+            onOpenStationRef.current?.(stopId);
+          });
+        }
+      }
+    };
+    map.on('click', 'network-stops-dots', handleNetworkStopClick);
+    map.on('click', 'network-stops-labels', handleNetworkStopClick);
 
     map.on('click', 'bus-boarding-dots', (e) => {
       if (!claimClick(e)) return;
@@ -1299,6 +1440,8 @@ export function RailMap({
       'active-trains-dots',
       'route-stops-dots',
       'route-stops-labels',
+      'network-stops-dots',
+      'network-stops-labels',
       'bus-boarding-dots',
     ]) {
       map.on('mouseenter', layer, () => {
@@ -1371,6 +1514,12 @@ export function RailMap({
       popupRef.current = null;
     }
   }, [selectedTrainNumber, stops]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !loadedRef.current) return;
+    updateGeoJsonSource(map, 'network-stops', buildNetworkStopsData(networkStops));
+  }, [networkStops]);
 
   useEffect(() => {
     const map = mapRef.current;

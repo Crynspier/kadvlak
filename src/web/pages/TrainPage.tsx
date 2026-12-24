@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useParams, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   AlarmClock,
   AlertTriangle,
@@ -79,6 +79,7 @@ import { useWakeLock } from '../hooks/useWakeLock';
 
 export function TrainPage() {
   const { trainId = '' } = useParams();
+  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const {
     lang,
@@ -636,6 +637,7 @@ export function TrainPage() {
     }
 
     const tripStops = schedule.trips[match.tripIndex]?.s;
+    const tripNum = schedule.trips[match.tripIndex]?.n;
     if (!tripStops) {
       return { highlightLines, contextLines, busLines, busStopIds, busBoardingPoints };
     }
@@ -647,6 +649,7 @@ export function TrainPage() {
         tripStops.slice(scopeRange.startPos, scopeRange.endPos + 1),
         snapshotAlerts,
         false,
+        tripNum,
       );
       highlightLines.push(...focusSplit.highlightLines);
       busLines.push(...focusSplit.busLines);
@@ -661,6 +664,7 @@ export function TrainPage() {
           tripStops.slice(0, scopeRange.startPos + 1),
           snapshotAlerts,
           true,
+          tripNum,
         );
         contextLines.push(...beforeSplit.contextLines);
         for (const sid of beforeSplit.busStopIds) busStopIds.add(sid);
@@ -672,6 +676,7 @@ export function TrainPage() {
           tripStops.slice(scopeRange.endPos),
           snapshotAlerts,
           true,
+          tripNum,
         );
         contextLines.push(...afterSplit.contextLines);
         for (const sid of afterSplit.busStopIds) busStopIds.add(sid);
@@ -683,6 +688,7 @@ export function TrainPage() {
         tripStops,
         snapshotAlerts,
         false,
+        tripNum,
       );
       highlightLines.push(...fullSplit.highlightLines);
       busLines.push(...fullSplit.busLines);
@@ -1941,6 +1947,7 @@ export function TrainPage() {
             lastStopCoord={lastStopCoord}
             confirmedStopCoord={confirmedStopCoord}
             selectedTrainNumber={snapshot.trainNumber}
+            onOpenStation={(sid) => navigate(`/kolodvor/${encodeURIComponent(sid)}`)}
             heightClass="h-[300px] sm:h-[360px] lg:h-[520px]"
             lang={lang}
           />

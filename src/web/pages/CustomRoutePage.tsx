@@ -182,7 +182,7 @@ export function CustomRoutePage() {
         leg.depMin,
         leg.arrMin,
       );
-      const split = splitRailAndBusForSlice(schedule, railSegments, slice, matchedAlerts, false);
+      const split = splitRailAndBusForSlice(schedule, railSegments, slice, matchedAlerts, false, trip.n);
       highlightLines.push(...split.highlightLines);
       busLines.push(...split.busLines);
       contextLines.push(...split.contextLines);

@@ -2100,4 +2100,75 @@ describe('Delay distribution statistics & car-by-car UIC consist decoding', () =
     expect(commaConsist?.units?.[2].tagHr).toBe('2. razred');
     expect(commaConsist?.units?.[0].uicCode).toBeUndefined();
   });
+
+  it('renders daily-digest replacement bus trains (e.g. P 3906 Čakovec-Macinec) in amber busLines instead of blue rail', () => {
+    const medjimurjeBundle: ScheduleBundle = {
+      version: '2026-12-24',
+      generatedAt: '2026-12-24T02:00:00Z',
+      sourceLastModified: null,
+      stops: [
+        { id: 's-ck', name: 'Čakovec', lat: 46.384, lon: 16.434 },
+        { id: 's-du', name: 'Dunjkovec', lat: 46.382, lon: 16.375 },
+        { id: 's-mc', name: 'Macinec', lat: 46.381, lon: 16.332 },
+      ],
+      routes: [{ id: 'r-cm', name: 'Čakovec - Macinec' }],
+      trips: [
+        {
+          n: '3906',
+          r: 0,
+          b: 0,
+          w: 0,
+          s: [0, 1, 2],
+          a: [900, 908, 916],
+          d: [900, 908, 916],
+          c: [[20261201, 20261231, 31]],
+          km: 8.5,
+        },
+      ],
+    };
+    const dailyDigestBus: ServiceAlert = {
+      id: 'hzpp-daily-3906',
+      category: 'daily',
+      title: 'Dnevne obavijesti za 24. prosinca 2026.',
+      summary: 'Zbog smanjenja zakašnjenja vlaka 971 izostaje vlak 971.',
+      changes: [
+        'Zbog smanjenja zakašnjenja vlaka 971 izostaje vlak 971.',
+        'Zamjenski autobus: između kolodvora Čakovec i Macinec umjesto vlakova 3900, 3902, 3904, 3906 od ponedjeljka do petka, osim blagdana.',
+      ],
+      corridor: null,
+      isReplacementBus: true,
+      trainNumbers: ['971', '3900', '3902', '3904', '3906'],
+      stopNames: [],
+      delayMinutes: null,
+      validFrom: null,
+      validTo: null,
+      sourceUrl: 'https://www.hzpp.hr',
+      lastSeenAt: '2026-12-24T22:30:00Z',
+    };
+
+    const splitBus = splitRailAndBusForSlice(
+      medjimurjeBundle,
+      null,
+      [0, 1, 2],
+      [dailyDigestBus],
+      false,
+      '3906',
+    );
+    expect(splitBus.busLines).toHaveLength(1);
+    expect(splitBus.highlightLines).toHaveLength(0);
+    expect(splitBus.busStopIds.has('s-ck')).toBe(true);
+    expect(splitBus.busStopIds.has('s-mc')).toBe(true);
+
+    // Non-bus train (971) in the same daily digest MUST remain blue rail (highlightLines), NOT amber bus!
+    const splitNonBus = splitRailAndBusForSlice(
+      medjimurjeBundle,
+      null,
+      [0, 1, 2],
+      [dailyDigestBus],
+      false,
+      '971',
+    );
+    expect(splitNonBus.busLines).toHaveLength(0);
+    expect(splitNonBus.highlightLines).toHaveLength(1);
+  });
 });

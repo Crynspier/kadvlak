@@ -219,7 +219,7 @@ export function HomePage() {
       trip.d[0],
       trip.a[trip.a.length - 1],
     );
-    const split = splitRailAndBusForSlice(schedule, railSegments, trip.s, matchedAlerts, false);
+    const split = splitRailAndBusForSlice(schedule, railSegments, trip.s, matchedAlerts, false, trip.n);
     const snap = computeTrainSnapshot(
       schedule,
       selectedMapTrainTripIndex,

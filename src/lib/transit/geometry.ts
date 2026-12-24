@@ -1,3 +1,5 @@
+import { getAlertSummaryForTrain, isAlertReplacementBusForTrain } from '../alerts/alertMatcher';
+import { normalizeCroatianText } from './calendar';
 import type { BusBoardingPoint, ScheduleBundle, ServiceAlert } from './types';
 
 export type RailSegmentsMap = Record<string, [number, number][]>;
@@ -311,6 +313,7 @@ export function splitRailAndBusForSlice(
   stopSlice: number[],
   matchedAlerts: ServiceAlert[],
   forceMuted = false,
+  trainNumber?: string | null,
 ): {
   highlightLines: [number, number][][];
   busLines: [number, number][][];
@@ -332,8 +335,10 @@ export function splitRailAndBusForSlice(
   const sliceStopIdList = stopSlice.map((idx) => bundle.stops[idx]?.id ?? '');
   const coveredBusEdges = new Set<string>();
 
+  // Pass 1: Replacement-bus alerts with precomputed OSRM road geometry & corridorStopIds
   for (const a of matchedAlerts) {
-    if (!a.isReplacementBus || !a.busRouteCoords || a.busRouteCoords.length < 2) continue;
+    if (!isAlertReplacementBusForTrain(a, trainNumber)) continue;
+    if (!a.busRouteCoords || a.busRouteCoords.length < 2) continue;
     const alertSet = new Set(a.corridorStopIds ?? []);
     const overlapPositions: number[] = [];
     const overlapIndices: number[] = [];
@@ -386,6 +391,65 @@ export function splitRailAndBusForSlice(
     if (clippedBus.length >= 2) {
       if (forceMuted) contextLines.push(clippedBus);
       else busLines.push(clippedBus);
+    }
+  }
+
+  // Pass 2: Replacement-bus alerts WITHOUT precomputed OSRM road geometry (e.g. HŽPP daily
+  // digest bullets like "Zamjenski autobus: između kolodvora Čakovec i Macinec umjesto vlakova 3906...")
+  // so bus-replaced services render in Amber instead of Railway Blue.
+  for (const a of matchedAlerts) {
+    if (!isAlertReplacementBusForTrain(a, trainNumber)) continue;
+    if (a.busRouteCoords && a.busRouteCoords.length >= 2 && a.corridorStopIds && a.corridorStopIds.length >= 2) {
+      continue;
+    }
+
+    let startPos = 0;
+    let endPos = stopSlice.length - 1;
+
+    if (a.corridorStopIds && a.corridorStopIds.length >= 2) {
+      const alertSet = new Set(a.corridorStopIds);
+      const hits: number[] = [];
+      for (let i = 0; i < stopSlice.length; i++) {
+        if (alertSet.has(sliceStopIdList[i])) hits.push(i);
+      }
+      if (hits.length < 2) continue;
+      startPos = hits[0];
+      endPos = hits[hits.length - 1];
+    } else {
+      const relevantText = trainNumber ? getAlertSummaryForTrain(a, trainNumber) : a.summary;
+      const textNorm = ` ${normalizeCroatianText(relevantText)} `;
+      const mentionedPositions: number[] = [];
+      for (let i = 0; i < stopSlice.length; i++) {
+        const stName = bundle.stops[stopSlice[i]]?.name ?? '';
+        const normName = normalizeCroatianText(stName);
+        if (normName.length >= 3 && textNorm.includes(` ${normName} `)) {
+          mentionedPositions.push(i);
+        }
+      }
+      if (mentionedPositions.length >= 2) {
+        startPos = mentionedPositions[0];
+        endPos = mentionedPositions[mentionedPositions.length - 1];
+      }
+    }
+
+    const spanEdges: string[] = [];
+    for (let i = startPos + 1; i <= endPos; i++) {
+      spanEdges.push(`${sliceStopIdList[i - 1]}|${sliceStopIdList[i]}`);
+    }
+    if (spanEdges.length === 0 || spanEdges.every((ek) => coveredBusEdges.has(ek))) {
+      continue;
+    }
+
+    for (const ek of spanEdges) coveredBusEdges.add(ek);
+    for (let i = startPos; i <= endPos; i++) {
+      busStopIds.add(sliceStopIdList[i]);
+    }
+
+    const spanSlice = stopSlice.slice(startPos, endPos + 1);
+    const fallbackBusCoords = buildTrainTrackCoords(bundle, railSegments, spanSlice);
+    if (fallbackBusCoords.length >= 2) {
+      if (forceMuted) contextLines.push(fallbackBusCoords);
+      else busLines.push(fallbackBusCoords);
     }
   }
 

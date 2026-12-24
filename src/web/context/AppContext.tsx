@@ -112,6 +112,8 @@ interface AppContextValue {
   requestLocation: () => void;
   recentSearches: RecentSearch[];
   addRecentSearch: (item: Omit<RecentSearch, 'ts'>) => void;
+  removeRecentSearch: (url: string, dateStr?: string) => void;
+  clearRecentSearches: () => void;
   favorites: FavoriteItem[];
   toggleFavorite: (item: Omit<FavoriteItem, 'ts'>) => void;
   removeFavorite: (id: string) => void;
@@ -631,6 +633,30 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     });
   }, []);
 
+  const removeRecentSearch = useCallback((url: string, dateStr?: string) => {
+    setRecentSearches((prev) => {
+      const next = prev.filter(
+        (x) => !(x.url === url && (x.dateStr ?? '') === (dateStr ?? '')),
+      );
+      try {
+        if (next.length === 0) localStorage.removeItem(RECENT_KEY);
+        else localStorage.setItem(RECENT_KEY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
+
+  const clearRecentSearches = useCallback(() => {
+    setRecentSearches([]);
+    try {
+      localStorage.removeItem(RECENT_KEY);
+    } catch {
+      // ignore
+    }
+  }, []);
+
   const toggleFavorite = useCallback((item: Omit<FavoriteItem, 'ts'>) => {
     setFavorites((prev) => {
       const exists = prev.some((x) => x.id === item.id);
@@ -693,6 +719,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     requestLocation,
     recentSearches,
     addRecentSearch,
+    removeRecentSearch,
+    clearRecentSearches,
     favorites,
     toggleFavorite,
     removeFavorite,

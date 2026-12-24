@@ -57,6 +57,8 @@ export function HomePage() {
     requestLocation,
     recentSearches,
     addRecentSearch,
+    removeRecentSearch,
+    clearRecentSearches,
     favorites,
     removeFavorite,
   } = useApp();
@@ -787,18 +789,44 @@ export function HomePage() {
                 ? `${Number(item.dateStr.slice(8, 10))}.${Number(item.dateStr.slice(5, 7))}.`
                 : null;
               return (
-                <Link
+                <span
                   key={`${item.url}-${item.dateStr ?? ''}`}
-                  to={item.url}
-                  className="px-2.5 py-1 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)] text-xs text-[var(--fg-muted)] hover:text-[var(--fg)] hover:border-[var(--border-strong)]"
+                  className="inline-flex items-stretch rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)] text-xs text-[var(--fg-muted)] overflow-hidden hover:border-[var(--border-strong)]"
                 >
-                  <span>{item.label}</span>
-                  {showDate && shortDate && (
-                    <span className="mono text-[var(--fg-subtle)] ml-1">({shortDate})</span>
-                  )}
-                </Link>
+                  <Link
+                    to={item.url}
+                    className="px-2.5 py-1 hover:text-[var(--fg)] inline-flex items-center"
+                  >
+                    <span>{item.label}</span>
+                    {showDate && shortDate && (
+                      <span className="mono text-[var(--fg-subtle)] ml-1">({shortDate})</span>
+                    )}
+                  </Link>
+                  <button
+                    type="button"
+                    onClick={() => removeRecentSearch(item.url, item.dateStr)}
+                    aria-label={
+                      lang === 'hr'
+                        ? `Ukloni nedavnu pretragu ${item.label}`
+                        : `Remove recent search ${item.label}`
+                    }
+                    title={lang === 'hr' ? 'Ukloni iz nedavnih' : 'Remove from recent'}
+                    className="px-1.5 py-1 text-[var(--fg-subtle)] hover:text-[var(--fg)] cursor-pointer border-l border-[var(--border)]"
+                  >
+                    <X size={11} strokeWidth={2} aria-hidden="true" />
+                  </button>
+                </span>
               );
             })}
+            {recentSearches.length > 1 && (
+              <button
+                type="button"
+                onClick={clearRecentSearches}
+                className="text-[11px] font-medium text-[var(--fg-subtle)] hover:text-[var(--fg)] hover:underline cursor-pointer ml-auto"
+              >
+                {lang === 'hr' ? 'Obriši sve' : 'Clear all'}
+              </button>
+            )}
           </div>
         )}
       </section>

@@ -699,12 +699,23 @@ export function detectIncomingTurnaround(
   const tripA = bundle.trips[tripIndex];
   if (!tripA || tripA.s.length < 2 || snapshot.timeline.length < 2) return null;
 
-  // Hide immediately once our train has official confirmation past its origin station!
+  const liveA = isToday ? liveByTrain[tripA.n] : null;
+  const originDepNotConfirmed = liveA?.liveStatus === 'DEPARTURE_NOT_CONFIRMED';
+  const originDepEst = snapshot.timeline[0].estimatedDepMin;
+
+  // Hide immediately once our train has confirmed departure from origin (and is running)
+  // OR has any official confirmation past its origin station!
+  const confirmedDepartedOrigin = Boolean(
+    isToday &&
+      snapshot.runState === 'running' &&
+      !originDepNotConfirmed &&
+      snapshot.timeline[0].confirmed &&
+      nowMin >= originDepEst,
+  );
   const confirmedPastOrigin =
     isToday && snapshot.timeline.slice(1).some((st) => Boolean(st.confirmed));
-  if (confirmedPastOrigin) return null;
+  if (confirmedDepartedOrigin || confirmedPastOrigin) return null;
 
-  const originDepEst = snapshot.timeline[0].estimatedDepMin;
   if (isToday && nowMin > originDepEst + 25) return null;
 
   const originStopIdx = tripA.s[0];
@@ -714,7 +725,6 @@ export function detectIncomingTurnaround(
   const isMajorHub = MAJOR_HUB_EXCLUDE_JUNCTION.has(normStopName(originStop.name));
   const schedDepA = tripA.d[0];
   const catA = classifyTrainCategory(tripA.n);
-  const liveA = isToday ? liveByTrain[tripA.n] : null;
   const unitCodeA = liveA?.composition?.unitCode?.trim() || null;
 
   const { visitsByStop } = getActiveStopIndex(bundle, dateStr);
@@ -803,7 +813,22 @@ export function detectIncomingTurnaround(
     }
   }
 
-  return best?.info ?? null;
+  if (!best) return null;
+
+  // If the incoming consist already arrived long ago and our train has already departed by schedule
+  // (without DEPARTURE_NOT_CONFIRMED), don't show a stale "arrived HH:MM" card while en route.
+  if (
+    isToday &&
+    snapshot.runState === 'running' &&
+    !originDepNotConfirmed &&
+    best.info.hasArrived &&
+    !best.info.isApproaching &&
+    nowMin >= originDepEst + 3
+  ) {
+    return null;
+  }
+
+  return best.info;
 }
 
 /**

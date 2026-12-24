@@ -1766,6 +1766,16 @@ describe('RAPTOR multi-hop routing & transfer risk', () => {
     expect(turnaround?.originName).toBe('Koprivnica');
     expect(turnaround?.isApproaching).toBe(true);
 
+    // Once 3312 confirms departure from origin Varaždin (even before reaching Čakovec), hide incoming turnaround!
+    const live3312OriginDep = parseHzppLivePayload(
+      { '3312': { TrainNumber: 3312, Station: 'Varaždin', Delay: 5, FinishedAt: null, Status: null } },
+      '2026-12-20T16:17:00Z',
+    )['3312'];
+    const snap3312OriginDep = computeTrainSnapshot(turnBundle, 1, '2026-12-20', 1037, true, [], live3312OriginDep);
+    expect(
+      detectIncomingTurnaround(turnBundle, 1, '2026-12-20', 1037, true, snap3312OriginDep, { '3312': live3312OriginDep }),
+    ).toBeNull();
+
     // Once 3312 confirms Čakovec (past origin!), incoming turnaround vanishes automatically
     const live3312Past = parseHzppLivePayload(
       { '3312': { TrainNumber: 3312, Station: 'Čakovec', Delay: 2, FinishedAt: null, Status: null } },

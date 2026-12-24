@@ -1,4 +1,10 @@
 import {
+  getAlertDelayMinutesForTrain,
+  isAlertActiveOnDateAndTime,
+  isAlertExpiredOnDate,
+  isAlertReplacementBusForTrain,
+} from '../lib/alerts/alertMatcher';
+import {
   buildBusCorridorCacheKey,
   enrichAlertsWithCorridorsAndRoads,
   type BusRouteCacheEntry,
@@ -234,10 +240,19 @@ export async function runAlertsAndRealtimeSync(
           );
         }
 
-        // Record one observation per day per affected corridor/train for 30-day statistics
-        if (a.corridor || a.trainNumbers.length > 0 || a.delayMinutes) {
-          const targets = a.trainNumbers.length > 0 ? a.trainNumbers.slice(0, 8) : [null];
+        // Record one observation per day ONLY for alerts actually active today (never future or expired works!)
+        if (
+          !isAlertExpiredOnDate(a, serviceDate) &&
+          isAlertActiveOnDateAndTime(a, serviceDate) &&
+          (a.corridor || a.trainNumbers.length > 0 || a.delayMinutes)
+        ) {
+          const targets = a.trainNumbers.length > 0 ? a.trainNumbers.slice(0, 12) : [null];
           for (const tn of targets) {
+            const isBusForTarget = tn ? isAlertReplacementBusForTrain(a, tn) : a.isReplacementBus;
+            const delayForTarget = tn ? (getAlertDelayMinutesForTrain(a, tn) ?? 0) : (a.delayMinutes ?? 0);
+            if (a.category === 'daily' && tn && !isBusForTarget && delayForTarget <= 0) {
+              continue;
+            }
             batch.push(
               env.DB.prepare(
                 `INSERT INTO delay_observations (
@@ -257,8 +272,8 @@ export async function runAlertsAndRealtimeSync(
                 serviceDate,
                 tn,
                 a.corridor,
-                a.delayMinutes ?? 0,
-                a.isReplacementBus ? 1 : 0,
+                delayForTarget,
+                isBusForTarget ? 1 : 0,
                 a.title,
                 serviceDate,
                 tn,
@@ -332,9 +347,10 @@ export async function runAlertsAndRealtimeSync(
   if (Object.keys(liveMap).length === 0 && env.ASSETS) {
     try {
       if (!loadedScheduleBundle) {
-        const schedRes = await env.ASSETS.fetch(
-          new Request('https://assets.local/data/schedule.json'),
-        );
+        const schedUrl = originUrl
+          ? new URL('/data/schedule.json', originUrl).toString()
+          : 'https://assets.local/data/schedule.json';
+        const schedRes = await env.ASSETS.fetch(new Request(schedUrl));
         if (schedRes.ok) {
           loadedScheduleBundle = (await schedRes.json()) as ScheduleBundle;
         }

@@ -431,17 +431,28 @@ export function resolveGtfsRtEntitiesToTelemetry(
       ent.lon >= 13 &&
       ent.lon <= 20;
 
+    const prev = out[trainNumber];
+    const mergedDelay = delayMinutes ?? prev?.delayMinutes ?? null;
+    const mergedLat = hasGps ? ent.lat : prev?.lat ?? null;
+    const mergedLon = hasGps ? ent.lon : prev?.lon ?? null;
+    const mergedHasGps = Boolean(hasGps || prev?.isGpsLive);
+    const mergedStopId = confirmedStopId ?? prev?.confirmedStopId ?? null;
+    const mergedStopName = confirmedStopName ?? prev?.confirmedStopName ?? null;
+    const mergedComposition = composition ?? prev?.composition ?? null;
+    const mergedStopUpdates =
+      stopTimeUpdates.length > 0 ? stopTimeUpdates : prev?.stopTimeUpdates ?? [];
+
     out[trainNumber] = {
       trainNumber,
-      delayMinutes,
-      lat: hasGps ? ent.lat : null,
-      lon: hasGps ? ent.lon : null,
-      ...(hasGps ? { isGpsLive: true } : {}),
-      ...(confirmedStopId ? { confirmedStopId } : {}),
-      ...(confirmedStopName ? { confirmedStopName } : {}),
-      ...(composition ? { composition } : {}),
-      ...(stopTimeUpdates.length > 0 ? { stopTimeUpdates } : {}),
-      provenance: hasGps ? 'live_gps' : 'live_gtfs_rt',
+      delayMinutes: mergedDelay,
+      lat: mergedLat,
+      lon: mergedLon,
+      ...(mergedHasGps ? { isGpsLive: true } : {}),
+      ...(mergedStopId ? { confirmedStopId: mergedStopId } : {}),
+      ...(mergedStopName ? { confirmedStopName: mergedStopName } : {}),
+      ...(mergedComposition ? { composition: mergedComposition } : {}),
+      ...(mergedStopUpdates.length > 0 ? { stopTimeUpdates: mergedStopUpdates } : {}),
+      provenance: mergedHasGps ? 'live_gps' : 'live_gtfs_rt',
       updatedAt: nowIso,
     };
   }

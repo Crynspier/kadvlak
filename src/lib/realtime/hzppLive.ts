@@ -1,4 +1,4 @@
-import { isTripActiveOnDate, parseDateStr } from '../transit/calendar';
+import { addDaysToDateStr, isTripActiveOnDate, parseDateStr } from '../transit/calendar';
 import type { LiveTrainTelemetry, ScheduleBundle } from '../transit/types';
 
 export const HZPP_LIVE_DELAYS_URL =
@@ -56,16 +56,6 @@ export function stabilizeSameStationDelay(
   return newDelayMin;
 }
 
-function addDaysToDateStr(dateStr: string, days: number): string {
-  if (days === 0) return dateStr;
-  const [y, m, d] = dateStr.split('-').map(Number);
-  const dt = new Date(Date.UTC(y, m - 1, d + days));
-  const yy = dt.getUTCFullYear();
-  const mm = String(dt.getUTCMonth() + 1).padStart(2, '0');
-  const dd = String(dt.getUTCDate()).padStart(2, '0');
-  return `${yy}-${mm}-${dd}`;
-}
-
 function formatLocalDateTime(dateStr: string, minutesFromMidnight: number): string {
   const dayOffset = Math.floor(minutesFromMidnight / 1440);
   const rem = ((minutesFromMidnight % 1440) + 1440) % 1440;
@@ -75,8 +65,9 @@ function formatLocalDateTime(dateStr: string, minutesFromMidnight: number): stri
 }
 
 /**
- * Selects unique active/nearby trips on `dateStr` (preferring full trips over partial GTFS duplicates)
- * to query HŽPP's public batch delay endpoint (capped at 200 trains, matching prodaja.hzpp.hr).
+ * Selects unique active/nearby trips on `dateStr` (plus yesterday's overnight trips still
+ * running past midnight, preferring full trips over partial GTFS duplicates and prioritizing
+ * currently running trains before upcoming/trailing trains) capped at `maxTrains` (200).
  */
 export function buildActiveHzppTrainQuery(
   bundle: ScheduleBundle,
@@ -84,41 +75,58 @@ export function buildActiveHzppTrainQuery(
   nowMin: number,
   maxTrains = 200,
 ): HzppTrainQueryItem[] {
-  const { dateNum, weekdayBit } = parseDateStr(dateStr);
   const bestByTrain = new Map<
     string,
-    { scoreStops: number; scoreKm: number; item: HzppTrainQueryItem }
+    { priority: number; scoreStops: number; scoreKm: number; item: HzppTrainQueryItem }
   >();
 
-  for (let i = 0; i < bundle.trips.length; i++) {
-    const trip = bundle.trips[i];
-    if (!isTripActiveOnDate(trip, dateNum, weekdayBit)) continue;
-    const start = trip.d[0];
-    const end = trip.a[trip.a.length - 1];
-    // Include trains departing within 20 min, currently running, or delayed up to +180 min
-    if (nowMin < start - 20 || nowMin > end + 180) continue;
+  const collectForServiceDate = (svcDate: string, effNowMin: number, overnightOnly: boolean) => {
+    const { dateNum, weekdayBit } = parseDateStr(svcDate);
+    for (let i = 0; i < bundle.trips.length; i++) {
+      const trip = bundle.trips[i];
+      if (!isTripActiveOnDate(trip, dateNum, weekdayBit)) continue;
+      const start = trip.d[0];
+      const end = trip.a[trip.a.length - 1];
+      if (overnightOnly && end < 1440) continue;
+      // Include trains departing within 20 min, currently running, or delayed up to +180 min
+      if (effNowMin < start - 20 || effNowMin > end + 180) continue;
 
-    const prev = bestByTrain.get(trip.n);
-    if (
-      prev &&
-      (prev.scoreStops > trip.s.length ||
-        (prev.scoreStops === trip.s.length && prev.scoreKm >= trip.km))
-    ) {
-      continue;
+      const isCurrentlyRunning = effNowMin >= start && effNowMin <= end + 45;
+      const priority = isCurrentlyRunning ? 0 : effNowMin < start ? 1 : 2;
+
+      const prev = bestByTrain.get(trip.n);
+      if (prev) {
+        if (prev.priority < priority) continue;
+        if (
+          prev.priority === priority &&
+          (prev.scoreStops > trip.s.length ||
+            (prev.scoreStops === trip.s.length && prev.scoreKm >= trip.km))
+        ) {
+          continue;
+        }
+      }
+
+      bestByTrain.set(trip.n, {
+        priority,
+        scoreStops: trip.s.length,
+        scoreKm: trip.km,
+        item: {
+          trainNumber: trip.n,
+          departureDateTime: formatLocalDateTime(svcDate, start),
+          arrivalDateTime: formatLocalDateTime(svcDate, end),
+        },
+      });
     }
+  };
 
-    bestByTrain.set(trip.n, {
-      scoreStops: trip.s.length,
-      scoreKm: trip.km,
-      item: {
-        trainNumber: trip.n,
-        departureDateTime: formatLocalDateTime(dateStr, start),
-        arrivalDateTime: formatLocalDateTime(dateStr, end),
-      },
-    });
+  // Include yesterday's overnight trips that are still running after 00:00
+  if (nowMin < 780) {
+    collectForServiceDate(addDaysToDateStr(dateStr, -1), nowMin + 1440, true);
   }
+  collectForServiceDate(dateStr, nowMin, false);
 
   return Array.from(bestByTrain.values())
+    .sort((a, b) => a.priority - b.priority || b.scoreStops - a.scoreStops)
     .slice(0, maxTrains)
     .map((x) => x.item);
 }

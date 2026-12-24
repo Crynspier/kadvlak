@@ -10,7 +10,7 @@ import {
 } from '../lib/realtime/hzppLive';
 import { getDayTypeForDateStr } from '../lib/realtime/learning';
 import { createRealtimeProvider } from '../lib/realtime/provider';
-import { getZagrebNow } from '../lib/transit/calendar';
+import { addDaysToDateStr, getZagrebNow } from '../lib/transit/calendar';
 import { deserializeBusRouteFromStorage } from '../lib/transit/polyline';
 import { findTripForTrainOnDate } from '../lib/transit/position';
 import type {
@@ -269,13 +269,30 @@ async function getCachedLiveTelemetry(
         ? await loadTodayConfirmedTrailsFromD1(env.DB, clock.dateStr)
         : {};
       const b = bundleForLearning ?? (await getWorkerScheduleBundle(env, originUrl));
+      const prevDateStr = addDaysToDateStr(clock.dateStr, -1);
       for (const [tn, item] of Object.entries(live)) {
         const existingTrail: Record<string, ConfirmedStopRecord> = {
           ...(dbTrails[tn] ?? {}),
           ...(cachedTrailsByTrain[tn] ?? {}),
         };
         if (b && item.confirmedStopName && item.delayMinutes !== null) {
-          const m = findTripForTrainOnDate(b, tn, clock.dateStr);
+          let m = findTripForTrainOnDate(b, tn, clock.dateStr);
+          let effNowMin = clock.minutesOfDay;
+          if (clock.minutesOfDay < 780) {
+            const prevM = findTripForTrainOnDate(b, tn, prevDateStr);
+            if (
+              prevM &&
+              prevM.activeToday &&
+              prevM.trip.a[prevM.trip.a.length - 1] >= 1440 &&
+              clock.minutesOfDay + 1440 <= prevM.trip.a[prevM.trip.a.length - 1] + 180
+            ) {
+              const todayStart = m && m.activeToday ? m.trip.d[0] : Infinity;
+              if (clock.minutesOfDay < todayStart - 30) {
+                m = prevM;
+                effNowMin = clock.minutesOfDay + 1440;
+              }
+            }
+          }
           if (m && m.activeToday) {
             const matched = matchHzppStationToStop(item.confirmedStopName, b, m.trip.s);
             if (matched && matched.tripPos >= 0) {
@@ -284,13 +301,13 @@ async function getCachedLiveTelemetry(
                 prevRec?.delayMin,
                 item.delayMinutes,
                 m.trip.d[matched.tripPos],
-                clock.minutesOfDay,
+                effNowMin,
               );
               if (stabilizedDelay !== null) {
                 item.delayMinutes = stabilizedDelay;
                 existingTrail[matched.stopId] = {
                   delayMin: stabilizedDelay,
-                  observedMin: prevRec?.observedMin ?? clock.minutesOfDay,
+                  observedMin: prevRec?.observedMin ?? effNowMin,
                 };
               }
             }
@@ -309,7 +326,9 @@ async function getCachedLiveTelemetry(
       provider: providerName,
       fetchedAtMs: Date.now(),
     };
-    cachedLiveSnapshot = snap;
+    if (Object.keys(live).length > 0) {
+      cachedLiveSnapshot = snap;
+    }
 
     // Record station transitions & daily delay profiles asynchronously without adding latency to /api/live
     if (env.DB && Object.keys(live).length > 0 && executionCtx) {
@@ -530,17 +549,18 @@ app.get('/api/live', async (c) => {
     ctx = undefined;
   }
   const snap = await getCachedLiveTelemetry(c.env, force, c.req.url, ctx);
+  const liveCount = Object.keys(snap.live).length;
   return c.json(
     {
       provider: snap.provider,
       realtimeEnabled: true,
       updatedAt: snap.updatedAt,
-      count: Object.keys(snap.live).length,
+      count: liveCount,
       live: snap.live,
     },
     200,
     {
-      'Cache-Control': force ? 'no-cache' : 'public, max-age=45, s-maxage=45',
+      'Cache-Control': force || liveCount === 0 ? 'no-store' : 'public, max-age=45, s-maxage=45',
     },
   );
 });
@@ -559,8 +579,16 @@ app.get('/api/learned', async (c) => {
   }
 
   const bundle = await loadLearnedProfilesFromD1(c.env.DB, dayType);
-  cachedLearnedByDayType.set(dayType, { bundle, fetchedAtMs: nowMs });
-  return c.json(bundle, 200, { 'Cache-Control': 'public, max-age=1800, s-maxage=1800' });
+  const hasData =
+    bundle.updatedAt !== null ||
+    Object.keys(bundle.segments).length > 0 ||
+    Object.keys(bundle.trains).length > 0;
+  if (hasData) {
+    cachedLearnedByDayType.set(dayType, { bundle, fetchedAtMs: nowMs });
+  }
+  return c.json(bundle, 200, {
+    'Cache-Control': hasData ? 'public, max-age=1800, s-maxage=1800' : 'no-store',
+  });
 });
 
 app.get('/api/alerts', async (c) => {
@@ -622,7 +650,10 @@ app.get('/api/alerts', async (c) => {
       });
       if (res.ok) {
         updatedAt = new Date().toISOString();
-        alerts = parseHzppInfoHtml(await res.text(), url, updatedAt);
+        const todayStr = getZagrebNow().dateStr;
+        alerts = parseHzppInfoHtml(await res.text(), url, updatedAt).filter(
+          (a) => !isAlertExpiredOnDate(a, todayStr),
+        );
         revalidating = false;
       }
     } catch {
@@ -633,7 +664,7 @@ app.get('/api/alerts', async (c) => {
   return c.json(
     { alerts, updatedAt, ...(revalidating ? { revalidating: true } : {}) },
     200,
-    { 'Cache-Control': revalidating ? 'no-cache' : 'public, max-age=60' },
+    { 'Cache-Control': revalidating || updatedAt === null ? 'no-store' : 'public, max-age=60' },
   );
 });
 
@@ -658,7 +689,8 @@ app.post('/api/refresh', async (c) => {
         const ageMs = Date.now() - new Date(meta.updated_at).getTime();
         if (ageMs < 90_000) {
           const res = await c.env.DB.prepare(
-            'SELECT * FROM service_alerts WHERE active = 1 ORDER BY last_seen_at DESC',
+            `SELECT * FROM service_alerts WHERE active = 1
+             ORDER BY CASE category WHEN 'disruption' THEN 0 WHEN 'daily' THEN 1 ELSE 2 END, last_seen_at DESC`,
           ).all();
           const todayStr = getZagrebNow().dateStr;
           const alerts = (res.results ?? [])
@@ -696,7 +728,8 @@ app.post('/api/refresh', async (c) => {
   if (c.env.DB) {
     try {
       const res = await c.env.DB.prepare(
-        'SELECT * FROM service_alerts WHERE active = 1 ORDER BY last_seen_at DESC',
+        `SELECT * FROM service_alerts WHERE active = 1
+         ORDER BY CASE category WHEN 'disruption' THEN 0 WHEN 'daily' THEN 1 ELSE 2 END, last_seen_at DESC`,
       ).all();
       const todayStr = getZagrebNow().dateStr;
       alerts = (res.results ?? [])
@@ -799,7 +832,7 @@ app.get('/api/stats/train/:trainNumber', async (c) => {
       const summary = await c.env.DB.prepare(
         `SELECT
           COUNT(*) AS observations,
-          SUM(is_replacement_bus) AS bus_days,
+          COUNT(DISTINCT CASE WHEN is_replacement_bus = 1 THEN service_date END) AS bus_days,
           ROUND(AVG(CASE WHEN delay_minutes > 0 THEN delay_minutes END), 1) AS avg_delay,
           MAX(delay_minutes) AS max_delay
         FROM delay_observations

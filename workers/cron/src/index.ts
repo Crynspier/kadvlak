@@ -28,12 +28,8 @@ export default {
     const base = (env.KADVLAK_BASE_URL || DEFAULT_BASE_URL).replace(/\/+$/, '');
 
     if (controller.cron === '*/15 * * * *') {
-      ctx.waitUntil(
-        Promise.allSettled([
-          pingEndpoint(`${base}/api/refresh`, 'POST'),
-          pingEndpoint(`${base}/api/live`, 'GET'),
-        ]),
-      );
+      // Every 15 min: sync HŽPP alerts (the */2 * * * * cron handles /api/live without racing!)
+      ctx.waitUntil(pingEndpoint(`${base}/api/refresh`, 'POST'));
       return;
     }
 

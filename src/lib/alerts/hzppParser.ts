@@ -16,19 +16,20 @@ function decodeHtmlEntities(text: string): string {
     .trim();
 }
 
-function stripTagsToParagraphs(html: string, preserveIntroLines = false): string[] {
+function stripTagsToParagraphs(html: string): string[] {
   const cleaned = html
     .replace(/<script[\s\S]*?<\/script>/gi, ' ')
     .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<footer[\s\S]*$/i, ' ')
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<\/(p|div|li|tr|h[1-6])>/gi, '\n')
-    .replace(/<[^>]+>/g, ' ');
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/<[^>]*$/, ' ');
 
   return cleaned
     .split('\n')
     .map((line) => decodeHtmlEntities(line))
     .filter((line) => line.length >= 12)
-    .filter((line) => preserveIntroLines || !/:\s*$/.test(line))
     .filter((line) => !/^(ovdje pogledajte|više informacija|preuzmite)/i.test(line));
 }
 
@@ -50,7 +51,7 @@ export function extractTrainNumbers(text: string, paragraphs: string[] = []): st
     const nums = m[1].match(/\b\d{3,5}\b/g);
     if (nums) {
       for (const n of nums) {
-        if (Number(n) >= 100 && Number(n) <= 99999 && !/^202\d$/.test(n)) {
+        if (Number(n) >= 100 && Number(n) <= 99999) {
           found.add(n);
         }
       }
@@ -63,7 +64,7 @@ export function extractTrainNumbers(text: string, paragraphs: string[] = []): st
     const lm = p.match(lineStartTrain);
     if (lm) {
       const n = lm[1];
-      if (Number(n) >= 100 && Number(n) <= 99999 && !/^202\d$/.test(n)) {
+      if (Number(n) >= 100 && Number(n) <= 99999) {
         found.add(n);
       }
     }
@@ -87,7 +88,7 @@ export function extractDelayMinutes(text: string): number | null {
 
 export function extractTimeWindow(text: string): string | null {
   const m = text.match(
-    /od\s+(\d{1,2})[.:](\d{2})\s*(?:sati\s*)?do\s+(\d{1,2})[.:](\d{2})\s*sati/i,
+    /od\s+(\d{1,2})[.:](\d{2})\s*(?:sat[ai]?\s*)?do\s+(\d{1,2})[.:](\d{2})(?:\s*sat[ai]?)?\b/i,
   );
   if (!m) return null;
   const h1 = m[1].padStart(2, '0');
@@ -149,16 +150,65 @@ function cleanNoticeLine(raw: string): string {
 
 function buildStructuredChanges(paragraphs: string[], isDaily: boolean): string[] {
   const items: string[] = [];
-  const maxItems = isDaily ? 24 : 8;
+  const maxItems = isDaily ? 24 : 10;
 
   if (!isDaily) {
+    let activeColonIntro: string | null = null;
+    let groupedTrainLines: string[] = [];
+    const flushWorksGroup = () => {
+      if (activeColonIntro && groupedTrainLines.length > 0) {
+        const merged = `${activeColonIntro} ${groupedTrainLines.join('; ')}`;
+        items.push(merged.length > 900 ? `${merged.slice(0, 897).trimEnd()}…` : merged);
+      } else if (activeColonIntro && activeColonIntro.length >= 25) {
+        items.push(
+          activeColonIntro.length > 420
+            ? `${activeColonIntro.slice(0, 417).trimEnd()}…`
+            : activeColonIntro,
+        );
+      }
+      activeColonIntro = null;
+      groupedTrainLines = [];
+    };
+
     for (const p of paragraphs) {
+      if (
+        /^(?:mjesta\s+zaustavljanja\s+autobusa|hž\s+putnički|o\s+nama|pravila\s+privatnosti|međunarodni\s+promet)/i.test(
+          p,
+        ) ||
+        /060\s*333\s*444|informacije@hzpp\.hr/i.test(p)
+      ) {
+        flushWorksGroup();
+        if (/^mjesta\s+zaustavljanja\s+autobusa/i.test(p)) continue;
+        break;
+      }
       const cleaned = cleanNoticeLine(p);
       if (cleaned.length < 15) continue;
+
+      if (/:\s*$/.test(cleaned)) {
+        if (/^(?:kolodvor|stajalište|stajaliste)\b/i.test(cleaned)) {
+          flushWorksGroup();
+          items.push(cleaned);
+          if (items.length >= maxItems) break;
+          continue;
+        }
+        flushWorksGroup();
+        activeColonIntro = cleaned;
+        continue;
+      }
+
+      const isTrainScheduleBullet =
+        /^(?:vlak\s+)?\d{3,5}\s+[A-ZČĆŽŠĐ]/i.test(cleaned) && cleaned.length <= 140;
+      if (activeColonIntro && isTrainScheduleBullet) {
+        groupedTrainLines.push(cleaned);
+        continue;
+      }
+
+      flushWorksGroup();
       items.push(cleaned.length > 420 ? `${cleaned.slice(0, 417).trimEnd()}…` : cleaned);
       if (items.length >= maxItems) break;
     }
-    return items;
+    flushWorksGroup();
+    return items.slice(0, maxItems);
   }
 
   let activeColonIntro: string | null = null;
@@ -167,8 +217,18 @@ function buildStructuredChanges(paragraphs: string[], isDaily: boolean): string[
 
   const flushGrouped = () => {
     if (activeColonIntro && groupedTrainLines.length > 0) {
-      const merged = `${activeColonIntro} ${groupedTrainLines.join('; ')}`;
-      items.push(merged.length > 460 ? `${merged.slice(0, 457).trimEnd()}…` : merged);
+      // Split large train lists into chunks so no train number is ever truncated away
+      let current = `${activeColonIntro} ${groupedTrainLines[0]}`;
+      for (let idx = 1; idx < groupedTrainLines.length; idx++) {
+        const nextLine = groupedTrainLines[idx];
+        if (current.length + nextLine.length + 2 <= 460) {
+          current = `${current}; ${nextLine}`;
+        } else {
+          items.push(current);
+          current = `${activeColonIntro} ${nextLine}`;
+        }
+      }
+      items.push(current);
     }
     activeColonIntro = null;
     groupedTrainLines = [];
@@ -177,7 +237,7 @@ function buildStructuredChanges(paragraphs: string[], isDaily: boolean): string[
   for (const p of paragraphs) {
     // Stop before HŽPP contact/international boilerplate footer inside daily notice
     if (
-      /^međunarodni\s+promet$/i.test(p) ||
+      /^(?:međunarodni\s+promet|hž\s+putnički|o\s+nama|pravila\s+privatnosti)$/i.test(p) ||
       /informacije\s+možete\s+dobiti|060\s*333\s*444|informacije@hzpp\.hr/i.test(p)
     ) {
       flushGrouped();
@@ -202,8 +262,9 @@ function buildStructuredChanges(paragraphs: string[], isDaily: boolean): string[
       continue;
     }
 
-    // Train-schedule bullet directly following a ":" intro (e.g. "5826 Šibenik 14.27 - Perković 14.56")
-    const isShortTrainBullet = /^\d{3,5}\s+[A-ZČĆŽŠĐ]/.test(cleaned) && cleaned.length <= 120;
+    // Train-schedule bullet directly following a ":" intro (e.g. "5826 Šibenik 14.27 - Perković 14.56" or "vlak 971...")
+    const isShortTrainBullet =
+      /^(?:vlak\s+)?\d{3,5}\s+[A-ZČĆŽŠĐ]/i.test(cleaned) && cleaned.length <= 140;
     if (activeColonIntro && isShortTrainBullet) {
       groupedTrainLines.push(cleaned);
       continue;
@@ -240,7 +301,10 @@ function buildStructuredChanges(paragraphs: string[], isDaily: boolean): string[
 function extractBusStopLocations(htmlBlock: string): string[] {
   const idx = htmlBlock.search(/mjesta\s+zaustavljanja\s+autobusa/i);
   if (idx < 0) return [];
-  const tail = htmlBlock.slice(idx, idx + 7000);
+  const tail = htmlBlock
+    .slice(idx, idx + 7000)
+    .replace(/<footer[\s\S]*$/i, '')
+    .replace(/<[^>]*$/, '');
   const rawLines = tail
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<\/(p|li|div|tr)>/gi, '\n')
@@ -252,7 +316,7 @@ function extractBusStopLocations(htmlBlock: string): string[] {
   const stops: string[] = [];
   for (const line of rawLines.slice(1)) {
     if (
-      /^(ispričavamo|zbog posebne|ovdje pogledajte|ovdje možete|putnici|međunarodni promet|detaljnije|više informacija|\{\{|"stations)/i.test(
+      /^(ispričavamo|zbog posebne|ovdje pogledajte|ovdje možete|putnici|međunarodni promet|detaljnije|više informacija|hž\s+putnički|o\s+nama|zapošljavanje|planovi\s+i\s+izvještaji|javna\s+nabava|pravila\s+privatnosti|©|\{\{|"stations)/i.test(
         line,
       )
     ) {
@@ -265,7 +329,7 @@ function extractBusStopLocations(htmlBlock: string): string[] {
     if (isStopEntry) {
       stops.push(line);
       if (stops.length >= 35) break;
-    } else if (stops.length > 0 && line.length <= 80 && !/[{}[\]"]/.test(line)) {
+    } else if (stops.length > 0 && line.length <= 80 && !/[{}[\]"<>]/.test(line)) {
       // Join soft-wrapped continuation words (e.g. "prijelaza", "kućnog broja 46)") onto previous stop line
       stops[stops.length - 1] = `${stops[stops.length - 1]} ${line}`.trim();
     }
@@ -335,10 +399,15 @@ export function parseHzppInfoHtml(
     }
 
     const nextStart =
-      i + 1 < headings.length ? headings[i + 1].start : Math.min(html.length, h.end + 6000);
+      i + 1 < headings.length ? headings[i + 1].start : Math.min(html.length, h.end + 8000);
     const isDailyHeading = lower.includes('dnevne obavijesti');
-    const rawBody = html.slice(h.end, Math.min(nextStart, h.end + (isDailyHeading ? 12000 : 8000)));
-    const paragraphs = stripTagsToParagraphs(rawBody, isDailyHeading);
+    let rawBody = html.slice(h.end, Math.min(nextStart, h.end + (isDailyHeading ? 12000 : 8000)));
+    // Trim global website footer if this is the final alert before <footer>
+    const footerCut = rawBody.search(/<footer\b|HŽ\s+Putnički\s+prijevoz\s+društvo\s+s\s+ograničenom/i);
+    if (footerCut >= 0) {
+      rawBody = rawBody.slice(0, footerCut);
+    }
+    const paragraphs = stripTagsToParagraphs(rawBody);
     const bodyText = paragraphs.join(' ');
     const combined = `${h.title} ${bodyText}`;
     const category: ServiceAlert['category'] =

@@ -10,7 +10,7 @@ import {
   TRAIN_EWMA_ALPHA,
   updateWinsorizedEwma,
 } from '../lib/realtime/learning';
-import { classifyTrainCategory, getZagrebNow } from '../lib/transit/calendar';
+import { addDaysToDateStr, classifyTrainCategory, getZagrebNow } from '../lib/transit/calendar';
 import { findTripForTrainOnDate } from '../lib/transit/position';
 import type {
   ConfirmedStopRecord,
@@ -282,11 +282,13 @@ export async function recordLiveTransitionsToD1(
     fromStopId: string;
     toStopId: string;
     category: TrainCategory;
+    dayType: DayTypeBucket;
     rawDelta: number;
   }
   interface PendingTrainObservation {
     profileKey: string;
     trainNumber: string;
+    dayType: DayTypeBucket;
     delayMin: number;
   }
 
@@ -295,9 +297,32 @@ export async function recordLiveTransitionsToD1(
   const stateUpserts: D1PreparedStatement[] = [];
   const delayInserts: D1PreparedStatement[] = [];
 
+  const nowMinOfDay = getZagrebNow(new Date(nowIso)).minutesOfDay;
+  const prevServiceDate = addDaysToDateStr(serviceDate, -1);
+
   for (const item of items) {
     if (item.delayMinutes === null && !item.confirmedStopName) continue;
-    const match = findTripForTrainOnDate(bundle, item.trainNumber, serviceDate);
+
+    // Overnight trains crossing midnight belong to yesterday's service_date while running past 00:00
+    let effectiveServiceDate = serviceDate;
+    let effectiveNowMin = nowMinOfDay;
+    let match = findTripForTrainOnDate(bundle, item.trainNumber, serviceDate);
+    if (nowMinOfDay < 780) {
+      const prevMatch = findTripForTrainOnDate(bundle, item.trainNumber, prevServiceDate);
+      if (
+        prevMatch &&
+        prevMatch.activeToday &&
+        prevMatch.trip.a[prevMatch.trip.a.length - 1] >= 1440 &&
+        nowMinOfDay + 1440 <= prevMatch.trip.a[prevMatch.trip.a.length - 1] + 180
+      ) {
+        const todayStart = match && match.activeToday ? match.trip.d[0] : Infinity;
+        if (nowMinOfDay < todayStart - 30) {
+          match = prevMatch;
+          effectiveServiceDate = prevServiceDate;
+          effectiveNowMin = nowMinOfDay + 1440;
+        }
+      }
+    }
     if (!match || !match.activeToday) continue;
 
     const matchedStop = item.confirmedStopName
@@ -307,9 +332,8 @@ export async function recordLiveTransitionsToD1(
     const currStopName = item.confirmedStopName ?? matchedStop?.stopName ?? null;
     const currTripPos = matchedStop && matchedStop.tripPos >= 0 ? matchedStop.tripPos : null;
     const prev = prevByTrain.get(item.trainNumber);
-    const sameDay = prev?.service_date === serviceDate;
+    const sameDay = prev?.service_date === effectiveServiceDate;
     const trail = sameDay ? parseConfirmedStopsJson(prev?.confirmed_stops_json) : {};
-    const nowMinOfDay = getZagrebNow(new Date(nowIso)).minutesOfDay;
     const prevSameStopDelay =
       currStopId && trail[currStopId]
         ? trail[currStopId].delayMin
@@ -322,7 +346,7 @@ export async function recordLiveTransitionsToD1(
             prevSameStopDelay,
             item.delayMinutes,
             match.trip.d[currTripPos],
-            nowMinOfDay,
+            effectiveNowMin,
           )
         : item.delayMinutes;
     const hadStopInTrail = Boolean(currStopId && trail[currStopId] !== undefined);
@@ -341,11 +365,11 @@ export async function recordLiveTransitionsToD1(
 
     if (currStopId && currDelay !== null) {
       const existingRec = trail[currStopId];
-      const obsMin =
-        existingRec?.observedMin ?? getZagrebNow(new Date(nowIso)).minutesOfDay;
+      const obsMin = existingRec?.observedMin ?? effectiveNowMin;
       trail[currStopId] = { delayMin: currDelay, observedMin: obsMin };
     }
     const nextConfirmedStopsJson = serializeConfirmedStopsJson(trail);
+    const effectiveDayType = getDayTypeForDateStr(effectiveServiceDate);
 
     // Detect a valid forward station-to-station transition on the same service day
     if (
@@ -371,12 +395,13 @@ export async function recordLiveTransitionsToD1(
         );
         const rawDelta = currDelay - baselineDelayB;
         const category = classifyTrainCategory(match.trip.n);
-        const segKey = buildSegmentDbKey(prev.last_stop_id, currStopId, category, dayType);
+        const segKey = buildSegmentDbKey(prev.last_stop_id, currStopId, category, effectiveDayType);
         pendingSegs.push({
           segKey,
           fromStopId: prev.last_stop_id,
           toStopId: currStopId,
           category,
+          dayType: effectiveDayType,
           rawDelta,
         });
       }
@@ -391,13 +416,14 @@ export async function recordLiveTransitionsToD1(
     if (nextProfileLogged === 0 && currDelay !== null && currStopName && reachedMidTrip) {
       nextProfileLogged = 1;
       pendingTrains.push({
-        profileKey: buildTrainDbKey(item.trainNumber, dayType),
+        profileKey: buildTrainDbKey(item.trainNumber, effectiveDayType),
         trainNumber: item.trainNumber,
+        dayType: effectiveDayType,
         delayMin: currDelay,
       });
     }
 
-    // Log significant live delays into delay_observations at most once per +3 min step per day
+    // Log significant live delays into delay_observations at most once per +3 min step per day (deduped against concurrent runs)
     let nextMaxDelayLogged = sameDay && prev ? prev.max_delay_logged : -999;
     if (
       currDelay !== null &&
@@ -417,9 +443,27 @@ export async function recordLiveTransitionsToD1(
             `INSERT INTO delay_observations (
               observed_at, service_date, train_number, corridor,
               delay_minutes, is_replacement_bus, source, note
-            ) VALUES (?, ?, ?, ?, ?, 0, 'hzpp_live', ?)`,
+            )
+            SELECT ?, ?, ?, ?, ?, 0, 'hzpp_live', ?
+            WHERE NOT EXISTS (
+              SELECT 1 FROM delay_observations
+              WHERE service_date = ?
+                AND train_number = ?
+                AND delay_minutes = ?
+                AND source = 'hzpp_live'
+            )`,
           )
-          .bind(nowIso, serviceDate, item.trainNumber, corridor, currDelay, note),
+          .bind(
+            nowIso,
+            effectiveServiceDate,
+            item.trainNumber,
+            corridor,
+            currDelay,
+            note,
+            effectiveServiceDate,
+            item.trainNumber,
+            currDelay,
+          ),
       );
     }
 
@@ -444,7 +488,7 @@ export async function recordLiveTransitionsToD1(
         )
         .bind(
           item.trainNumber,
-          serviceDate,
+          effectiveServiceDate,
           currStopId,
           currStopName,
           currTripPos,
@@ -457,149 +501,170 @@ export async function recordLiveTransitionsToD1(
     );
   }
 
-  // 3. Fold pending segment observations into learned_segment_profiles
+  // 3. Fold pending segment observations into learned_segment_profiles (chunked <= 80 params; NEVER overwrite on read error!)
   const segUpserts: D1PreparedStatement[] = [];
   if (pendingSegs.length > 0) {
     const segKeys = [...new Set(pendingSegs.map((s) => s.segKey))];
     const existingSegs = new Map<string, ExistingSegRow>();
+    let segReadOk = true;
     try {
-      const placeholders = segKeys.map(() => '?').join(',');
-      const res = await db
-        .prepare(
-          `SELECT segment_key, ewma_delta_min, sample_count
-           FROM learned_segment_profiles
-           WHERE segment_key IN (${placeholders})`,
-        )
-        .bind(...segKeys)
-        .all();
-      for (const r of res.results ?? []) {
-        const row = r as unknown as ExistingSegRow;
-        existingSegs.set(row.segment_key, row);
+      for (let offset = 0; offset < segKeys.length; offset += 80) {
+        const chunk = segKeys.slice(offset, offset + 80);
+        const placeholders = chunk.map(() => '?').join(',');
+        const res = await db
+          .prepare(
+            `SELECT segment_key, ewma_delta_min, sample_count
+             FROM learned_segment_profiles
+             WHERE segment_key IN (${placeholders})`,
+          )
+          .bind(...chunk)
+          .all();
+        for (const r of res.results ?? []) {
+          const row = r as unknown as ExistingSegRow;
+          existingSegs.set(row.segment_key, row);
+        }
       }
     } catch {
-      // Proceed cleanly
+      segReadOk = false;
     }
 
-    for (const obs of pendingSegs) {
-      const prev = existingSegs.get(obs.segKey);
-      const upd = updateWinsorizedEwma(
-        prev?.ewma_delta_min ?? 0,
-        prev?.sample_count ?? 0,
-        obs.rawDelta,
-        {
-          hardMin: -15,
-          hardMax: 45,
-          clampMin: -6,
-          clampMax: 18,
-          alpha: SEGMENT_EWMA_ALPHA,
-        },
-      );
-      if (!upd.accepted) continue;
-      existingSegs.set(obs.segKey, {
-        segment_key: obs.segKey,
-        ewma_delta_min: upd.nextValue,
-        sample_count: upd.nextCount,
-      });
-      segUpserts.push(
-        db
-          .prepare(
-            `INSERT INTO learned_segment_profiles (
-              segment_key, from_stop_id, to_stop_id, category, day_type,
-              ewma_delta_min, sample_count, last_delta_min, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(segment_key) DO UPDATE SET
-              ewma_delta_min = excluded.ewma_delta_min,
-              sample_count = excluded.sample_count,
-              last_delta_min = excluded.last_delta_min,
-              updated_at = excluded.updated_at`,
-          )
-          .bind(
-            obs.segKey,
-            obs.fromStopId,
-            obs.toStopId,
-            obs.category,
-            dayType,
-            upd.nextValue,
-            upd.nextCount,
-            upd.clampedSample,
-            nowIso,
-          ),
-      );
+    if (segReadOk) {
+      for (const obs of pendingSegs) {
+        const prev = existingSegs.get(obs.segKey);
+        const upd = updateWinsorizedEwma(
+          prev?.ewma_delta_min ?? 0,
+          prev?.sample_count ?? 0,
+          obs.rawDelta,
+          {
+            hardMin: -15,
+            hardMax: 45,
+            clampMin: -6,
+            clampMax: 18,
+            alpha: SEGMENT_EWMA_ALPHA,
+          },
+        );
+        if (!upd.accepted) continue;
+        existingSegs.set(obs.segKey, {
+          segment_key: obs.segKey,
+          ewma_delta_min: upd.nextValue,
+          sample_count: upd.nextCount,
+        });
+        segUpserts.push(
+          db
+            .prepare(
+              `INSERT INTO learned_segment_profiles (
+                segment_key, from_stop_id, to_stop_id, category, day_type,
+                ewma_delta_min, sample_count, last_delta_min, updated_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+              ON CONFLICT(segment_key) DO UPDATE SET
+                ewma_delta_min = excluded.ewma_delta_min,
+                sample_count = excluded.sample_count,
+                last_delta_min = excluded.last_delta_min,
+                updated_at = excluded.updated_at`,
+            )
+            .bind(
+              obs.segKey,
+              obs.fromStopId,
+              obs.toStopId,
+              obs.category,
+              obs.dayType,
+              upd.nextValue,
+              upd.nextCount,
+              upd.clampedSample,
+              nowIso,
+            ),
+        );
+      }
     }
   }
 
-  // 4. Fold pending daily train delay profiles into learned_train_profiles
+  // 4. Fold pending daily train delay profiles into learned_train_profiles (chunked <= 80 params; NEVER overwrite on read error!)
   const trainUpserts: D1PreparedStatement[] = [];
   if (pendingTrains.length > 0) {
     const profKeys = [...new Set(pendingTrains.map((t) => t.profileKey))];
     const existingTrains = new Map<string, ExistingTrainProfileRow>();
+    let trainReadOk = true;
     try {
-      const placeholders = profKeys.map(() => '?').join(',');
-      const res = await db
-        .prepare(
-          `SELECT profile_key, ewma_delay_min, sample_count,
-                  on_time_count, late_count, early_count, max_delay_min
-           FROM learned_train_profiles
-           WHERE profile_key IN (${placeholders})`,
-        )
-        .bind(...profKeys)
-        .all();
-      for (const r of res.results ?? []) {
-        const row = r as unknown as ExistingTrainProfileRow;
-        existingTrains.set(row.profile_key, row);
+      for (let offset = 0; offset < profKeys.length; offset += 80) {
+        const chunk = profKeys.slice(offset, offset + 80);
+        const placeholders = chunk.map(() => '?').join(',');
+        const res = await db
+          .prepare(
+            `SELECT profile_key, ewma_delay_min, sample_count,
+                    on_time_count, late_count, early_count, max_delay_min
+             FROM learned_train_profiles
+             WHERE profile_key IN (${placeholders})`,
+          )
+          .bind(...chunk)
+          .all();
+        for (const r of res.results ?? []) {
+          const row = r as unknown as ExistingTrainProfileRow;
+          existingTrains.set(row.profile_key, row);
+        }
       }
     } catch {
-      // Proceed cleanly
+      trainReadOk = false;
     }
 
-    for (const obs of pendingTrains) {
-      const prev = existingTrains.get(obs.profileKey);
-      const upd = updateWinsorizedEwma(
-        prev?.ewma_delay_min ?? 0,
-        prev?.sample_count ?? 0,
-        obs.delayMin,
-        {
-          hardMin: -15,
-          hardMax: 90,
-          clampMin: -8,
-          clampMax: 30,
-          alpha: TRAIN_EWMA_ALPHA,
-        },
-      );
-      if (!upd.accepted) continue;
-      const onTime = (prev?.on_time_count ?? 0) + (obs.delayMin === 0 ? 1 : 0);
-      const late = (prev?.late_count ?? 0) + (obs.delayMin > 0 ? 1 : 0);
-      const early = (prev?.early_count ?? 0) + (obs.delayMin < 0 ? 1 : 0);
-      const maxDelay = Math.max(prev?.max_delay_min ?? 0, obs.delayMin);
-      trainUpserts.push(
-        db
-          .prepare(
-            `INSERT INTO learned_train_profiles (
-              profile_key, train_number, day_type, ewma_delay_min, sample_count,
-              on_time_count, late_count, early_count, max_delay_min, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(profile_key) DO UPDATE SET
-              ewma_delay_min = excluded.ewma_delay_min,
-              sample_count = excluded.sample_count,
-              on_time_count = excluded.on_time_count,
-              late_count = excluded.late_count,
-              early_count = excluded.early_count,
-              max_delay_min = excluded.max_delay_min,
-              updated_at = excluded.updated_at`,
-          )
-          .bind(
-            obs.profileKey,
-            obs.trainNumber,
-            dayType,
-            upd.nextValue,
-            upd.nextCount,
-            onTime,
-            late,
-            early,
-            maxDelay,
-            nowIso,
-          ),
-      );
+    if (trainReadOk) {
+      for (const obs of pendingTrains) {
+        const prev = existingTrains.get(obs.profileKey);
+        const upd = updateWinsorizedEwma(
+          prev?.ewma_delay_min ?? 0,
+          prev?.sample_count ?? 0,
+          obs.delayMin,
+          {
+            hardMin: -15,
+            hardMax: 90,
+            clampMin: -8,
+            clampMax: 30,
+            alpha: TRAIN_EWMA_ALPHA,
+          },
+        );
+        if (!upd.accepted) continue;
+        const onTime = (prev?.on_time_count ?? 0) + (obs.delayMin === 0 ? 1 : 0);
+        const late = (prev?.late_count ?? 0) + (obs.delayMin > 0 ? 1 : 0);
+        const early = (prev?.early_count ?? 0) + (obs.delayMin < 0 ? 1 : 0);
+        const maxDelay = Math.max(prev?.max_delay_min ?? 0, obs.delayMin);
+        existingTrains.set(obs.profileKey, {
+          profile_key: obs.profileKey,
+          ewma_delay_min: upd.nextValue,
+          sample_count: upd.nextCount,
+          on_time_count: onTime,
+          late_count: late,
+          early_count: early,
+          max_delay_min: maxDelay,
+        });
+        trainUpserts.push(
+          db
+            .prepare(
+              `INSERT INTO learned_train_profiles (
+                profile_key, train_number, day_type, ewma_delay_min, sample_count,
+                on_time_count, late_count, early_count, max_delay_min, updated_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              ON CONFLICT(profile_key) DO UPDATE SET
+                ewma_delay_min = excluded.ewma_delay_min,
+                sample_count = excluded.sample_count,
+                on_time_count = excluded.on_time_count,
+                late_count = excluded.late_count,
+                early_count = excluded.early_count,
+                max_delay_min = excluded.max_delay_min,
+                updated_at = excluded.updated_at`,
+            )
+            .bind(
+              obs.profileKey,
+              obs.trainNumber,
+              obs.dayType,
+              upd.nextValue,
+              upd.nextCount,
+              onTime,
+              late,
+              early,
+              maxDelay,
+              nowIso,
+            ),
+        );
+      }
     }
   }
 

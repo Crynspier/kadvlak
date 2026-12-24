@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
+  getAlertDelayMinutesForTrain,
   getAlertSummaryForTrain,
   isAlertActiveOnDateAndTime,
   isAlertExpiredOnDate,
+  isAlertReplacementBusForTrain,
+  matchAlertsForTripOnDate,
 } from '../alerts/alertMatcher';
 import {
   classifyStopAccessMode,
@@ -12,6 +15,7 @@ import {
 import {
   extractCorridorAndStops,
   extractDelayMinutes,
+  extractTimeWindow,
   extractTrainNumbers,
   parseHzppInfoHtml,
 } from '../alerts/hzppParser';
@@ -130,6 +134,202 @@ describe('hzppParser', () => {
     expect(getAlertSummaryForTrain(daily, '5826')).toContain('5826 Šibenik');
     // Unmatched train falls back cleanly to overall summary
     expect(getAlertSummaryForTrain(daily, '9999')).toBe(daily.summary);
+
+    // Per-train replacement-bus scoping prevents normal/cancelled trains in daily digest from becoming BUS
+    expect(isAlertReplacementBusForTrain(daily, '5826')).toBe(true);
+    expect(isAlertReplacementBusForTrain(daily, '3604')).toBe(true);
+    expect(isAlertReplacementBusForTrain(daily, '971')).toBe(false);
+    expect(isAlertReplacementBusForTrain(daily, '2212')).toBe(false);
+    expect(getAlertDelayMinutesForTrain(daily, '971')).toBeNull();
+  });
+
+  it('keeps real HŽPP trains 2020/2022/2024, parses sata/optional-sati windows, preserves works colon intros, and strips website footers', () => {
+    expect(extractTrainNumbers('Vlakovi 2020, 2022 i 2024 voze u 2026.')).toEqual([
+      '2020',
+      '2022',
+      '2024',
+    ]);
+    expect(extractTimeWindow('od 22.00 do 4.00 sata')).toBe('22:00 – 04:00');
+    expect(extractTimeWindow('od 08:00 do 14:00')).toBe('08:00 – 14:00');
+
+    const worksHtml = `
+      <html><body>
+        <h2>Radovi na pruzi</h2>
+        <h3>Novska - Sunja (11. - 29.1.)</h3>
+        <p>Zbog radova na pruzi sljedeći vlakovi bit će supstituirani autobusom:</p>
+        <ul>
+          <li>5004 Novska 11.00 – Sunja 11.51 – Zagreb GK 13.08</li>
+          <li>5003 Zagreb GK 11.14 – Sunja 12.36 – Novska 13.26</li>
+        </ul>
+        <p>Mjesta zaustavljanja autobusa:</p>
+        <p>kolodvor BANOVA JARUGA – kod kolodvorske zgrade.</p>
+        <footer><p>HŽ Putnički prijevoz društvo s ograničenom odgovornošću</p><p>Pravila privatnosti © 2026 HŽ Putnički prijevoz</p></footer>
+      </body></html>
+    `;
+    const alerts = parseHzppInfoHtml(worksHtml);
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0].summary).toContain('supstituirani autobusom:');
+    expect(alerts[0].summary).toContain('5004 Novska');
+    expect(alerts[0].busStopLocations).toHaveLength(1);
+    expect(alerts[0].busStopLocations![0]).not.toContain('Pravila privatnosti');
+    expect(alerts[0].busStopLocations![0]).not.toContain('HŽ Putnički');
+  });
+
+  it('handles Dec->Jan/Feb year rollovers, holiday+weekend exclusions, multi-range month/time closures, and overnight windows', () => {
+    const base: ServiceAlert = {
+      id: 'yr',
+      category: 'works',
+      title: 'Test',
+      summary: 'Test',
+      corridor: 'Test',
+      isReplacementBus: true,
+      trainNumbers: [],
+      stopNames: [],
+      delayMinutes: null,
+      validFrom: null,
+      validTo: null,
+      sourceUrl: 'https://www.hzpp.hr',
+      lastSeenAt: '2026-12-24T10:00:00Z',
+    };
+
+    // "do 31.1." published in Dec 2026 is active in Dec 2026 and Jan 2027, expired in Feb 2027
+    const doJan: ServiceAlert = { ...base, validFrom: 'do 31.1.', validTo: null };
+    expect(isAlertActiveOnDateAndTime(doJan, '2026-12-24')).toBe(true);
+    expect(isAlertActiveOnDateAndTime(doJan, '2027-01-31')).toBe(true);
+    expect(isAlertActiveOnDateAndTime(doJan, '2027-02-01')).toBe(false);
+
+    // "do 12.12." published in Dec 2026 does NOT resurrect on Jan 5, 2027
+    const doDec: ServiceAlert = { ...base, validFrom: 'do 12.12.', validTo: null };
+    expect(isAlertActiveOnDateAndTime(doDec, '2027-01-05')).toBe(false);
+
+    // "od 13.12." published in Dec 2026 stays active on Jan 5, 2027
+    const odDec: ServiceAlert = { ...base, validFrom: 'od 13.12.', validTo: null };
+    expect(isAlertActiveOnDateAndTime(odDec, '2027-01-05')).toBe(true);
+
+    // Future Feb 2027 notice seen on Dec 24, 2026 is NOT expired; stale Dec 2026 notice IS expired on Feb 1, 2027
+    expect(isAlertExpiredOnDate({ ...base, validFrom: '1.', validTo: '15.2.' }, '2026-12-24')).toBe(false);
+    expect(isAlertExpiredOnDate({ ...base, validFrom: '14.', validTo: '30.12.' }, '2027-02-01')).toBe(true);
+
+    // Holiday + weekend exclusion: "osim 6. siječnja te subotom i nedjeljom"
+    const dugoSelo: ServiceAlert = {
+      ...base,
+      title: 'Dugo Selo - Novo Drnje (4. - 29.1.)',
+      summary: 'Zatvorena od 4. do 29. siječnja 2027., osim 6. siječnja te subotom i nedjeljom, od 8.15 do 16.15 sati.',
+      validFrom: '4.',
+      validTo: '29.1.',
+      timeWindow: '08:15 – 16:15',
+    };
+    expect(isAlertActiveOnDateAndTime(dugoSelo, '2027-01-05')).toBe(true); // Tue
+    expect(isAlertActiveOnDateAndTime(dugoSelo, '2027-01-06')).toBe(false); // Epiphany excluded
+    expect(isAlertActiveOnDateAndTime(dugoSelo, '2027-01-09')).toBe(false); // Saturday excluded
+    expect(isAlertActiveOnDateAndTime(dugoSelo, '2027-01-10')).toBe(false); // Sunday excluded
+
+    // Explicit multi-day exclusion: "osim 16. i 17. siječnja"
+    const golubovec: ServiceAlert = {
+      ...base,
+      title: 'Varaždin - Golubovec (7. - 31.1.)',
+      summary: 'Zatvorena od 7. do 31. siječnja 2027., osim 16. i 17. siječnja, od 7.50 do 17.20 sati.',
+      validFrom: '7.',
+      validTo: '31.1.',
+    };
+    expect(isAlertActiveOnDateAndTime(golubovec, '2027-01-15')).toBe(true);
+    expect(isAlertActiveOnDateAndTime(golubovec, '2027-01-16')).toBe(false);
+    expect(isAlertActiveOnDateAndTime(golubovec, '2027-01-17')).toBe(false);
+
+    // Multi-range with timestamps: Buzet - Pazin
+    const buzet: ServiceAlert = {
+      ...base,
+      title: 'Buzet - Lupoglav - Pazin (11. - 29.1.)',
+      summary:
+        'Zatvorena od 11. siječnja u 4.00 sata do 15. siječnja 2027. u 18.30 sati, od 18. siječnja u 4.00 sata do 22. siječnja 2027. u 18.30 sati.',
+      validFrom: '11.',
+      validTo: '29.1.',
+    };
+    expect(isAlertActiveOnDateAndTime(buzet, '2027-01-14')).toBe(true);
+    expect(isAlertActiveOnDateAndTime(buzet, '2027-01-16')).toBe(false); // Open Sat between ranges
+
+    // Overnight train (20:48 -> 12:15+1) overlaps daytime 08:15-16:15 closure, and overnight 22:00-04:00 closure matches 23:00 & 01:00
+    expect(isAlertActiveOnDateAndTime(dugoSelo, '2027-01-05', 1248, 2175)).toBe(true);
+    const nightWork: ServiceAlert = { ...base, validFrom: '1.', validTo: '31.12.', timeWindow: '22:00 – 04:00' };
+    expect(isAlertActiveOnDateAndTime(nightWork, '2026-12-24', 23 * 60, 23 * 60 + 40)).toBe(true);
+    expect(isAlertActiveOnDateAndTime(nightWork, '2026-12-24', 60, 90)).toBe(true);
+    expect(isAlertActiveOnDateAndTime(nightWork, '2026-12-24', 12 * 60, 13 * 60)).toBe(false);
+  });
+
+  it('matches express corridor spans and intra-corridor slices while rejecting Vojakovački Kloštar substring collision', () => {
+    const stops: StopRecord[] = [
+      { id: 's0', name: 'Dugo Selo', lat: 45.8, lon: 16.24 },
+      { id: 's1', name: 'Božjakovina', lat: 45.82, lon: 16.28 },
+      { id: 's2', name: 'Vrbovec', lat: 45.88, lon: 16.42 },
+      { id: 's3', name: 'Gradec', lat: 45.91, lon: 16.48 },
+      { id: 's4', name: 'Vojakovački Kloštar', lat: 45.95, lon: 16.51 },
+      { id: 's5', name: 'Križevci', lat: 46.02, lon: 16.54 },
+      { id: 's6', name: 'Lepavina', lat: 46.09, lon: 16.65 },
+      { id: 's7', name: 'Sokolovac', lat: 46.11, lon: 16.71 },
+      { id: 's8', name: 'Koprivnica', lat: 46.16, lon: 16.83 },
+      { id: 's9', name: 'Novo Drnje', lat: 46.21, lon: 16.92 },
+      { id: 's10', name: 'Kloštar', lat: 45.98, lon: 17.15 },
+    ];
+    const bundle: ScheduleBundle = {
+      version: 'test',
+      generatedAt: '2026-12-24T00:00:00Z',
+      sourceLastModified: null,
+      stops,
+      routes: [{ id: 'r1', name: 'Test' }],
+      trips: [
+        // Express train stopping only at Dugo Selo, Vrbovec, Križevci, Koprivnica (4 of 10 corridor stops)
+        { r: 0, n: '780', s: [0, 2, 5, 8], d: [600, 615, 635, 660], a: [600, 614, 634, 660], w: 0, b: 0, km: 70, c: [[20260101, 20271231, 127]] },
+        // Local train Dugo Selo -> Vojakovački Kloštar -> Koprivnica (must NOT match Koprivnica-Kloštar!)
+        { r: 0, n: '2202', s: [0, 4, 8], d: [600, 630, 660], a: [600, 629, 660], w: 0, b: 0, km: 70, c: [[20260101, 20271231, 127]] },
+      ],
+    };
+    const corridorAlert: ServiceAlert = {
+      id: 'ds-nd',
+      category: 'works',
+      title: 'Dugo Selo - Vrbovec - Križevci - Koprivnica - Novo Drnje (4. - 29.1.)',
+      summary: 'Zatvorena od 4. do 29. siječnja 2027.',
+      corridor: 'Dugo Selo - Vrbovec - Križevci - Koprivnica - Novo Drnje',
+      isReplacementBus: true,
+      trainNumbers: [],
+      stopNames: ['Dugo Selo', 'Vrbovec', 'Križevci', 'Koprivnica', 'Novo Drnje'],
+      corridorStopIds: ['s0', 's1', 's2', 's3', 's4', 's5', 's6', 's7', 's8', 's9'],
+      corridorStopNames: stops.slice(0, 10).map((s) => s.name),
+      delayMinutes: null,
+      validFrom: '4.',
+      validTo: '29.1.',
+      sourceUrl: 'https://www.hzpp.hr',
+      lastSeenAt: '2026-12-24T10:00:00Z',
+    };
+    const klostarAlert: ServiceAlert = {
+      id: 'kc-kl',
+      category: 'works',
+      title: 'Koprivnica - Kloštar (4. - 29.1.)',
+      summary: 'Zatvorena od 4. do 29. siječnja 2027.',
+      corridor: 'Koprivnica - Kloštar',
+      isReplacementBus: true,
+      trainNumbers: [],
+      stopNames: ['Koprivnica', 'Kloštar'],
+      corridorStopIds: ['s8', 's10'],
+      corridorStopNames: ['Koprivnica', 'Kloštar'],
+      delayMinutes: null,
+      validFrom: '4.',
+      validTo: '29.1.',
+      sourceUrl: 'https://www.hzpp.hr',
+      lastSeenAt: '2026-12-24T10:00:00Z',
+    };
+
+    // Express B 780 MUST match corridor works even though it only stops at 4 of 10 stops
+    expect(
+      matchAlertsForTripOnDate(bundle, bundle.trips[0], [0, 2, 5, 8], [corridorAlert], '2027-01-12'),
+    ).toHaveLength(1);
+    // Short intra-corridor passenger slice Dugo Selo -> Vrbovec MUST also match
+    expect(
+      matchAlertsForTripOnDate(bundle, bundle.trips[0], [0, 2], [corridorAlert], '2027-01-12'),
+    ).toHaveLength(1);
+    // Train 2202 stopping at Vojakovački Kloštar + Koprivnica must NOT match Koprivnica - Kloštar
+    expect(
+      matchAlertsForTripOnDate(bundle, bundle.trips[1], [0, 4, 8], [klostarAlert], '2027-01-12'),
+    ).toHaveLength(0);
   });
 
   it('handles open-start ("do 12.12."), year-crossing, and multi-range weekend exclusions', () => {

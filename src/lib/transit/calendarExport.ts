@@ -68,6 +68,30 @@ function formatUtcStamp(date: Date): string {
   );
 }
 
+function foldIcsLine(line: string): string {
+  // RFC 5545 Section 3.1: fold lines longer than 75 UTF-8 octets with CRLF + single space
+  const encoder = new TextEncoder();
+  if (encoder.encode(line).length <= 75) return line;
+  const out: string[] = [];
+  let current = '';
+  let currentBytes = 0;
+  let maxBytes = 75;
+  for (const ch of line) {
+    const chBytes = encoder.encode(ch).length;
+    if (currentBytes + chBytes > maxBytes && current.length > 0) {
+      out.push(current);
+      current = ` ${ch}`;
+      currentBytes = 1 + chBytes;
+      maxBytes = 75;
+    } else {
+      current += ch;
+      currentBytes += chBytes;
+    }
+  }
+  if (current.length > 0) out.push(current);
+  return out.join('\r\n');
+}
+
 /**
  * Builds an RFC 5545 .ics calendar file for a single or multi-leg rail journey
  * in Europe/Zagreb local time (including VTIMEZONE rules for CET/CEST).
@@ -77,33 +101,52 @@ export function buildJourneyIcs(input: IcsJourneyInput, now = new Date()): strin
     throw new Error('Cannot build .ics calendar event without at least one leg');
   }
 
-  const first = input.legs[0];
-  const last = input.legs[input.legs.length - 1];
-  const trainList = input.legs.map((l) => l.trainNumber).join('+');
+  // Normalize multi-leg times monotonically so overnight transfers past midnight never wrap backwards
+  const normalizedLegs: Array<IcsJourneyLeg & { normDepMin: number; normArrMin: number }> = [];
+  let dayOffsetMin = 0;
+  let prevArr = -Infinity;
+  for (const leg of input.legs) {
+    let normDep = leg.depMin + dayOffsetMin;
+    while (normDep < prevArr) {
+      dayOffsetMin += 1440;
+      normDep += 1440;
+    }
+    let normArr = leg.arrMin + dayOffsetMin;
+    while (normArr < normDep) {
+      normArr += 1440;
+    }
+    normalizedLegs.push({ ...leg, normDepMin: normDep, normArrMin: normArr });
+    prevArr = normArr;
+  }
+
+  const first = normalizedLegs[0];
+  const last = normalizedLegs[normalizedLegs.length - 1];
+  const trainList = normalizedLegs.map((l) => l.trainNumber).join('+');
   const summary = `Vlak ${input.fromName} → ${input.toName} (${trainList})`;
+  const safeUrl = input.url ? input.url.replace(/[\r\n]/g, '').trim() : undefined;
 
   const descLines: string[] = [];
-  for (let i = 0; i < input.legs.length; i++) {
-    const leg = input.legs[i];
+  for (let i = 0; i < normalizedLegs.length; i++) {
+    const leg = normalizedLegs[i];
     const catPrefix = leg.category ? `${leg.category} ` : '';
     const busSuffix = leg.hasReplacementBus ? ' [Zamjenski autobus]' : '';
     descLines.push(
-      `${i + 1}. ${catPrefix}vlak ${leg.trainNumber}: ${leg.fromStopName} (${formatMinutesHHMM(leg.depMin)}) → ${leg.toStopName} (${formatMinutesHHMM(leg.arrMin)})${busSuffix}`,
+      `${i + 1}. ${catPrefix}vlak ${leg.trainNumber}: ${leg.fromStopName} (${formatMinutesHHMM(leg.normDepMin)}) → ${leg.toStopName} (${formatMinutesHHMM(leg.normArrMin)})${busSuffix}`,
     );
-    if (i < input.legs.length - 1) {
-      const nextLeg = input.legs[i + 1];
-      const waitMin = Math.max(0, nextLeg.depMin - leg.arrMin);
+    if (i < normalizedLegs.length - 1) {
+      const nextLeg = normalizedLegs[i + 1];
+      const waitMin = Math.max(0, nextLeg.normDepMin - leg.normArrMin);
       descLines.push(`   Presjedanje: ${leg.toStopName} (${waitMin} min)`);
     }
   }
-  if (input.url) {
+  if (safeUrl) {
     descLines.push('');
-    descLines.push(`Uživo na Kadvlaku: ${input.url}`);
+    descLines.push(`Uživo na Kadvlaku: ${safeUrl}`);
   }
 
-  const dtStart = formatIcsLocalDateTime(input.dateStr, first.depMin);
-  const dtEnd = formatIcsLocalDateTime(input.dateStr, Math.max(first.depMin + 1, last.arrMin));
-  const rawSeed = input.uidSeed || `${input.dateStr}-${trainList}-${first.depMin}`;
+  const dtStart = formatIcsLocalDateTime(input.dateStr, first.normDepMin);
+  const dtEnd = formatIcsLocalDateTime(input.dateStr, Math.max(first.normDepMin + 1, last.normArrMin));
+  const rawSeed = input.uidSeed || `${input.dateStr}-${trainList}-${first.normDepMin}`;
   const safeUid = rawSeed.replace(/[^a-zA-Z0-9._-]/g, '-');
 
   const lines = [
@@ -138,11 +181,11 @@ export function buildJourneyIcs(input: IcsJourneyInput, now = new Date()): strin
     `SUMMARY:${escapeIcsText(summary)}`,
     `LOCATION:${escapeIcsText(input.fromName)}`,
     `DESCRIPTION:${escapeIcsText(descLines.join('\n'))}`,
-    ...(input.url ? [`URL:${input.url}`] : []),
+    ...(safeUrl ? [`URL:${safeUrl}`] : []),
     'END:VEVENT',
     'END:VCALENDAR',
     '',
   ];
 
-  return lines.join('\r\n');
+  return lines.map((l) => (l ? foldIcsLine(l) : l)).join('\r\n');
 }

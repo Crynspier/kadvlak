@@ -10,23 +10,42 @@ export function decodeHzppComposition(raw: string | null | undefined): TrainComp
   const cleaned = raw.trim();
 
   // Handle semicolon UIC form ("947861121095,6112-109;...") or comma label form ("6112-109, Bee")
-  const tokens = cleaned
+  const rawParts = cleaned
     .split(/[;,]/)
     .map((t) => t.trim())
-    .filter((t) => t.length > 0 && !/^\d{12}$/.test(t)); // drop 12-digit raw UIC codes
+    .filter((t) => t.length > 0);
+
+  const tokens: string[] = [];
+  const evnUnits: string[] = [];
+  for (const part of rawParts) {
+    if (/^\d{12}$/.test(part)) {
+      // Standard 12-digit Croatian HŽPP UIC EVN encodes series+unit in digits 4..10 (e.g. 947861121095 -> 6112-109)
+      const evnMatch = /^9\d78(\d{4})(\d{3})\d$/.exec(part);
+      if (evnMatch) evnUnits.push(`${evnMatch[1]}-${evnMatch[2]}`);
+      continue;
+    }
+    tokens.push(part);
+  }
+  if (tokens.length === 0 && evnUnits.length > 0) {
+    tokens.push(...evnUnits);
+  }
 
   if (tokens.length === 0) return null;
 
-  const primaryUnit = tokens.find((t) => /^\d{4}-\d{3}$/.test(t)) ?? tokens[0];
+  const unitTokens = tokens.filter((t) => /^\d{4}-\d{3}$/.test(t));
+  // Prefer motor-car / loco series (1xxx, 2xxx, 6xxx, 7xxx) over trailer cars (4xxx, 5xxx)
+  const primaryUnit =
+    unitTokens.find((t) => /^[1267]\d{3}-/.test(t)) ?? unitTokens[0] ?? tokens[0];
   const seriesMatch = primaryUnit.match(/^(\d{4})-/);
   const series = seriesMatch ? seriesMatch[1] : null;
 
-  const hasSleeper = tokens.some((t) => /^wl/i.test(t));
-  const hasCouchette = tokens.some((t) => /^bc/i.test(t));
+  const hasSleeper = tokens.some((t) => /^wl(?:ee|ab|a|b|m)?\b/i.test(t));
+  const hasCouchette = tokens.some((t) => /^bc(?:ee|m|l)?\b/i.test(t));
   const coachTokens = tokens.filter(
     (t) =>
       !/^\d{4}-\d{3}$/.test(t) &&
-      /^(a|b|ab|ar|wr|wl|bc|d|bd)/i.test(t),
+      !/^(?:auto)?bus\b/i.test(t) &&
+      /^(?:A|B|AB|AR|WR|WL|Bc|BD|D)(?:ee|lmt|e|t|m|a|b|c|r|l|s|z|v|p|k|u|\d)*$/i.test(t),
   );
   const coachCount = coachTokens.length;
 
@@ -109,8 +128,8 @@ export function decodeHzppComposition(raw: string | null | undefined): TrainComp
     };
   }
 
-  // Classic Mađar EMU (6111 / 4111)
-  if (series === '6111' || series === '4111') {
+  // Classic Mađar EMU (6111 / 4111 / 5111)
+  if (series === '6111' || series === '4111' || series === '5111') {
     return {
       rawLabel: cleaned,
       unitCode: primaryUnit,

@@ -138,6 +138,56 @@ export async function runAlertsAndRealtimeSync(
       const batch: D1PreparedStatement[] = [];
       batch.push(env.DB.prepare('UPDATE service_alerts SET active = 0 WHERE active = 1'));
 
+      // One-time cleanup of historical bogus delay_observations BEFORE re-inserting today's clean rows
+      // (future Jan-2027 works logged early, >8h overnight rollover spikes, old daily-digest bus rows,
+      // and duplicate hzpp_live rows). Never touches learned EWMA tables!
+      const cleanupDone = await env.DB.prepare(
+        "SELECT value FROM sync_meta WHERE key = 'cleanup_delay_obs_2026_12_24'",
+      )
+        .first<{ value: string }>()
+        .catch(() => null);
+      if (!cleanupDone) {
+        batch.push(
+          env.DB.prepare(
+            `DELETE FROM delay_observations WHERE source = 'hzpp_live' AND delay_minutes > 480`,
+          ),
+        );
+        batch.push(
+          env.DB.prepare(
+            `DELETE FROM delay_observations
+             WHERE source = 'hzpp_live'
+               AND id NOT IN (
+                 SELECT MIN(id) FROM delay_observations
+                 WHERE source = 'hzpp_live'
+                 GROUP BY service_date, train_number, delay_minutes
+               )`,
+          ),
+        );
+        batch.push(
+          env.DB.prepare(
+            `DELETE FROM delay_observations
+             WHERE source = 'hzpp_notice'
+               AND service_date < '2027-01-01'
+               AND (note LIKE '%29.1.%' OR note LIKE '%31.1.%')`,
+          ),
+        );
+        batch.push(
+          env.DB.prepare(
+            `DELETE FROM delay_observations
+             WHERE source = 'hzpp_notice'
+               AND service_date <= '2026-12-24'
+               AND note LIKE 'Dnevne obavijesti%'`,
+          ),
+        );
+        batch.push(
+          env.DB.prepare(
+            `INSERT INTO sync_meta (key, value, updated_at)
+             VALUES ('cleanup_delay_obs_2026_12_24', 'done', ?)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+          ).bind(nowIso),
+        );
+      }
+
       for (const a of alerts) {
         if (useRichColumns) {
           batch.push(

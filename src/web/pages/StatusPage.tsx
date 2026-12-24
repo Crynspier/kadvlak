@@ -12,7 +12,11 @@ import {
   Wrench,
 } from 'lucide-react';
 import { formatRelativeMinutes } from '../../lib/i18n';
-import { isAlertExpiredOnDate } from '../../lib/alerts/alertMatcher';
+import {
+  getAlertSummaryForTrain,
+  isAlertExpiredOnDate,
+  isAlertReplacementBusForTrain,
+} from '../../lib/alerts/alertMatcher';
 import { normalizeCroatianText } from '../../lib/transit/calendar';
 import { buildTrainTrackCoords } from '../../lib/transit/geometry';
 import { getAllActiveTrains } from '../../lib/transit/position';
@@ -738,15 +742,27 @@ export function StatusPage() {
                         {(expandedAlertIds.has(alert.id)
                           ? alert.trainNumbers
                           : alert.trainNumbers.slice(0, 10)
-                        ).map((tn) => (
-                          <Link
-                            key={tn}
-                            to={`/vlak/${encodeURIComponent(tn)}`}
-                            className="mono text-xs font-semibold px-2 py-0.5 rounded bg-[var(--bg)] border border-[var(--border)] text-[var(--accent-text)] hover:border-[var(--border-strong)]"
-                          >
-                            {tn}
-                          </Link>
-                        ))}
+                        ).map((tn) => {
+                          const isBusTrain = isAlertReplacementBusForTrain(alert, tn);
+                          const trainNote = getAlertSummaryForTrain(alert, tn);
+                          return (
+                            <Link
+                              key={tn}
+                              to={`/vlak/${encodeURIComponent(tn)}`}
+                              title={trainNote}
+                              className={`mono text-xs font-semibold px-2 py-0.5 rounded border inline-flex items-center gap-1 transition-colors ${
+                                isBusTrain
+                                  ? 'bg-[var(--status-warn-soft)] border-[var(--status-warn)]/40 text-[var(--status-warn)] hover:border-[var(--status-warn)]'
+                                  : 'bg-[var(--bg)] border-[var(--border)] text-[var(--accent-text)] hover:border-[var(--border-strong)]'
+                              }`}
+                            >
+                              {isBusTrain && (
+                                <Bus size={11} strokeWidth={2} className="shrink-0" aria-hidden="true" />
+                              )}
+                              <span>{tn}</span>
+                            </Link>
+                          );
+                        })}
                         {alert.trainNumbers.length > 10 && !expandedAlertIds.has(alert.id) && (
                           <button
                             type="button"

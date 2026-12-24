@@ -11,22 +11,33 @@ import {
 import { formatShortHumanDate } from '../../lib/i18n';
 import { useApp } from '../context/AppContext';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
+import { useSmartBack } from '../hooks/useSmartBack';
 
 export function AboutPage() {
   const { lang, schedule } = useApp();
   const isHr = lang === 'hr';
+  const { canGoBack, goBack } = useSmartBack('/');
   useDocumentTitle(isHr ? 'O aplikaciji' : 'About');
 
   return (
     <main className="container-shell py-5 sm:py-6 flex flex-col gap-6 max-w-3xl">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <Link
-          to="/"
-          className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--fg-muted)] hover:text-[var(--fg)]"
+        <button
+          type="button"
+          onClick={goBack}
+          className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--fg-muted)] hover:text-[var(--fg)] cursor-pointer"
         >
           <ArrowLeft size={14} strokeWidth={1.75} aria-hidden="true" />
-          <span>{isHr ? 'Natrag na pretragu' : 'Back to search'}</span>
-        </Link>
+          <span>
+            {canGoBack
+              ? isHr
+                ? 'Natrag'
+                : 'Back'
+              : isHr
+                ? 'Natrag na pretragu'
+                : 'Back to search'}
+          </span>
+        </button>
 
         <nav aria-label={isHr ? 'Informacije i pravni dokumenti' : 'Info & legal pages'} className="flex items-center gap-1 text-xs">
           <span className="px-2.5 py-1 rounded-[var(--radius-sm)] bg-[var(--surface)] border border-[var(--border-strong)] font-semibold text-[var(--fg)]">
@@ -34,12 +45,14 @@ export function AboutPage() {
           </span>
           <Link
             to="/pravna-napomena"
+            replace
             className="px-2.5 py-1 rounded-[var(--radius-sm)] text-[var(--fg-muted)] hover:text-[var(--fg)] hover:bg-[var(--surface)]"
           >
             {isHr ? 'Pravna napomena' : 'Legal notice'}
           </Link>
           <Link
             to="/privatnost"
+            replace
             className="px-2.5 py-1 rounded-[var(--radius-sm)] text-[var(--fg-muted)] hover:text-[var(--fg)] hover:bg-[var(--surface)]"
           >
             {isHr ? 'Privatnost' : 'Privacy'}
@@ -85,12 +98,14 @@ export function AboutPage() {
           <div className="flex flex-wrap items-center gap-4 text-xs">
             <Link
               to="/pravna-napomena"
+              replace
               className="font-semibold text-[var(--status-warn)] hover:underline"
             >
               {isHr ? 'Pročitaj cijelu pravnu napomenu →' : 'Read full legal notice →'}
             </Link>
             <Link
               to="/privatnost"
+              replace
               className="text-[var(--fg-muted)] hover:text-[var(--fg)] hover:underline"
             >
               {isHr ? 'Politika privatnosti' : 'Privacy policy'}
@@ -267,6 +282,7 @@ export function AboutPage() {
       <section className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <Link
           to="/pravna-napomena"
+          replace
           className="p-3.5 rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface)] hover:border-[var(--border-strong)] flex items-start gap-2.5 transition-colors"
         >
           <Scale size={16} strokeWidth={1.75} className="text-[var(--accent-text)] shrink-0 mt-0.5" aria-hidden="true" />
@@ -284,6 +300,7 @@ export function AboutPage() {
 
         <Link
           to="/privatnost"
+          replace
           className="p-3.5 rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface)] hover:border-[var(--border-strong)] flex items-start gap-2.5 transition-colors"
         >
           <ShieldCheck size={16} strokeWidth={1.75} className="text-[var(--status-ok)] shrink-0 mt-0.5" aria-hidden="true" />

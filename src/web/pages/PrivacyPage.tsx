@@ -13,10 +13,12 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
+import { useSmartBack } from '../hooks/useSmartBack';
 
 export function PrivacyPage() {
   const { lang } = useApp();
   const isHr = lang === 'hr';
+  const { canGoBack, goBack } = useSmartBack('/');
   useDocumentTitle(isHr ? 'Politika privatnosti' : 'Privacy Policy');
   const [cleared, setCleared] = useState(false);
 
@@ -39,23 +41,34 @@ export function PrivacyPage() {
   return (
     <main className="container-shell py-5 sm:py-6 flex flex-col gap-6 max-w-3xl">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <Link
-          to="/"
-          className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--fg-muted)] hover:text-[var(--fg)]"
+        <button
+          type="button"
+          onClick={goBack}
+          className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--fg-muted)] hover:text-[var(--fg)] cursor-pointer"
         >
           <ArrowLeft size={14} strokeWidth={1.75} aria-hidden="true" />
-          <span>{isHr ? 'Natrag na pretragu' : 'Back to search'}</span>
-        </Link>
+          <span>
+            {canGoBack
+              ? isHr
+                ? 'Natrag'
+                : 'Back'
+              : isHr
+                ? 'Natrag na pretragu'
+                : 'Back to search'}
+          </span>
+        </button>
 
         <nav aria-label={isHr ? 'Informacije i pravni dokumenti' : 'Info & legal pages'} className="flex items-center gap-1 text-xs">
           <Link
             to="/o-aplikaciji"
+            replace
             className="px-2.5 py-1 rounded-[var(--radius-sm)] text-[var(--fg-muted)] hover:text-[var(--fg)] hover:bg-[var(--surface)]"
           >
             {isHr ? 'O aplikaciji' : 'About'}
           </Link>
           <Link
             to="/pravna-napomena"
+            replace
             className="px-2.5 py-1 rounded-[var(--radius-sm)] text-[var(--fg-muted)] hover:text-[var(--fg)] hover:bg-[var(--surface)]"
           >
             {isHr ? 'Pravna napomena' : 'Legal notice'}

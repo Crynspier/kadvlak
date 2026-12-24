@@ -58,6 +58,10 @@ import type {
   LiveTrainTelemetry,
   TrainDelayHistory,
 } from '../../lib/transit/types';
+import {
+  AlightAlarmModal,
+  type AlightAlarmConfig,
+} from '../components/AlightAlarmModal';
 import { RailMap, type MapRouteStop } from '../components/LazyRailMap';
 import { PageSkeleton } from '../components/PageSkeleton';
 import {
@@ -67,6 +71,7 @@ import {
 import { TrainConsistVisual } from '../components/TrainConsistVisual';
 import { useApp } from '../context/AppContext';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
+import { useSmartBack } from '../hooks/useSmartBack';
 import { useWakeLock } from '../hooks/useWakeLock';
 
 export function TrainPage() {
@@ -116,12 +121,14 @@ export function TrainPage() {
   const [onboardDistanceKm, setOnboardDistanceKm] = useState(0);
   const [onboardStartedAt, setOnboardStartedAt] = useState<number | null>(null);
   const [rideSavedToast, setRideSavedToast] = useState(false);
-  const [alightAlarmEnabled, setAlightAlarmEnabled] = useState(false);
+  const [alightAlarm, setAlightAlarm] = useState<AlightAlarmConfig | null>(null);
+  const [alightAlarmOpen, setAlightAlarmOpen] = useState(false);
   const [alightAlarmTriggered, setAlightAlarmTriggered] = useState(false);
   const onboardLastFixRef = useRef<{ lat: number; lon: number; ts: number } | null>(null);
+  const { canGoBack, goBack } = useSmartBack('/');
 
-  // Keep screen awake while local onboard GPS tracking is active
-  const wakeLockActive = useWakeLock(onboardActive);
+  // Keep screen awake while local onboard GPS tracking or an alighting alert is active
+  const wakeLockActive = useWakeLock(onboardActive || alightAlarm !== null);
 
   const liveTelemetry: LiveTrainTelemetry | null = isToday
     ? (trainId ? liveByTrain[trainId] : undefined) ?? trainLiveFallback
@@ -336,7 +343,8 @@ export function TrainPage() {
     setOnboardDistanceKm(0);
     setOnboardStartedAt(null);
     setRideSavedToast(false);
-    setAlightAlarmEnabled(false);
+    setAlightAlarm(null);
+    setAlightAlarmOpen(false);
     setAlightAlarmTriggered(false);
     setShowBeforeStops(false);
     setShowAfterStops(false);
@@ -477,14 +485,30 @@ export function TrainPage() {
     setWatching(true);
   };
 
-  const alightTargetStop = snapshot
+  const defaultAlightTargetStop = snapshot
     ? scopeRange
       ? snapshot.timeline[scopeRange.endPos] ?? snapshot.timeline[snapshot.timeline.length - 1]
       : snapshot.timeline[snapshot.timeline.length - 1]
     : null;
+  const activeAlarmTargetStop = snapshot
+    ? (alightAlarm
+        ? snapshot.timeline.find((s) => s.stopId === alightAlarm.stopId)
+        : null) ?? defaultAlightTargetStop
+    : null;
   const onboardDistToAlightKm =
-    onboardCoords && alightTargetStop
-      ? Number(haversineKm(onboardCoords.lat, onboardCoords.lon, alightTargetStop.lat, alightTargetStop.lon).toFixed(1))
+    onboardCoords && activeAlarmTargetStop
+      ? Number(
+          haversineKm(
+            onboardCoords.lat,
+            onboardCoords.lon,
+            activeAlarmTargetStop.lat,
+            activeAlarmTargetStop.lon,
+          ).toFixed(1),
+        )
+      : null;
+  const remainingMinToAlight =
+    activeAlarmTargetStop && isToday
+      ? Math.max(0, Math.round(activeAlarmTargetStop.estimatedArrMin - effectiveNowMin))
       : null;
 
   const playTransitChime = () => {
@@ -521,35 +545,50 @@ export function TrainPage() {
     }
   };
 
-  // Trigger a one-shot gentle local arrival alarm when within 3 km of the alighting stop
+  // Trigger a one-shot gentle local arrival alarm when within the user's configured min or km threshold
   useEffect(() => {
-    if (!onboardActive || !alightAlarmEnabled || alightAlarmTriggered) return;
-    if (onboardDistToAlightKm === null || onboardDistToAlightKm > 3.0) return;
+    if (!alightAlarm || alightAlarmTriggered || !activeAlarmTargetStop || !isToday) return;
+    const hitMinutes =
+      alightAlarm.mode === 'minutes' &&
+      remainingMinToAlight !== null &&
+      remainingMinToAlight <= alightAlarm.value;
+    const hitKm =
+      alightAlarm.mode === 'km' &&
+      onboardActive &&
+      onboardDistToAlightKm !== null &&
+      onboardDistToAlightKm <= alightAlarm.value;
+    if (!hitMinutes && !hitKm) return;
+
     setAlightAlarmTriggered(true);
     playTransitChime();
-    if (typeof Notification !== 'undefined' && Notification.permission === 'granted' && alightTargetStop) {
+    if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
       try {
+        const detail =
+          alightAlarm.mode === 'minutes'
+            ? lang === 'hr'
+              ? `Oko ${remainingMinToAlight} min do silaska. Pripremi se za izlazak.`
+              : `About ${remainingMinToAlight} min to your stop. Prepare to alight.`
+            : lang === 'hr'
+              ? `Manje od ${alightAlarm.value} km do silaska (${onboardDistToAlightKm} km). Pripremi se za izlazak.`
+              : `Under ${alightAlarm.value} km to your stop (${onboardDistToAlightKm} km). Prepare to alight.`;
         new Notification(
           lang === 'hr'
-            ? `Približavaš se: ${alightTargetStop.stopName}`
-            : `Approaching: ${alightTargetStop.stopName}`,
-          {
-            body:
-              lang === 'hr'
-                ? `Manje od 3 km do silaska (${onboardDistToAlightKm} km). Pripremi se za izlazak.`
-                : `Under 3 km to your stop (${onboardDistToAlightKm} km). Prepare to alight.`,
-          },
+            ? `Približavaš se: ${activeAlarmTargetStop.stopName}`
+            : `Approaching: ${activeAlarmTargetStop.stopName}`,
+          { body: detail },
         );
       } catch {
         // ignore notification errors
       }
     }
   }, [
-    onboardActive,
-    alightAlarmEnabled,
+    alightAlarm,
     alightAlarmTriggered,
+    activeAlarmTargetStop,
+    isToday,
+    remainingMinToAlight,
+    onboardActive,
     onboardDistToAlightKm,
-    alightTargetStop,
     lang,
   ]);
 
@@ -723,10 +762,14 @@ export function TrainPage() {
   if (!snapshot || !schedule || !match) {
     return (
       <main className="container-shell py-8 flex flex-col gap-4">
-        <Link to="/" className="inline-flex items-center gap-1.5 text-sm text-[var(--fg-muted)] hover:text-[var(--fg)]">
+        <button
+          type="button"
+          onClick={goBack}
+          className="inline-flex items-center gap-1.5 text-sm text-[var(--fg-muted)] hover:text-[var(--fg)] cursor-pointer self-start"
+        >
           <ArrowLeft size={15} strokeWidth={1.75} aria-hidden="true" />
-          {t.navSearch}
-        </Link>
+          <span>{canGoBack ? (lang === 'hr' ? 'Natrag' : 'Back') : t.navSearch}</span>
+        </button>
         <h1 className="text-xl font-bold">
           {lang === 'hr' ? `Vlak ${trainId}` : `Train ${trainId}`}
         </h1>
@@ -913,13 +956,14 @@ export function TrainPage() {
     <main className="container-shell py-5 sm:py-6 flex flex-col gap-5">
       {/* Top Breadcrumb & Utility Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <Link
-          to="/"
-          className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--fg-muted)] hover:text-[var(--fg)]"
+        <button
+          type="button"
+          onClick={goBack}
+          className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--fg-muted)] hover:text-[var(--fg)] cursor-pointer"
         >
           <ArrowLeft size={14} strokeWidth={1.75} aria-hidden="true" />
-          <span>{t.navSearch}</span>
-        </Link>
+          <span>{canGoBack ? (lang === 'hr' ? 'Natrag' : 'Back') : t.navSearch}</span>
+        </button>
 
         <div className="flex items-center gap-2">
           <span className="text-xs text-[var(--fg-muted)]">
@@ -1112,6 +1156,35 @@ export function TrainPage() {
                       : 'Onboard'}
                 </span>
               </button>
+
+              <button
+                type="button"
+                onClick={() => setAlightAlarmOpen(true)}
+                aria-pressed={alightAlarm !== null}
+                title={
+                  alightAlarm
+                    ? lang === 'hr'
+                      ? `Uredi ili obriši alarm (${alightAlarm.value} ${alightAlarm.mode === 'minutes' ? 'min' : 'km'} prije ${alightAlarm.stopName})`
+                      : `Edit or delete alert (${alightAlarm.value} ${alightAlarm.mode === 'minutes' ? 'min' : 'km'} before ${alightAlarm.stopName})`
+                    : lang === 'hr'
+                      ? 'Postavi alarm za silazak (minute prije dolaska ili km)'
+                      : 'Set alighting alert (minutes before arrival or km)'
+                }
+                className={`btn-ghost !min-h-[36px] !px-3 text-xs ${
+                  alightAlarm
+                    ? '!border-[var(--accent)] !text-[var(--accent-text)] !bg-[var(--accent-soft)]'
+                    : ''
+                }`}
+              >
+                <AlarmClock size={14} strokeWidth={alightAlarm ? 2 : 1.75} aria-hidden="true" />
+                <span>
+                  {alightAlarm
+                    ? `${alightAlarm.value} ${alightAlarm.mode === 'minutes' ? 'min' : 'km'} · ${alightAlarm.stopName}`
+                    : lang === 'hr'
+                      ? 'Alarm silaska'
+                      : 'Alight alert'}
+                </span>
+              </button>
             </>
           )}
 
@@ -1152,46 +1225,7 @@ export function TrainPage() {
                 <span className="text-[var(--status-warn)]">{onboardError}</span>
               )}
             </div>
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
-              {alightTargetStop && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    const nextEnabled = !alightAlarmEnabled;
-                    setAlightAlarmEnabled(nextEnabled);
-                    setAlightAlarmTriggered(false);
-                    if (
-                      nextEnabled &&
-                      typeof Notification !== 'undefined' &&
-                      Notification.permission === 'default'
-                    ) {
-                      void Notification.requestPermission().catch(() => {});
-                    }
-                  }}
-                  aria-pressed={alightAlarmEnabled}
-                  className={`btn-ghost !min-h-[28px] !px-2 text-[11px] ${
-                    alightAlarmEnabled
-                      ? '!border-[var(--accent-border)] !bg-[var(--accent-soft)] !text-[var(--accent-text)]'
-                      : ''
-                  }`}
-                  title={
-                    lang === 'hr'
-                      ? `Zvučni/vibracijski podsjetnik 3 km prije kolodvora ${alightTargetStop.stopName}`
-                      : `Sound/vibration alert 3 km before ${alightTargetStop.stopName}`
-                  }
-                >
-                  <AlarmClock size={12} strokeWidth={1.85} aria-hidden="true" />
-                  <span>
-                    {alightAlarmTriggered
-                      ? lang === 'hr'
-                        ? `Blizu: ${alightTargetStop.stopName}!`
-                        : `Near: ${alightTargetStop.stopName}!`
-                      : lang === 'hr'
-                        ? `Alarm 3 km (${alightTargetStop.stopName})`
-                        : `3 km alert (${alightTargetStop.stopName})`}
-                  </span>
-                </button>
-              )}
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
               <button
                 type="button"
                 onClick={handleSaveRide}
@@ -1211,64 +1245,98 @@ export function TrainPage() {
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  setOnboardActive(false);
-                  setAlightAlarmEnabled(false);
-                  setAlightAlarmTriggered(false);
-                }}
+                onClick={() => setOnboardActive(false)}
                 className="font-semibold text-[var(--fg-muted)] hover:text-[var(--fg)] cursor-pointer"
               >
                 {lang === 'hr' ? 'Završi' : 'Stop'}
               </button>
             </div>
-            {alightAlarmEnabled && !alightAlarmTriggered && alightTargetStop && (
-              <div className="w-full pt-2 mt-1 border-t border-[var(--border)] flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--fg-muted)]">
-                <span className="inline-flex items-center gap-1.5">
-                  <AlarmClock size={12} strokeWidth={2} className="text-[var(--accent-text)] shrink-0" aria-hidden="true" />
-                  <span>
-                    {wakeLockActive
-                      ? lang === 'hr'
-                        ? 'Alarm aktivan · zaslon ostaje budan — ostavi karticu otvorenom (zaključavanje može pauzirati GPS).'
-                        : 'Alert active · screen stays awake — keep this tab open (locking may pause GPS).'
-                      : lang === 'hr'
-                        ? 'Alarm aktivan — ostavi karticu otvorenom i zaslon uključen dok traje praćenje.'
-                        : 'Alert active — keep this tab open and screen on while tracking.'}
+          </div>
+        )}
+
+        {alightAlarm && !alightAlarmTriggered && activeAlarmTargetStop && (
+          <div className="mt-1 px-3 py-2 rounded-[var(--radius-sm)] border border-[var(--accent-border)] bg-[var(--accent-soft)] text-xs flex flex-wrap items-center justify-between gap-2">
+            <div className="inline-flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[var(--fg)]">
+              <AlarmClock size={13} strokeWidth={2} className="text-[var(--accent-text)] shrink-0" aria-hidden="true" />
+              <span>
+                <strong>
+                  {lang === 'hr' ? 'Alarm aktivan:' : 'Alert active:'}
+                </strong>{' '}
+                <span className="mono font-semibold">
+                  {alightAlarm.value} {alightAlarm.mode === 'minutes' ? 'min' : 'km'}
+                </span>{' '}
+                {lang === 'hr' ? 'prije' : 'before'}{' '}
+                <strong>{activeAlarmTargetStop.stopName}</strong>
+                {remainingMinToAlight !== null && (
+                  <span className="mono text-[var(--fg-muted)]">
+                    {' '}
+                    ({lang === 'hr' ? `preostalo ~${remainingMinToAlight} min` : `~${remainingMinToAlight} min left`}
+                    {onboardDistToAlightKm !== null ? `, ${onboardDistToAlightKm} km` : ''})
                   </span>
-                </span>
-                <button
-                  type="button"
-                  onClick={playTransitChime}
-                  className="font-semibold text-[var(--accent-text)] hover:underline cursor-pointer shrink-0"
-                  title={
-                    lang === 'hr'
-                      ? 'Provjeri zvuk i vibraciju (ujedno otključava zvuk u mobilnom pregledniku)'
-                      : 'Test chime and vibration (also unlocks mobile browser audio)'
-                  }
-                >
-                  {lang === 'hr' ? 'Test zvuka' : 'Test sound'}
-                </button>
-              </div>
-            )}
-            {alightAlarmTriggered && alightTargetStop && (
-              <div className="w-full pt-2 mt-1 border-t border-[var(--border)] flex items-center justify-between gap-2 text-[var(--status-warn)] font-semibold">
-                <span className="inline-flex items-center gap-1.5">
-                  <AlarmClock size={13} strokeWidth={2} aria-hidden="true" />
-                  {lang === 'hr'
-                    ? `Približavaš se kolodvoru ${alightTargetStop.stopName} (${onboardDistToAlightKm ?? '< 3'} km) — pripremi se za silazak.`
-                    : `Approaching ${alightTargetStop.stopName} (${onboardDistToAlightKm ?? '< 3'} km) — prepare to alight.`}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAlightAlarmTriggered(false);
-                    setAlightAlarmEnabled(false);
-                  }}
-                  className="text-[11px] underline cursor-pointer shrink-0"
-                >
-                  {lang === 'hr' ? 'U redu' : 'Dismiss'}
-                </button>
-              </div>
-            )}
+                )}
+              </span>
+              <span className="text-[11px] text-[var(--fg-muted)]">
+                ·{' '}
+                {wakeLockActive
+                  ? lang === 'hr'
+                    ? 'zaslon ostaje budan — ostavi karticu otvorenom'
+                    : 'screen stays awake — keep tab open'
+                  : lang === 'hr'
+                    ? 'ostavi karticu otvorenom'
+                    : 'keep this tab open'}
+              </span>
+            </div>
+            <div className="flex items-center gap-3 text-[11px] shrink-0">
+              <button
+                type="button"
+                onClick={playTransitChime}
+                className="font-semibold text-[var(--accent-text)] hover:underline cursor-pointer"
+              >
+                {lang === 'hr' ? 'Test zvuka' : 'Test sound'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setAlightAlarmOpen(true)}
+                className="font-semibold text-[var(--fg)] hover:underline cursor-pointer"
+              >
+                {lang === 'hr' ? 'Uredi' : 'Edit'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAlightAlarm(null);
+                  setAlightAlarmTriggered(false);
+                }}
+                className="font-semibold text-[var(--status-danger)] hover:underline cursor-pointer"
+              >
+                {lang === 'hr' ? 'Obriši' : 'Delete'}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {alightAlarmTriggered && activeAlarmTargetStop && alightAlarm && (
+          <div className="mt-1 px-3 py-2.5 rounded-[var(--radius-sm)] border border-[var(--status-warn)] bg-[var(--status-warn-soft)] text-xs flex flex-wrap items-center justify-between gap-2 text-[var(--status-warn)] font-semibold">
+            <span className="inline-flex items-center gap-1.5">
+              <AlarmClock size={14} strokeWidth={2} className="shrink-0" aria-hidden="true" />
+              {alightAlarm.mode === 'minutes'
+                ? lang === 'hr'
+                  ? `Približavaš se kolodvoru ${activeAlarmTargetStop.stopName} (~${remainingMinToAlight ?? alightAlarm.value} min do dolaska) — pripremi se za silazak.`
+                  : `Approaching ${activeAlarmTargetStop.stopName} (~${remainingMinToAlight ?? alightAlarm.value} min remaining) — prepare to alight.`
+                : lang === 'hr'
+                  ? `Približavaš se kolodvoru ${activeAlarmTargetStop.stopName} (${onboardDistToAlightKm ?? `< ${alightAlarm.value}`} km) — pripremi se za silazak.`
+                  : `Approaching ${activeAlarmTargetStop.stopName} (${onboardDistToAlightKm ?? `< ${alightAlarm.value}`} km) — prepare to alight.`}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setAlightAlarmTriggered(false);
+                setAlightAlarm(null);
+              }}
+              className="text-xs underline cursor-pointer shrink-0"
+            >
+              {lang === 'hr' ? 'U redu' : 'Dismiss'}
+            </button>
           </div>
         )}
 
@@ -2267,6 +2335,40 @@ export function TrainPage() {
           )}
         </div>
       </div>
+      <AlightAlarmModal
+        open={alightAlarmOpen}
+        lang={lang}
+        stops={snapshot.timeline.map((s) => ({
+          stopId: s.stopId,
+          stopName: s.stopName,
+          lat: s.lat,
+          lon: s.lon,
+          estimatedArrMin: s.estimatedArrMin,
+          status: s.status,
+        }))}
+        defaultStopId={defaultAlightTargetStop?.stopId ?? ''}
+        effectiveNowMin={effectiveNowMin}
+        onboardActive={onboardActive}
+        onboardCoords={onboardCoords}
+        totalDistanceKm={snapshot.totalDistanceKm}
+        currentConfig={alightAlarm}
+        onSave={(cfg) => {
+          setAlightAlarm(cfg);
+          setAlightAlarmTriggered(false);
+          if (cfg.mode === 'km' && !onboardActive) {
+            setOnboardActive(true);
+          }
+          if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
+            void Notification.requestPermission().catch(() => {});
+          }
+        }}
+        onDelete={() => {
+          setAlightAlarm(null);
+          setAlightAlarmTriggered(false);
+        }}
+        onTestSound={playTransitChime}
+        onClose={() => setAlightAlarmOpen(false)}
+      />
     </main>
   );
 }

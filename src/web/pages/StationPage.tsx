@@ -18,6 +18,7 @@ import { classifyPunctuality, getPunctualityHex } from '../../lib/transit/punctu
 import { useApp } from '../context/AppContext';
 import { PageSkeleton } from '../components/PageSkeleton';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
+import { useSmartBack } from '../hooks/useSmartBack';
 import { useWakeLock } from '../hooks/useWakeLock';
 
 export function StationPage() {
@@ -39,6 +40,7 @@ export function StationPage() {
   const [dateStr, setDateStr] = useState(clock.dateStr);
   const [showPast, setShowPast] = useState(false);
   const [boardMode, setBoardMode] = useState(false);
+  const { canGoBack, goBack } = useSmartBack('/');
 
   // Keep screen awake automatically while platform display board mode is active
   useWakeLock(boardMode);
@@ -101,10 +103,14 @@ export function StationPage() {
   if (!stop) {
     return (
       <main className="container-shell py-8 flex flex-col gap-3">
-        <Link to="/" className="inline-flex items-center gap-1.5 text-sm text-[var(--fg-muted)]">
-          <ArrowLeft size={15} />
-          {t.navSearch}
-        </Link>
+        <button
+          type="button"
+          onClick={goBack}
+          className="inline-flex items-center gap-1.5 text-sm text-[var(--fg-muted)] hover:text-[var(--fg)] cursor-pointer self-start"
+        >
+          <ArrowLeft size={15} aria-hidden="true" />
+          <span>{canGoBack ? (lang === 'hr' ? 'Natrag' : 'Back') : t.navSearch}</span>
+        </button>
         <h1 className="text-xl font-bold">
           {lang === 'hr' ? 'Kolodvor nije pronađen' : 'Station not found'}
         </h1>
@@ -271,13 +277,14 @@ export function StationPage() {
   return (
     <main className="container-shell py-5 sm:py-6 flex flex-col gap-5">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <Link
-          to="/"
-          className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--fg-muted)] hover:text-[var(--fg)]"
+        <button
+          type="button"
+          onClick={goBack}
+          className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--fg-muted)] hover:text-[var(--fg)] cursor-pointer"
         >
           <ArrowLeft size={14} strokeWidth={1.75} aria-hidden="true" />
-          <span>{t.navSearch}</span>
-        </Link>
+          <span>{canGoBack ? (lang === 'hr' ? 'Natrag' : 'Back') : t.navSearch}</span>
+        </button>
 
         <div className="flex flex-wrap items-center gap-2">
           <button

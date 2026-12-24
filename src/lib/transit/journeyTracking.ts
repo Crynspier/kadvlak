@@ -1,3 +1,4 @@
+import { isAlertReplacementBusForTrain } from '../alerts/alertMatcher';
 import { isTripActiveOnDate, parseDateStr } from './calendar';
 import { buildTrainTrackCoords, slicePolylineFromPoint, type RailSegmentsMap } from './geometry';
 import { findTripForTrainOnDate, type TrainSnapshot } from './position';
@@ -231,7 +232,16 @@ export function computeLiveTransferMetrics(
   const scheduledWaitMin = Math.max(0, Math.round(scheduledDepMin - scheduledArrMin));
   const liveWaitMin = Math.round(liveDepMin - liveArrMin);
 
-  const affectedByBus = incomingSnap.hasReplacementBus || outgoingSnap.hasReplacementBus;
+  const transferStopId = depEntry.stopId;
+  const snapHasBusAtTransfer = (snap: TrainSnapshot): boolean =>
+    snap.alerts.some((a) => {
+      if (!isAlertReplacementBusForTrain(a, snap.trainNumber)) return false;
+      if (a.corridorStopIds && a.corridorStopIds.length >= 2) {
+        return a.corridorStopIds.includes(transferStopId);
+      }
+      return true;
+    });
+  const affectedByBus = snapHasBusAtTransfer(incomingSnap) || snapHasBusAtTransfer(outgoingSnap);
   // Pass net delay impact (scheduledWait - liveWait) so if Leg 2 is also delayed, the passenger
   // keeps their real transfer buffer instead of a false "missed" alarm.
   const netDelayImpactMin = scheduledWaitMin - liveWaitMin;
@@ -287,9 +297,7 @@ export function computeLiveTransferMetrics(
     }
   }
   const outgoingDepartedConfirmed = Boolean(
-    isToday &&
-      outgoingSnap.isLiveConfirmed &&
-      (outgoingDepartedConfirmedStopName !== null || outgoingSnap.runState === 'finished'),
+    isToday && outgoingSnap.isLiveConfirmed && outgoingDepartedConfirmedStopName !== null,
   );
 
   // Detect timed junction feeder connections where two distinct rail branches merge at this transfer station
@@ -320,6 +328,8 @@ export function computeLiveTransferMetrics(
         : 'scheduled';
   } else if (outgoingDepartedConfirmed) {
     outgoingDepartureStatus = 'departed_confirmed';
+  } else if (outgoingSnap.runState === 'upcoming' || (!hasIncomingApproach && nowMin < livePickupArrMin)) {
+    outgoingDepartureStatus = 'scheduled';
   } else if (nowMin < livePickupArrMin) {
     outgoingDepartureStatus = 'approaching';
   } else if (nowMin < liveDepMin) {
@@ -349,6 +359,8 @@ export function computeLiveTransferMetrics(
       outgoingDepartureStatus === 'departed_estimated'
     ) {
       transferPhase = 'departed_transfer';
+    } else if (incomingSnap.runState === 'upcoming' && outgoingDepartureStatus === 'scheduled') {
+      transferPhase = 'scheduled';
     } else if (nowMin < liveArrMin) {
       transferPhase = 'en_route_to_transfer';
     } else {

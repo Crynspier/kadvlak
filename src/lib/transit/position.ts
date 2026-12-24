@@ -1,9 +1,14 @@
+import {
+  getAlertDelayMinutesForTrain,
+  isAlertReplacementBusForTrain,
+} from '../alerts/alertMatcher';
 import { matchHzppStationToStop } from '../realtime/hzppLive';
 import {
   computeLearnedConfidence,
   computeLearnedEdgeAdjustments,
 } from '../realtime/learning';
 import {
+  addDaysToDateStr,
   classifyTrainCategory,
   describeTrainAmenities,
   getNextActiveDates,
@@ -320,10 +325,12 @@ export function computeTrainSnapshot(
     alerts,
     dateStr,
   );
-  const hasReplacementBus = matchedAlerts.some((a) => a.isReplacementBus);
+  const hasReplacementBus = matchedAlerts.some((a) =>
+    isAlertReplacementBusForTrain(a, trip.n),
+  );
 
   const noticeDelay = matchedAlerts.reduce(
-    (max, a) => Math.max(max, a.delayMinutes ?? 0),
+    (max, a) => Math.max(max, getAlertDelayMinutesForTrain(a, trip.n) ?? 0),
     0,
   );
 
@@ -390,15 +397,23 @@ export function computeTrainSnapshot(
     provenance = 'hzpp_notice';
   }
 
-  // Index any official GTFS-RT per-stop updates by stopId and stopSequence
+  // Index any official GTFS-RT per-stop updates by stopId and stopSequence (never let 1-based seq collide with next stop!)
   const updateByStopId = new Map<string, LiveStopTimeUpdate>();
   const updateBySeq = new Map<number, LiveStopTimeUpdate>();
+  let seqOffset = 1;
   if (hasPerStopLive && live?.stopTimeUpdates) {
+    if (live.stopTimeUpdates.some((u) => u.stopSequence === 0)) {
+      seqOffset = 0;
+    }
     for (const u of live.stopTimeUpdates) {
       if (u.stopId) updateByStopId.set(u.stopId, u);
-      if (typeof u.stopSequence === 'number') updateBySeq.set(u.stopSequence, u);
+      if (typeof u.stopSequence === 'number' && !u.stopId) {
+        updateBySeq.set(u.stopSequence, u);
+      }
     }
   }
+  const getPerStopUpdate = (idx: number, stopId: string): LiveStopTimeUpdate | undefined =>
+    updateByStopId.get(stopId) ?? updateBySeq.get(idx + seqOffset);
 
   // Cumulative delay propagation (+ late, - early) with dwell recovery at long layovers,
   // day-by-day learned segment travel drift on unconfirmed downstream edges,
@@ -420,7 +435,7 @@ export function computeTrainSnapshot(
   if (hasPerStopLive) {
     for (let i = 0; i < trip.s.length; i++) {
       const stop = bundle.stops[trip.s[i]];
-      if (updateByStopId.has(stop.id) || updateBySeq.has(i) || updateBySeq.has(i + 1)) {
+      if (getPerStopUpdate(i, stop.id)) {
         lastPerStopUpdatePos = i;
       }
     }
@@ -470,7 +485,7 @@ export function computeTrainSnapshot(
   if (isOfficialLiveSource) {
     for (let k = 0; k < trip.s.length; k++) {
       const st = bundle.stops[trip.s[k]];
-      const u = updateByStopId.get(st.id) ?? updateBySeq.get(k) ?? updateBySeq.get(k + 1);
+      const u = getPerStopUpdate(k, st.id);
       if (u && typeof u.actualArrivalMin === 'number') {
         confirmedAnchors.push({ pos: k, delayMin: u.actualArrivalMin - trip.a[k] });
       } else if (u && typeof u.arrivalDelayMin === 'number') {
@@ -485,7 +500,7 @@ export function computeTrainSnapshot(
 
   for (let i = 0; i < trip.s.length; i++) {
     const stop = bundle.stops[trip.s[i]];
-    const upd = updateByStopId.get(stop.id) ?? updateBySeq.get(i) ?? updateBySeq.get(i + 1);
+    const upd = getPerStopUpdate(i, stop.id);
     const trailRec = isOfficialLiveSource ? live?.confirmedStops?.[stop.id] : undefined;
     const isHzppAnchor = i === hzppAnchorPos;
     const isPassingAnchor = hzppAnchorPos < 0 && i === passingAnchorPos;
@@ -511,9 +526,17 @@ export function computeTrainSnapshot(
       // so upstream stops stay clean and downstream stops propagate forward with layover recovery.
       runningDelay = live.delayMinutes;
       estArr = schedArr + runningDelay;
-      // If HŽPP already reports the train at an intermediate/final stop earlier than scheduled,
-      // reflect early arrival immediately — NEVER treat origin staging (i === 0) before departure as early!
-      if (isHzppAnchor && i > 0 && activeToday && nowMin < estArr && nowMin >= schedArr - 30) {
+      // If HŽPP already reports the train at an intermediate/final stop earlier than scheduled
+      // (with zero or negative delay), reflect early arrival immediately — NEVER wipe positive delays
+      // or treat origin staging (i === 0) before departure as early!
+      if (
+        isHzppAnchor &&
+        i > 0 &&
+        activeToday &&
+        live.delayMinutes <= 0 &&
+        nowMin < schedArr &&
+        nowMin >= schedArr - 30
+      ) {
         estArr = Math.floor(nowMin);
         runningDelay = estArr - schedArr;
       }
@@ -650,7 +673,7 @@ export function computeTrainSnapshot(
     runState = 'not_running_today';
   } else if (isLiveConfirmed && live?.finishedAt) {
     runState = 'finished';
-  } else if (nowMin < startMin && hzppAnchorPos <= 0) {
+  } else if (nowMin < startMin && effectiveAnchorPos <= 0 && !isPassingHzppReport) {
     runState = 'upcoming';
   } else if (nowMin > endMin) {
     runState = 'finished';
@@ -746,7 +769,7 @@ export function computeTrainSnapshot(
 
   const isEdgeBusReplaced = (stopIdA: string, stopIdB: string): boolean =>
     matchedAlerts.some((a) => {
-      if (!a.isReplacementBus) return false;
+      if (!isAlertReplacementBusForTrain(a, trip.n)) return false;
       if (a.corridorStopIds && a.corridorStopIds.length >= 2) {
         return a.corridorStopIds.includes(stopIdA) && a.corridorStopIds.includes(stopIdB);
       }
@@ -769,9 +792,11 @@ export function computeTrainSnapshot(
       1,
       Math.max(0, (nowMin - startMin) / Math.max(1, endMin - startMin)),
     );
+    let matchedRunningPos = false;
     for (let i = 0; i < timeline.length; i++) {
       const cur = timeline[i];
       if (nowMin >= cur.estimatedArrMin && nowMin <= cur.estimatedDepMin) {
+        matchedRunningPos = true;
         lat = cur.lat;
         lon = cur.lon;
         lastStopName = cur.stopName;
@@ -800,6 +825,7 @@ export function computeTrainSnapshot(
       if (i < timeline.length - 1) {
         const next = timeline[i + 1];
         if (nowMin > cur.estimatedDepMin && nowMin < next.estimatedArrMin) {
+          matchedRunningPos = true;
           // Calibrate moving-dot pace on this active segment using learned segment duration
           // without ever altering the official timetable displayed to passengers!
           const segLearnedDelta = i + 1 > learningAnchorPos ? learnedEdges.edgeDeltaMin[i + 1] : 0;
@@ -893,6 +919,21 @@ export function computeTrainSnapshot(
         }
       }
     }
+    // Fallback when running due to a live anchor earlier than estimated startMin (never leave marker stuck at origin)
+    if (!matchedRunningPos && timeline.length > 0) {
+      const anchorIdx = Math.max(0, Math.min(timeline.length - 1, effectiveAnchorPos));
+      const anc = timeline[anchorIdx];
+      lat = isPassingHzppReport && matchedHzppStop ? matchedHzppStop.lat : anc.lat;
+      lon = isPassingHzppReport && matchedHzppStop ? matchedHzppStop.lon : anc.lon;
+      lastStopName = isPassingHzppReport && matchedHzppStop ? matchedHzppStop.stopName : anc.stopName;
+      lastStopLat = lat;
+      lastStopLon = lon;
+      lastStopTimeMin = anc.estimatedArrMin;
+      nextStopName = timeline[anchorIdx + 1]?.stopName ?? null;
+      nextStopTimeMin = timeline[anchorIdx + 1]?.estimatedArrMin ?? null;
+      currentPositionLabel = lastStopName;
+      progressRatio = anchorIdx / Math.max(1, timeline.length - 1);
+    }
   } else if (runState === 'not_running_today') {
     nextStopName = originStop.name;
     nextStopTimeMin = trip.d[0];
@@ -900,11 +941,19 @@ export function computeTrainSnapshot(
   }
 
   let precomputedTrackCoords: [number, number][] | null = null;
-  if (isOfficialLiveSource && live && live.lat !== null && live.lon !== null) {
+  if (
+    runState === 'running' &&
+    isOfficialLiveSource &&
+    live &&
+    live.lat !== null &&
+    live.lon !== null
+  ) {
     precomputedTrackCoords = buildTrainTrackCoords(bundle, railSegments, trip.s);
     const snapped = snapGpsToTrack(live.lat, live.lon, precomputedTrackCoords, 280);
-    lat = snapped.lat;
-    lon = snapped.lon;
+    if (snapped.snapped || snapped.distMeters <= 5000) {
+      lat = snapped.lat;
+      lon = snapped.lon;
+    }
   }
 
   // Last officially confirmed stop reached/passed by the train.
@@ -1084,82 +1133,90 @@ export function getAllActiveTrains(
   railSegments?: RailSegmentsMap | null,
   learned?: LearnedProfilesBundle | null,
 ): ActiveMapTrain[] {
-  const { dateNum, weekdayBit } = parseDateStr(dateStr);
   // Deduplicate simultaneously active duplicate GTFS entries for the same train number
   // (e.g. HŽPP occasionally publishes both a partial-corridor copy and full trip for the same train),
   // always preferring the fuller route (more stops, then greater distance).
   const bestByTrainNum = new Map<string, { scoreStops: number; scoreKm: number; item: ActiveMapTrain }>();
 
-  for (let i = 0; i < bundle.trips.length; i++) {
-    const trip = bundle.trips[i];
-    if (!isTripActiveOnDate(trip, dateNum, weekdayBit)) continue;
-    const live = liveByTrain?.[trip.n];
-    // Wide coarse window handles early arrivals (-30m) and large delays (+180m);
-    // computeTrainSnapshot enforces the exact active window from cumulative per-stop times.
-    const start = trip.d[0] - 30;
-    const end = trip.a[trip.a.length - 1] + Math.max(0, live?.delayMinutes ?? 0) + 180;
-    if (nowMin < start || nowMin > end) continue;
+  const scanServiceDate = (svcDate: string, effNowMin: number, overnightOnly: boolean) => {
+    const { dateNum, weekdayBit } = parseDateStr(svcDate);
+    for (let i = 0; i < bundle.trips.length; i++) {
+      const trip = bundle.trips[i];
+      if (!isTripActiveOnDate(trip, dateNum, weekdayBit)) continue;
+      if (overnightOnly && trip.a[trip.a.length - 1] < 1440) continue;
+      const live = liveByTrain?.[trip.n];
+      // Wide coarse window handles early arrivals (-30m) and large delays (+180m);
+      // computeTrainSnapshot enforces the exact active window from cumulative per-stop times.
+      const start = trip.d[0] - 30;
+      const end = trip.a[trip.a.length - 1] + Math.max(0, live?.delayMinutes ?? 0) + 180;
+      if (effNowMin < start || effNowMin > end) continue;
 
-    const snap = computeTrainSnapshot(
-      bundle,
-      i,
-      dateStr,
-      nowMin,
-      true,
-      alerts,
-      live,
-      railSegments,
-      { includeTrackCoords: false, learned },
-    );
-    if (snap.runState !== 'running') continue;
+      const snap = computeTrainSnapshot(
+        bundle,
+        i,
+        svcDate,
+        effNowMin,
+        true,
+        alerts,
+        live,
+        railSegments,
+        { includeTrackCoords: false, learned },
+      );
+      if (snap.runState !== 'running') continue;
 
-    const prev = bestByTrainNum.get(snap.trainNumber);
-    if (
-      prev &&
-      (prev.scoreStops > trip.s.length ||
-        (prev.scoreStops === trip.s.length && prev.scoreKm >= trip.km))
-    ) {
-      continue;
+      const prev = bestByTrainNum.get(snap.trainNumber);
+      if (
+        prev &&
+        (prev.scoreStops > trip.s.length ||
+          (prev.scoreStops === trip.s.length && prev.scoreKm >= trip.km))
+      ) {
+        continue;
+      }
+
+      bestByTrainNum.set(snap.trainNumber, {
+        scoreStops: trip.s.length,
+        scoreKm: trip.km,
+        item: {
+          tripIndex: i,
+          trainNumber: snap.trainNumber,
+          category: snap.category,
+          originName: snap.originName,
+          destinationName: snap.destinationName,
+          lat: snap.lat,
+          lon: snap.lon,
+          bearingDeg: snap.bearingDeg,
+          progressRatio: snap.progressRatio,
+          currentPositionLabel: snap.currentPositionLabel,
+          lastStopName: snap.lastStopName,
+          lastStopLat: snap.lastStopLat,
+          lastStopLon: snap.lastStopLon,
+          lastStopTimeMin: snap.lastStopTimeMin,
+          confirmedLastStopName: snap.confirmedLastStopName,
+          confirmedLastStopLat: snap.confirmedLastStopLat,
+          confirmedLastStopLon: snap.confirmedLastStopLon,
+          confirmedLastStopTimeMin: snap.confirmedLastStopTimeMin,
+          confirmedLastStopDelayMin: snap.confirmedLastStopDelayMin,
+          confirmedLastStopIsPassing: snap.confirmedLastStopIsPassing,
+          nextStopName: snap.nextStopName,
+          nextStopTimeMin: snap.nextStopTimeMin,
+          delayMinutes: snap.delayMinutes,
+          hasReplacementBus: snap.hasReplacementBus,
+          isCurrentlyBus: snap.isCurrentlyBus,
+          hasAlert: snap.alerts.length > 0,
+          avgSpeedKmh: snap.overallAvgSpeedKmh,
+          provenance: snap.provenance,
+          isLiveConfirmed: snap.isLiveConfirmed,
+          isGpsLive: snap.isGpsLive,
+          composition: snap.composition,
+        },
+      });
     }
+  };
 
-    bestByTrainNum.set(snap.trainNumber, {
-      scoreStops: trip.s.length,
-      scoreKm: trip.km,
-      item: {
-        tripIndex: i,
-        trainNumber: snap.trainNumber,
-        category: snap.category,
-        originName: snap.originName,
-        destinationName: snap.destinationName,
-        lat: snap.lat,
-        lon: snap.lon,
-        bearingDeg: snap.bearingDeg,
-        progressRatio: snap.progressRatio,
-        currentPositionLabel: snap.currentPositionLabel,
-        lastStopName: snap.lastStopName,
-        lastStopLat: snap.lastStopLat,
-        lastStopLon: snap.lastStopLon,
-        lastStopTimeMin: snap.lastStopTimeMin,
-        confirmedLastStopName: snap.confirmedLastStopName,
-        confirmedLastStopLat: snap.confirmedLastStopLat,
-        confirmedLastStopLon: snap.confirmedLastStopLon,
-        confirmedLastStopTimeMin: snap.confirmedLastStopTimeMin,
-        confirmedLastStopDelayMin: snap.confirmedLastStopDelayMin,
-        confirmedLastStopIsPassing: snap.confirmedLastStopIsPassing,
-        nextStopName: snap.nextStopName,
-        nextStopTimeMin: snap.nextStopTimeMin,
-        delayMinutes: snap.delayMinutes,
-        hasReplacementBus: snap.hasReplacementBus,
-        isCurrentlyBus: snap.isCurrentlyBus,
-        hasAlert: snap.alerts.length > 0,
-        avgSpeedKmh: snap.overallAvgSpeedKmh,
-        provenance: snap.provenance,
-        isLiveConfirmed: snap.isLiveConfirmed,
-        isGpsLive: snap.isGpsLive,
-        composition: snap.composition,
-      },
-    });
+  if (nowMin < 780) {
+    scanServiceDate(addDaysToDateStr(dateStr, -1), nowMin + 1440, true);
   }
+  scanServiceDate(dateStr, nowMin, false);
   return Array.from(bestByTrainNum.values(), (entry) => entry.item);
 }
 
@@ -1212,122 +1269,136 @@ export function getStationBoard(
   alerts: ServiceAlert[] = [],
   liveByTrain?: Record<string, LiveTrainTelemetry>,
 ): { departures: StationBoardRow[]; arrivals: StationBoardRow[] } {
-  const { dateNum, weekdayBit } = parseDateStr(dateStr);
   const departures: StationBoardRow[] = [];
   const arrivals: StationBoardRow[] = [];
 
-  for (let i = 0; i < bundle.trips.length; i++) {
-    const trip = bundle.trips[i];
-    if (!isTripActiveOnDate(trip, dateNum, weekdayBit)) continue;
-    const pos = trip.s.indexOf(stopIdx);
-    if (pos === -1) continue;
+  const collectBoardForDate = (svcDate: string, effNowMin: number, overnightShiftMin: number) => {
+    const { dateNum, weekdayBit } = parseDateStr(svcDate);
+    for (let i = 0; i < bundle.trips.length; i++) {
+      const trip = bundle.trips[i];
+      if (!isTripActiveOnDate(trip, dateNum, weekdayBit)) continue;
+      if (overnightShiftMin > 0 && trip.a[trip.a.length - 1] < 1440) continue;
+      const pos = trip.s.indexOf(stopIdx);
+      if (pos === -1) continue;
 
-    const category = classifyTrainCategory(trip.n);
-    const matchedAlerts = getCachedMatchedAlertsForFullTrip(
-      bundle,
-      i,
-      trip,
-      alerts,
-      dateStr,
-    );
-    const hasReplacementBus = matchedAlerts.some((a) => a.isReplacementBus);
-    const noticeDelay = matchedAlerts.reduce(
-      (max, a) => Math.max(max, a.delayMinutes ?? 0),
-      0,
-    );
+      const rawDep = trip.d[pos];
+      const rawArr = trip.a[pos];
+      // Overnight pass from yesterday: only include stops that occur on today's calendar day (>= 1440)
+      if (overnightShiftMin > 0 && rawDep < 1440 && rawArr < 1440) continue;
 
-    const live = liveByTrain?.[trip.n] ?? null;
-    let depEstMin = trip.d[pos] + noticeDelay;
-    let arrEstMin = trip.a[pos] + noticeDelay;
-    let depDelay: number | null = noticeDelay > 0 ? noticeDelay : null;
-    let arrDelay: number | null = noticeDelay > 0 ? noticeDelay : null;
-    let isLiveConfirmed = false;
-    let confirmedStopName: string | null = null;
-    let compositionUnit: string | null = live?.composition?.unitCode ?? null;
-    let lowFloor = trip.w === 1;
-    let runState: TrainRunState;
-
-    if (live) {
-      const snap = computeTrainSnapshot(
+      const category = classifyTrainCategory(trip.n);
+      const matchedAlerts = getCachedMatchedAlertsForFullTrip(
         bundle,
         i,
-        dateStr,
-        nowMin,
-        true,
+        trip,
         alerts,
-        live,
-        null,
-        { includeTrackCoords: false },
+        svcDate,
       );
-      const entry = snap.timeline[pos];
-      if (entry) {
-        depEstMin = Math.round(entry.estimatedDepMin);
-        arrEstMin = Math.round(entry.estimatedArrMin);
-        const computedDepDelay = Math.round(entry.estimatedDepMin - entry.scheduledDepMin);
-        const computedArrDelay = Math.round(entry.estimatedArrMin - entry.scheduledArrMin);
-        depDelay = snap.isLiveConfirmed
-          ? computedDepDelay
-          : noticeDelay > 0
-            ? noticeDelay
-            : null;
-        arrDelay = snap.isLiveConfirmed
-          ? computedArrDelay
-          : noticeDelay > 0
-            ? noticeDelay
-            : null;
-      }
-      isLiveConfirmed = snap.isLiveConfirmed;
-      confirmedStopName = snap.confirmedLastStopName;
-      compositionUnit = snap.composition?.unitCode ?? compositionUnit;
-      lowFloor = snap.amenities.lowFloorConfirmed;
-      runState = snap.runState;
-    } else {
-      const startMin = trip.d[0];
-      const endMin = trip.a[trip.a.length - 1] + noticeDelay;
-      runState = nowMin < startMin ? 'upcoming' : nowMin > endMin ? 'finished' : 'running';
-    }
+      const hasReplacementBus = matchedAlerts.some((a) =>
+        isAlertReplacementBusForTrain(a, trip.n),
+      );
+      const noticeDelay = matchedAlerts.reduce(
+        (max, a) => Math.max(max, getAlertDelayMinutesForTrain(a, trip.n) ?? 0),
+        0,
+      );
 
-    if (pos < trip.s.length - 1) {
-      departures.push({
-        tripIndex: i,
-        trainNumber: trip.n,
-        category,
-        timeMin: trip.d[pos],
-        estimatedTimeMin: depEstMin,
-        counterpartStopName: bundle.stops[trip.s[trip.s.length - 1]]?.name ?? '',
-        routeName: bundle.routes[trip.r]?.name ?? '',
-        lowFloor,
-        bikesAllowed: trip.b === 1,
-        hasReplacementBus,
-        hasAlert: matchedAlerts.length > 0,
-        delayMinutes: depDelay,
-        isLiveConfirmed,
-        confirmedStopName,
-        compositionUnit,
-        runState,
-      });
+      const live = liveByTrain?.[trip.n] ?? null;
+      let depEstMin = rawDep + noticeDelay;
+      let arrEstMin = rawArr + noticeDelay;
+      let depDelay: number | null = noticeDelay > 0 ? noticeDelay : null;
+      let arrDelay: number | null = noticeDelay > 0 ? noticeDelay : null;
+      let isLiveConfirmed = false;
+      let confirmedStopName: string | null = null;
+      let compositionUnit: string | null = live?.composition?.unitCode ?? null;
+      let lowFloor = trip.w === 1;
+      let runState: TrainRunState;
+
+      if (live) {
+        const snap = computeTrainSnapshot(
+          bundle,
+          i,
+          svcDate,
+          effNowMin,
+          true,
+          alerts,
+          live,
+          null,
+          { includeTrackCoords: false },
+        );
+        const entry = snap.timeline[pos];
+        if (entry) {
+          depEstMin = Math.round(entry.estimatedDepMin);
+          arrEstMin = Math.round(entry.estimatedArrMin);
+          const computedDepDelay = Math.round(entry.estimatedDepMin - entry.scheduledDepMin);
+          const computedArrDelay = Math.round(entry.estimatedArrMin - entry.scheduledArrMin);
+          depDelay = snap.isLiveConfirmed
+            ? computedDepDelay
+            : noticeDelay > 0
+              ? noticeDelay
+              : null;
+          arrDelay = snap.isLiveConfirmed
+            ? computedArrDelay
+            : noticeDelay > 0
+              ? noticeDelay
+              : null;
+        }
+        isLiveConfirmed = snap.isLiveConfirmed;
+        confirmedStopName = snap.confirmedLastStopName;
+        compositionUnit = snap.composition?.unitCode ?? compositionUnit;
+        lowFloor = snap.amenities.lowFloorConfirmed;
+        runState = snap.runState;
+      } else {
+        const startMin = trip.d[0];
+        const endMin = trip.a[trip.a.length - 1] + noticeDelay;
+        runState = effNowMin < startMin ? 'upcoming' : effNowMin > endMin ? 'finished' : 'running';
+      }
+
+      if (pos < trip.s.length - 1 && (overnightShiftMin === 0 || rawDep >= 1440)) {
+        departures.push({
+          tripIndex: i,
+          trainNumber: trip.n,
+          category,
+          timeMin: rawDep - overnightShiftMin,
+          estimatedTimeMin: depEstMin - overnightShiftMin,
+          counterpartStopName: bundle.stops[trip.s[trip.s.length - 1]]?.name ?? '',
+          routeName: bundle.routes[trip.r]?.name ?? '',
+          lowFloor,
+          bikesAllowed: trip.b === 1,
+          hasReplacementBus,
+          hasAlert: matchedAlerts.length > 0,
+          delayMinutes: depDelay,
+          isLiveConfirmed,
+          confirmedStopName,
+          compositionUnit,
+          runState,
+        });
+      }
+      if (pos > 0 && (overnightShiftMin === 0 || rawArr >= 1440)) {
+        arrivals.push({
+          tripIndex: i,
+          trainNumber: trip.n,
+          category,
+          timeMin: rawArr - overnightShiftMin,
+          estimatedTimeMin: arrEstMin - overnightShiftMin,
+          counterpartStopName: bundle.stops[trip.s[0]]?.name ?? '',
+          routeName: bundle.routes[trip.r]?.name ?? '',
+          lowFloor,
+          bikesAllowed: trip.b === 1,
+          hasReplacementBus,
+          hasAlert: matchedAlerts.length > 0,
+          delayMinutes: arrDelay,
+          isLiveConfirmed,
+          confirmedStopName,
+          compositionUnit,
+          runState,
+        });
+      }
     }
-    if (pos > 0) {
-      arrivals.push({
-        tripIndex: i,
-        trainNumber: trip.n,
-        category,
-        timeMin: trip.a[pos],
-        estimatedTimeMin: arrEstMin,
-        counterpartStopName: bundle.stops[trip.s[0]]?.name ?? '',
-        routeName: bundle.routes[trip.r]?.name ?? '',
-        lowFloor,
-        bikesAllowed: trip.b === 1,
-        hasReplacementBus,
-        hasAlert: matchedAlerts.length > 0,
-        delayMinutes: arrDelay,
-        isLiveConfirmed,
-        confirmedStopName,
-        compositionUnit,
-        runState,
-      });
-    }
-  }
+  };
+
+  // Include post-midnight legs of yesterday's overnight trains on today's morning station board
+  collectBoardForDate(addDaysToDateStr(dateStr, -1), nowMin + 1440, 1440);
+  collectBoardForDate(dateStr, nowMin, 0);
 
   const dedupeBoardRows = (rows: StationBoardRow[]): StationBoardRow[] => {
     const out: StationBoardRow[] = [];

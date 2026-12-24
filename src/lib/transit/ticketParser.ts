@@ -188,23 +188,24 @@ export function parseHzppTicketText(
   let toStopId: string | null = null;
   let toStopName: string | null = null;
 
-  // 3a. Try explicit "Polazak ... Odredište ..." or "Station A -> Station B" patterns first
+  // 3a. Try explicit "Polazak ... Odredište ..." or "Station A -> Station B" patterns first (scan ALL matches so PDF headers with " - " don't block real pairs)
   const pairPatterns = [
-    /(?:polazak|od|from)\s*[:\-]?\s*([A-Za-zČĆŽŠĐčćžšđ.\-\s]{3,36}?)\s+(?:odredište|odrediste|do|to|->|→)\s*[:\-]?\s*([A-Za-zČĆŽŠĐčćžšđ.\-\s]{3,36}?)(?:\s+\d|\s*[,;|]|$)/i,
-    /([A-Za-zČĆŽŠĐčćžšđ.\-\s]{3,34}?)\s*(?:->|→|—|–|\s-\s)\s*([A-Za-zČĆŽŠĐčćžšđ.\-\s]{3,34}?)(?:\s+\d|\s*[,;|]|$)/,
+    /(?:polazak|od|from)\s*[:\-]?\s*([A-Za-zČĆŽŠĐčćžšđ.\-\s]{3,36}?)\s+(?:odredište|odrediste|do|to|->|→)\s*[:\-]?\s*([A-Za-zČĆŽŠĐčćžšđ.\-\s]{3,36}?)(?:\s+\d|\s*[,;|]|$)/gi,
+    /([A-Za-zČĆŽŠĐčćžšđ.\-\s]{3,34}?)\s*(?:->|→|—|–|\s-\s)\s*([A-Za-zČĆŽŠĐčćžšđ.\-\s]{3,34}?)(?:\s+\d|\s*[,;|]|$)/g,
   ];
   for (const pat of pairPatterns) {
-    const m = cleaned.match(pat);
-    if (!m) continue;
-    const hitA = matchHzppStationToStop(m[1].trim(), bundle, []);
-    const hitB = matchHzppStationToStop(m[2].trim(), bundle, []);
-    if (hitA && hitB && hitA.stopId !== hitB.stopId) {
-      fromStopId = hitA.stopId;
-      fromStopName = hitA.stopName;
-      toStopId = hitB.stopId;
-      toStopName = hitB.stopName;
-      break;
+    for (const m of cleaned.matchAll(pat)) {
+      const hitA = matchHzppStationToStop(m[1].trim(), bundle, []);
+      const hitB = matchHzppStationToStop(m[2].trim(), bundle, []);
+      if (hitA && hitB && hitA.stopId !== hitB.stopId) {
+        fromStopId = hitA.stopId;
+        fromStopName = hitA.stopName;
+        toStopId = hitB.stopId;
+        toStopName = hitB.stopName;
+        break;
+      }
     }
+    if (fromStopId && toStopId) break;
   }
 
   // 3b. Scan normalized text against all GTFS stops (longest names first to avoid partial hits)
@@ -215,18 +216,19 @@ export function parseHzppTicketText(
       .filter((x) => x.norm.length >= 4)
       .sort((a, b) => b.norm.length - a.norm.length);
 
-    const found: Array<{ pos: number; id: string; name: string }> = [];
+    const found: Array<{ pos: number; end: number; id: string; name: string }> = [];
     const seenIds = new Set<string>();
     for (const item of indexedStops) {
       if (seenIds.has(item.stop.id)) continue;
       const needle = ` ${item.norm} `;
       const pos = normText.indexOf(needle);
       if (pos >= 0) {
-        // Avoid matching a shorter substring already covered by a longer matched stop at same position
-        const overlapsExisting = found.some((f) => Math.abs(f.pos - pos) < 4);
+        const end = pos + needle.length;
+        // Avoid matching any shorter substring already covered anywhere inside a longer matched stop (e.g. "Brod Moravice" vs "Moravice")
+        const overlapsExisting = found.some((f) => pos < f.end && end > f.pos);
         if (!overlapsExisting) {
           seenIds.add(item.stop.id);
-          found.push({ pos, id: item.stop.id, name: item.stop.name });
+          found.push({ pos, end, id: item.stop.id, name: item.stop.name });
         }
       }
     }
@@ -238,7 +240,12 @@ export function parseHzppTicketText(
         const gk = matchHzppStationToStop('Zagreb GK', bundle, []);
         if (gk && !seenIds.has(gk.stopId)) {
           seenIds.add(gk.stopId);
-          found.push({ pos: gkMatch.index, id: gk.stopId, name: gk.stopName });
+          found.push({
+            pos: gkMatch.index,
+            end: gkMatch.index + gkMatch[0].length,
+            id: gk.stopId,
+            name: gk.stopName,
+          });
         }
       }
     }

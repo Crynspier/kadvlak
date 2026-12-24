@@ -1,4 +1,10 @@
-import { classifyTrainCategory, isTripActiveOnDate, parseDateStr } from './calendar';
+import { isAlertReplacementBusForTrain } from '../alerts/alertMatcher';
+import {
+  addDaysToDateStr,
+  classifyTrainCategory,
+  isTripActiveOnDate,
+  parseDateStr,
+} from './calendar';
 import { getSegmentCoords, type RailSegmentsMap } from './geometry';
 import { buildJourneyUrl, type JourneyLegSpec } from './journeyTracking';
 import { computeSliceDistanceKm, evaluateTransferRisk, matchAlertsForTrip } from './raptor';
@@ -149,7 +155,11 @@ export function findCandidateDepartures(
   alerts: ServiceAlert[] = [],
 ): CandidateDeparture[] {
   if (fromStopIdx < 0 || fromStopIdx >= bundle.stops.length) return [];
-  const { dateNum, weekdayBit } = parseDateStr(dateStr);
+  const dayOffset = minDepMin >= 1440 ? Math.floor(minDepMin / 1440) : 0;
+  const shiftMin = dayOffset * 1440;
+  const effectiveDateStr = addDaysToDateStr(dateStr, dayOffset);
+  const effectiveMinDep = minDepMin - shiftMin;
+  const { dateNum, weekdayBit } = parseDateStr(effectiveDateStr);
   const hubs = getHubStopIndices(bundle);
 
   const bestByKey = new Map<
@@ -165,7 +175,7 @@ export function findCandidateDepartures(
     if (boardPos < 0 || boardPos >= trip.s.length - 1) continue;
 
     const depMin = trip.d[boardPos];
-    if (depMin < minDepMin) continue;
+    if (depMin < effectiveMinDep) continue;
 
     const finalPos = trip.s.length - 1;
     const finalStopIdx = trip.s[finalPos];
@@ -194,8 +204,8 @@ export function findCandidateDepartures(
         stopName: st.name,
         lat: st.lat,
         lon: st.lon,
-        arrMin: trip.a[pos],
-        depMin: trip.d[pos],
+        arrMin: trip.a[pos] + shiftMin,
+        depMin: trip.d[pos] + shiftMin,
         isHub: hubs.has(sIdx) || pos === finalPos,
       });
     }
@@ -209,7 +219,7 @@ export function findCandidateDepartures(
             trip,
             slice,
             alerts,
-            dateStr,
+            effectiveDateStr,
             depMin,
             trip.a[finalPos],
           )
@@ -220,13 +230,13 @@ export function findCandidateDepartures(
       trainNumber: trip.n,
       category: classifyTrainCategory(trip.n),
       boardPos,
-      depMin,
+      depMin: depMin + shiftMin,
       finalStopIdx,
       finalStopId: finalStop.id,
       finalStopName: finalStop.name,
-      finalArrMin: trip.a[finalPos],
+      finalArrMin: trip.a[finalPos] + shiftMin,
       stopsAhead,
-      hasReplacementBus: matchedAlerts.some((a) => a.isReplacementBus),
+      hasReplacementBus: matchedAlerts.some((a) => isAlertReplacementBusForTrain(a, trip.n)),
       lowFloor: trip.w === 1,
       bikesAllowed: trip.b === 1,
     };
@@ -293,12 +303,23 @@ export function buildCustomLeg(
   const toStop = bundle.stops[toStopIdx];
   if (!fromStop || !toStop) return null;
 
-  const depMin = trip.d[candidate.boardPos];
-  const arrMin = trip.a[alightPos];
+  const shiftMin = candidate.depMin - trip.d[candidate.boardPos];
+  const dayOffset = shiftMin >= 1440 ? Math.floor(shiftMin / 1440) : 0;
+  const effectiveDateStr = addDaysToDateStr(dateStr, dayOffset);
+  const depMin = trip.d[candidate.boardPos] + shiftMin;
+  const arrMin = trip.a[alightPos] + shiftMin;
   const slice = trip.s.slice(candidate.boardPos, alightPos + 1);
   const matchedAlerts =
     alerts.length > 0
-      ? matchAlertsForTrip(bundle, trip, slice, alerts, dateStr, depMin, arrMin)
+      ? matchAlertsForTrip(
+          bundle,
+          trip,
+          slice,
+          alerts,
+          effectiveDateStr,
+          trip.d[candidate.boardPos],
+          trip.a[alightPos],
+        )
       : [];
 
   return {
@@ -318,7 +339,7 @@ export function buildCustomLeg(
     durationMin: Math.max(1, arrMin - depMin),
     distanceKm: computeSliceDistanceKm(bundle, slice),
     stopCount: slice.length - 1,
-    hasReplacementBus: matchedAlerts.some((a) => a.isReplacementBus),
+    hasReplacementBus: matchedAlerts.some((a) => isAlertReplacementBusForTrain(a, trip.n)),
     lowFloor: candidate.lowFloor,
     bikesAllowed: candidate.bikesAllowed,
     finalStopName: candidate.finalStopName,

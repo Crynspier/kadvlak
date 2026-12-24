@@ -63,7 +63,7 @@ import {
   getAllActiveTrains,
   getStationBoard,
 } from '../transit/position';
-import { classifyPunctuality } from '../transit/punctuality';
+import { classifyPunctuality, formatPunctualityText } from '../transit/punctuality';
 import { evaluateTransferRisk, findJourneys } from '../transit/raptor';
 import { parseHzppTicketPayload, parseHzppTicketText } from '../transit/ticketParser';
 import type { ScheduleBundle, ServiceAlert } from '../transit/types';
@@ -1858,13 +1858,182 @@ describe('RAPTOR multi-hop routing & transfer risk', () => {
       new Date('2026-12-24T05:00:00Z'),
     );
 
+    const unfolded = ics.replace(/\r\n /g, '');
+    // Verify RFC 5545 Section 3.1 75-octet folding on every physical line
+    const enc = new TextEncoder();
+    for (const line of ics.split('\r\n')) {
+      expect(enc.encode(line).length).toBeLessThanOrEqual(75);
+    }
+
     expect(ics).toContain('BEGIN:VCALENDAR\r\n');
     expect(ics).toContain('TZID:Europe/Zagreb\r\n');
     expect(ics).toContain('DTSTART;TZID=Europe/Zagreb:20261224T060000\r\n');
     expect(ics).toContain('DTEND;TZID=Europe/Zagreb:20261224T082500\r\n');
-    expect(ics).toContain('SUMMARY:Vlak Varaždin → Zagreb GK (3601+2203)\r\n');
-    expect(ics).toContain('Presjedanje: Koprivnica (15 min)');
-    expect(ics).toContain('[Zamjenski autobus]');
+    expect(unfolded).toContain('SUMMARY:Vlak Varaždin → Zagreb GK (3601+2203)');
+    expect(unfolded).toContain('Presjedanje: Koprivnica (15 min)');
+    expect(unfolded).toContain('[Zamjenski autobus]');
     expect(ics).toContain('END:VCALENDAR\r\n');
+
+    // Overnight midnight-crossing transfer (Leg 1 arrives 23:40, Leg 2 departs 00:50 next day -> 70 min transfer & next-day DTEND)
+    const overnightIcs = buildJourneyIcs(
+      {
+        dateStr: '2026-12-24',
+        fromName: 'Split',
+        toName: 'Varaždin',
+        legs: [
+          { trainNumber: '1820', fromStopName: 'Split', toStopName: 'Zagreb GK', depMin: 21 * 60, arrMin: 23 * 60 + 40 },
+          { trainNumber: '3001', fromStopName: 'Zagreb GK', toStopName: 'Varaždin', depMin: 50, arrMin: 140 },
+        ],
+      },
+      new Date('2026-12-24T20:00:00Z'),
+    );
+    const unfoldedOvernight = overnightIcs.replace(/\r\n /g, '');
+    expect(overnightIcs).toContain('DTSTART;TZID=Europe/Zagreb:20261224T210000\r\n');
+    expect(overnightIcs).toContain('DTEND;TZID=Europe/Zagreb:20261225T022000\r\n');
+    expect(unfoldedOvernight).toContain('Presjedanje: Zagreb GK (70 min)');
+  });
+
+  it('prevents GTFS-RT stopSequence bleed onto next stop, preserves positive HŽPP delays, scopes daily bus flags, keeps disjoint open rail blue, and fixes ticket/consist/punctuality edge cases', () => {
+    const baseBundle = createSyntheticBundle();
+    const threeStopBundle: ScheduleBundle = {
+      ...baseBundle,
+      trips: [
+        {
+          n: '3601',
+          r: 0,
+          b: 1,
+          w: 1,
+          s: [0, 1, 2],
+          a: [360, 410, 440],
+          d: [360, 415, 440],
+          c: [[20260101, 20271231, 127]],
+          km: 65,
+        },
+      ],
+    };
+
+    // 1. GTFS-RT stopSequence = 2 for stop index 1 must NOT falsely confirm stop index 2!
+    const snapRt = computeTrainSnapshot(
+      threeStopBundle,
+      0, // 3601: s-vz (0) -> s-kc (1) -> s-kl (2)
+      '2026-12-09',
+      10 * 60,
+      true,
+      [],
+      {
+        trainNumber: '3601',
+        delayMinutes: 7,
+        lat: null,
+        lon: null,
+        stopTimeUpdates: [{ stopId: 's-kc', stopSequence: 2, arrivalDelayMin: 7, departureDelayMin: -2 }],
+        provenance: 'live_gtfs_rt',
+        updatedAt: '2026-12-09T09:00:00Z',
+      },
+    );
+    expect(snapRt.timeline[1].confirmed).toBe(true);
+    expect(snapRt.timeline[2].confirmed).toBe(false);
+
+    // 2. Positive HŽPP delay (+11m) at confirmed intermediate station must NOT be wiped when nowMin < schedArr + 11!
+    const snapPos = computeTrainSnapshot(
+      threeStopBundle,
+      0, // 3601 arrives s-kc at 06:50 (410), departs 06:55 (415)
+      '2026-12-09',
+      411, // 06:51 (< 410 + 11 = 421)
+      true,
+      [],
+      {
+        trainNumber: '3601',
+        delayMinutes: 11,
+        lat: null,
+        lon: null,
+        confirmedStopName: 'Koprivnica',
+        provenance: 'live_hzpp',
+        updatedAt: '2026-12-09T05:51:00Z',
+      },
+    );
+    expect(snapPos.timeline[1].delayMin).toBe(11);
+    expect(snapPos.timeline[2].delayMin).toBe(11);
+
+    // 3. Daily digest with bus for 5826 and normal notice for 3601 must NOT tag 3601 as replacement bus
+    const mixedDaily: ServiceAlert = {
+      id: 'daily-mix',
+      category: 'daily',
+      title: 'Dnevne obavijesti za 9. prosinca 2026.',
+      summary: '5826 Šibenik – Perković zamjenski autobus',
+      changes: [
+        'Zbog poteškoća vlak 5826 Šibenik – Perković zamijenjen je autobusom.',
+        'Putnici vlaka 971 koriste redovni vlak 3601.',
+      ],
+      corridor: null,
+      isReplacementBus: true,
+      trainNumbers: ['5826', '971', '3601'],
+      stopNames: [],
+      delayMinutes: null,
+      validFrom: null,
+      validTo: null,
+      sourceUrl: 'https://www.hzpp.hr',
+      lastSeenAt: '2026-12-09T06:00:00Z',
+    };
+    const snapNonBus = computeTrainSnapshot(threeStopBundle, 0, '2026-12-09', 380, true, [mixedDaily]);
+    expect(snapNonBus.hasReplacementBus).toBe(false);
+    expect(snapNonBus.isCurrentlyBus).toBe(false);
+
+    // 4. Disjoint bus alerts on A->B and C->D must leave open rail B->C in highlightLines (not muted contextLines!)
+    const fourStopBundle: ScheduleBundle = {
+      ...baseBundle,
+      stops: [
+        { id: 'a', name: 'A', lat: 45.8, lon: 16.0 },
+        { id: 'b', name: 'B', lat: 45.85, lon: 16.1 },
+        { id: 'c', name: 'C', lat: 45.9, lon: 16.2 },
+        { id: 'd', name: 'D', lat: 45.95, lon: 16.3 },
+      ],
+    };
+    const busAB: ServiceAlert = {
+      ...mixedDaily,
+      id: 'bus-ab',
+      category: 'works',
+      corridorStopIds: ['a', 'b'],
+      busRouteCoords: [
+        [16.0, 45.8],
+        [16.1, 45.85],
+      ],
+    };
+    const busCD: ServiceAlert = {
+      ...mixedDaily,
+      id: 'bus-cd',
+      category: 'works',
+      corridorStopIds: ['c', 'd'],
+      busRouteCoords: [
+        [16.2, 45.9],
+        [16.3, 45.95],
+      ],
+    };
+    const split = splitRailAndBusForSlice(fourStopBundle, null, [0, 1, 2, 3], [busAB, busCD], false);
+    expect(split.busLines).toHaveLength(2);
+    expect(split.highlightLines).toHaveLength(1); // B -> C remains active blue rail!
+
+    // 5. ticketParser handles suffix-overlapping station names ("Brod Moravice" vs "Moravice") and header dashes
+    const moraviceBundle: ScheduleBundle = {
+      ...baseBundle,
+      stops: [
+        { id: 's-bm', name: 'Brod Moravice', lat: 45.46, lon: 14.97 },
+        { id: 's-m', name: 'Moravice', lat: 45.42, lon: 15.01 },
+        { id: 's-zg', name: 'Zagreb Glavni kolodvor', lat: 45.8, lon: 15.98 },
+      ],
+    };
+    const parsedTicket = parseHzppTicketText(
+      'HŽPP - Putnički prijevoz d.o.o. Karta 24.12.2026. Brod Moravice Zagreb GK',
+      moraviceBundle,
+    );
+    expect(parsedTicket.fromStopName).toBe('Brod Moravice');
+    expect(parsedTicket.toStopName).toBe('Zagreb Glavni kolodvor');
+
+    // 6. Composition & punctuality safety
+    expect(decodeHzppComposition('AUTOBUS')?.family).toBe('unknown');
+    expect(decodeHzppComposition('947861121095')?.unitCode).toBe('6112-109');
+    expect(decodeHzppComposition('5111-012')?.family).toBe('macosa_emu');
+    expect(formatPunctualityText(0, false, 'hr')).toBe('Procjena');
+    expect(classifyPunctuality(Number.NaN, true, false)).toBe('on_time');
+    expect(formatPunctualityText(Number.NaN, false, 'en')).toBe('Estimated');
   });
 });

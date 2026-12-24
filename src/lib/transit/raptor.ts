@@ -1,9 +1,14 @@
 import {
+  addDaysToDateStr,
   classifyTrainCategory,
   isTripActiveOnDate,
   parseDateStr,
 } from './calendar';
-import { matchAlertsForTripOnDate } from '../alerts/alertMatcher';
+import {
+  getAlertDelayMinutesForTrain,
+  isAlertReplacementBusForTrain,
+  matchAlertsForTripOnDate,
+} from '../alerts/alertMatcher';
 import type {
   CompactTrip,
   JourneyLeg,
@@ -126,24 +131,61 @@ export function findJourneys(
   if (fromStopIdx < 0 || toStopIdx < 0) return [];
   if (fromStopIdx >= bundle.stops.length || toStopIdx >= bundle.stops.length) return [];
 
-  const { dateNum, weekdayBit } = parseDateStr(dateStr);
   const stopCount = bundle.stops.length;
 
-  // 1. Filter active trips on this date and index stop -> active trips
-  const activeTrips: ActiveTripRef[] = [];
+  // 1. Filter active trips on this date (deduplicating overlapping GTFS variants per train+dep,
+  // plus next-day morning trips for overnight connections and prev-day overnight legs when searching early morning)
+  interface ShiftedTripRef extends ActiveTripRef {
+    shiftMin: number;
+    serviceDate: string;
+  }
+  const activeTrips: ShiftedTripRef[] = [];
   const tripsAtStop: Array<Array<{ activeIdx: number; pos: number }>> = Array.from(
     { length: stopCount },
     () => [],
   );
 
-  for (let i = 0; i < bundle.trips.length; i++) {
-    const trip = bundle.trips[i];
-    if (!isTripActiveOnDate(trip, dateNum, weekdayBit)) continue;
-    const activeIdx = activeTrips.length;
-    activeTrips.push({ tripIdx: i, trip });
-    for (let pos = 0; pos < trip.s.length; pos++) {
-      tripsAtStop[trip.s[pos]].push({ activeIdx, pos });
+  let hasOvernightTrip = false;
+  const addTripsForDate = (
+    svcDate: string,
+    shiftMin: number,
+    filterFn?: (trip: CompactTrip) => boolean,
+  ) => {
+    const { dateNum: dn, weekdayBit: wb } = parseDateStr(svcDate);
+    const bestByKey = new Map<string, { scoreStops: number; scoreKm: number; tripIdx: number; trip: CompactTrip }>();
+    for (let i = 0; i < bundle.trips.length; i++) {
+      const trip = bundle.trips[i];
+      if (!isTripActiveOnDate(trip, dn, wb)) continue;
+      if (filterFn && !filterFn(trip)) continue;
+      const key = `${trip.n}|${trip.d[0]}`;
+      const prev = bestByKey.get(key);
+      if (
+        prev &&
+        (prev.scoreStops > trip.s.length ||
+          (prev.scoreStops === trip.s.length && prev.scoreKm >= trip.km))
+      ) {
+        continue;
+      }
+      bestByKey.set(key, { scoreStops: trip.s.length, scoreKm: trip.km, tripIdx: i, trip });
     }
+    for (const { tripIdx, trip } of bestByKey.values()) {
+      if (shiftMin === 0 && trip.a[trip.a.length - 1] >= 1440) {
+        hasOvernightTrip = true;
+      }
+      const activeIdx = activeTrips.length;
+      activeTrips.push({ tripIdx, trip, shiftMin, serviceDate: svcDate });
+      for (let pos = 0; pos < trip.s.length; pos++) {
+        tripsAtStop[trip.s[pos]].push({ activeIdx, pos });
+      }
+    }
+  };
+
+  if (departureMin < 720) {
+    addTripsForDate(addDaysToDateStr(dateStr, -1), -1440, (t) => t.a[t.a.length - 1] >= 1440);
+  }
+  addTripsForDate(dateStr, 0);
+  if (hasOvernightTrip) {
+    addTripsForDate(addDaysToDateStr(dateStr, 1), 1440, (t) => t.d[0] < 720);
   }
 
   if (activeTrips.length === 0) return [];
@@ -151,9 +193,10 @@ export function findJourneys(
   // 2. Gather distinct departure times from origin >= departureMin
   const originDepartures = new Set<number>();
   for (const { activeIdx, pos } of tripsAtStop[fromStopIdx]) {
-    const trip = activeTrips[activeIdx].trip;
-    if (pos < trip.s.length - 1 && trip.d[pos] >= departureMin) {
-      originDepartures.add(trip.d[pos]);
+    const { trip, shiftMin } = activeTrips[activeIdx];
+    const dep = trip.d[pos] + shiftMin;
+    if (pos < trip.s.length - 1 && dep >= departureMin && dep < 1440) {
+      originDepartures.add(dep);
     }
   }
   const sortedWaveDeps = Array.from(originDepartures).sort((a, b) => a - b);
@@ -195,7 +238,7 @@ export function findJourneys(
       const transferSlack = k === 1 ? 0 : minTransferMin;
 
       for (const [activeIdx, startPos] of earliestBoardPos.entries()) {
-        const { tripIdx, trip } = activeTrips[activeIdx];
+        const { tripIdx, trip, shiftMin } = activeTrips[activeIdx];
         let boardedPos = -1;
         let boardedStop = -1;
 
@@ -204,7 +247,7 @@ export function findJourneys(
 
           // Alight if already onboard
           if (boardedPos !== -1) {
-            const arrMin = trip.a[pos];
+            const arrMin = trip.a[pos] + shiftMin;
             // Cap unreasonable layovers (> 5h total wait) implicitly by preferring earliest arrival
             if (arrMin < bestArr[k][stopIdx] && arrMin < bestOverall[stopIdx]) {
               bestArr[k][stopIdx] = arrMin;
@@ -214,7 +257,7 @@ export function findJourneys(
                 tripIdx,
                 boardPos: boardedPos,
                 alightPos: pos,
-                depMin: trip.d[boardedPos],
+                depMin: trip.d[boardedPos] + shiftMin,
                 arrMin,
               };
               nextMarked.add(stopIdx);
@@ -224,12 +267,12 @@ export function findJourneys(
           // Check if we can board (or re-board earlier) at this stop from round k-1
           const prevRoundArr = bestArr[k - 1][stopIdx];
           if (prevRoundArr < 1e9 && pos < trip.s.length - 1) {
-            const dep = trip.d[pos];
+            const dep = trip.d[pos] + shiftMin;
             const minBoardTime = prevRoundArr + transferSlack;
             // Avoid absurd 6h+ waits at intermediate stations
             const maxBoardTime = k === 1 ? waveDepMin + 2 : prevRoundArr + 240;
             if (dep >= minBoardTime && dep <= maxBoardTime) {
-              if (boardedPos === -1 || dep < trip.d[boardedPos]) {
+              if (boardedPos === -1 || dep < trip.d[boardedPos] + shiftMin) {
                 boardedPos = pos;
                 boardedStop = stopIdx;
               }
@@ -330,13 +373,15 @@ export function findJourneys(
         trip,
         stopSliceIndices,
         alerts,
-        dateStr,
-        bp.depMin,
-        bp.arrMin,
+        bp.depMin >= 1440 ? addDaysToDateStr(dateStr, 1) : dateStr,
+        bp.depMin >= 1440 ? bp.depMin - 1440 : bp.depMin,
+        bp.depMin >= 1440 ? bp.arrMin - 1440 : bp.arrMin,
       );
-      const hasReplacementBus = matchedAlerts.some((a) => a.isReplacementBus);
+      const hasReplacementBus = matchedAlerts.some((a) =>
+        isAlertReplacementBusForTrain(a, trip.n),
+      );
       const noticeDelay = matchedAlerts.reduce(
-        (max, a) => Math.max(max, a.delayMinutes ?? 0),
+        (max, a) => Math.max(max, getAlertDelayMinutesForTrain(a, trip.n) ?? 0),
         0,
       );
       const estimatedDelayMin =
@@ -412,5 +457,11 @@ export function findJourneys(
     };
   });
 
-  return journeys;
+  // Deduplicate any equal-time/equal-ID chains cleanly so React keys and displayed options stay unique
+  const seenIds = new Set<string>();
+  return journeys.filter((j) => {
+    if (seenIds.has(j.id)) return false;
+    seenIds.add(j.id);
+    return true;
+  });
 }

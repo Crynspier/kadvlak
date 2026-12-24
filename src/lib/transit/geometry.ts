@@ -85,7 +85,9 @@ export function interpolateAlongPolyline(
   let total = 0;
   const lengths: number[] = [];
   for (let i = 1; i < coords.length; i++) {
-    const d = Math.hypot(coords[i][0] - coords[i - 1][0], coords[i][1] - coords[i - 1][1]);
+    const midLat = (coords[i - 1][1] + coords[i][1]) * 0.5;
+    const cosLat = Math.cos((midLat * Math.PI) / 180);
+    const d = Math.hypot((coords[i][0] - coords[i - 1][0]) * cosLat, coords[i][1] - coords[i - 1][1]);
     lengths.push(d);
     total += d;
   }
@@ -328,31 +330,41 @@ export function splitRailAndBusForSlice(
   }
 
   const sliceStopIdList = stopSlice.map((idx) => bundle.stops[idx]?.id ?? '');
-  const coveredBusStopIds = new Set<string>();
+  const coveredBusEdges = new Set<string>();
 
   for (const a of matchedAlerts) {
     if (!a.isReplacementBus || !a.busRouteCoords || a.busRouteCoords.length < 2) continue;
     const alertSet = new Set(a.corridorStopIds ?? []);
+    const overlapPositions: number[] = [];
     const overlapIndices: number[] = [];
     for (let i = 0; i < stopSlice.length; i++) {
       const sid = sliceStopIdList[i];
       if (alertSet.has(sid)) {
+        overlapPositions.push(i);
         overlapIndices.push(stopSlice[i]);
       }
     }
     if (overlapIndices.length < 2) continue;
 
-    // Skip if all overlapping stops are already covered by a more specific bus alert
-    const newStopFound = overlapIndices.some(
-      (idx) => !coveredBusStopIds.has(bundle.stops[idx]?.id ?? ''),
-    );
-    if (!newStopFound) continue;
+    // Collect edges inside this slice covered by THIS alert
+    const alertEdges: string[] = [];
+    for (let k = 1; k < overlapPositions.length; k++) {
+      const pPrev = overlapPositions[k - 1];
+      const pCurr = overlapPositions[k];
+      if (pCurr === pPrev + 1) {
+        alertEdges.push(`${sliceStopIdList[pPrev]}|${sliceStopIdList[pCurr]}`);
+      }
+    }
+    // Skip if all overlapping edges are already covered by a more specific bus alert
+    if (alertEdges.length > 0 && alertEdges.every((ek) => coveredBusEdges.has(ek))) {
+      continue;
+    }
+    for (const ek of alertEdges) coveredBusEdges.add(ek);
 
     const overlapIdSet = new Set<string>();
     for (const idx of overlapIndices) {
       const sid = bundle.stops[idx]?.id ?? '';
       busStopIds.add(sid);
-      coveredBusStopIds.add(sid);
       overlapIdSet.add(sid);
     }
 
@@ -378,7 +390,7 @@ export function splitRailAndBusForSlice(
   }
 
   // Split rail edges: bus-replaced edges go to muted contextLines, unaffected rail goes to highlightLines (unless forceMuted)
-  if (forceMuted || busStopIds.size === 0) {
+  if (forceMuted || coveredBusEdges.size === 0) {
     const coords = buildTrainTrackCoords(bundle, railSegments, stopSlice);
     if (coords.length >= 2) {
       if (forceMuted) contextLines.push(coords);
@@ -388,12 +400,10 @@ export function splitRailAndBusForSlice(
   }
 
   let curRun: number[] = [stopSlice[0]];
-  let curIsBus =
-    busStopIds.has(sliceStopIdList[0]) && busStopIds.has(sliceStopIdList[1]);
+  let curIsBus = coveredBusEdges.has(`${sliceStopIdList[0]}|${sliceStopIdList[1]}`);
 
   for (let i = 1; i < stopSlice.length; i++) {
-    const edgeIsBus =
-      busStopIds.has(sliceStopIdList[i - 1]) && busStopIds.has(sliceStopIdList[i]);
+    const edgeIsBus = coveredBusEdges.has(`${sliceStopIdList[i - 1]}|${sliceStopIdList[i]}`);
     if (edgeIsBus === curIsBus) {
       curRun.push(stopSlice[i]);
     } else {

@@ -1,4 +1,5 @@
 import { matchHzppStationToStop } from '../realtime/hzppLive';
+import { computeBaselineDelayAtTarget } from '../realtime/learning';
 import { classifyTrainCategory, isTripActiveOnDate, parseDateStr } from './calendar';
 import type { TrainSnapshot } from './position';
 import type { CompactTrip, LiveTrainTelemetry, ScheduleBundle, TrainCategory } from './types';
@@ -302,6 +303,35 @@ function resolveOpposingLiveState(
         confirmedPos = matched.tripPos;
       }
     }
+    if (liveB.confirmedStopId) {
+      for (let k = tripB.s.length - 1; k >= 0; k--) {
+        if (bundle.stops[tripB.s[k]]?.id === liveB.confirmedStopId) {
+          if (k > confirmedPos) {
+            confirmedPos = k;
+            confirmedStopName = bundle.stops[tripB.s[k]]?.name ?? confirmedStopName;
+          }
+          break;
+        }
+      }
+    }
+    if (liveB.stopTimeUpdates && liveB.stopTimeUpdates.length > 0) {
+      const seqOffset = liveB.stopTimeUpdates.some((u) => u.stopSequence === 0) ? 0 : 1;
+      for (let k = tripB.s.length - 1; k >= 0; k--) {
+        const sid = bundle.stops[tripB.s[k]]?.id;
+        const hit = liveB.stopTimeUpdates.find(
+          (u) => (u.stopId && u.stopId === sid) || (!u.stopId && u.stopSequence === k + seqOffset),
+        );
+        if (hit) {
+          if (k > confirmedPos) {
+            confirmedPos = k;
+            confirmedStopName = bundle.stops[tripB.s[k]]?.name ?? confirmedStopName;
+          }
+          if (typeof hit.departureDelayMin === 'number') delayMin = hit.departureDelayMin;
+          else if (typeof hit.arrivalDelayMin === 'number') delayMin = hit.arrivalDelayMin;
+          break;
+        }
+      }
+    }
     if (liveB.confirmedStops) {
       for (let k = tripB.s.length - 1; k >= 0; k--) {
         const sid = bundle.stops[tripB.s[k]]?.id;
@@ -321,8 +351,12 @@ function resolveOpposingLiveState(
 
   const scheduledArrMin = tripB.a[posB];
   const scheduledDepMin = tripB.d[posB];
-  const liveArrMin = scheduledArrMin + delayMin;
-  const liveDepMin = Math.max(liveArrMin, scheduledDepMin + delayMin);
+  const propagatedDelay =
+    confirmedPos >= 0 && confirmedPos < posB
+      ? computeBaselineDelayAtTarget(tripB, confirmedPos, delayMin, posB)
+      : delayMin;
+  const liveArrMin = scheduledArrMin + propagatedDelay;
+  const liveDepMin = Math.max(liveArrMin, scheduledDepMin + propagatedDelay);
 
   let status: OpposingTrainStatus = 'scheduled';
   if (isToday) {
@@ -470,6 +504,18 @@ export function detectTrainStationHolds(
             (Boolean(liveB) && Math.abs(approxDelayB) >= 2);
           const blocksPhysicallyOverlap =
             approxLiveDepBAtShared < estArrAAtShared && approxLiveArrB > estDepA - 1;
+          // Guard against express trains skipping intermediate passing stations where the opposing local
+          // train can cleanly cross in between (multi-block span > 25 min with an intermediate passing loop).
+          const blockDurationMin = Math.max(0, tripA.a[nearestSharedPosA] - tripA.d[i]);
+          let hasIntermediatePassingLoop = false;
+          if (blockDurationMin > 25 && posB - nearestSharedPosB > 1) {
+            for (let kb = nearestSharedPosB + 1; kb < posB; kb++) {
+              if (passingStops.has(tripB.s[kb])) {
+                hasIntermediatePassingLoop = true;
+                break;
+              }
+            }
+          }
 
           const isPotentialLiveCrossing =
             isToday &&
@@ -478,6 +524,7 @@ export function detectTrainStationHolds(
             estArrA - nowMin <= 60 &&
             hasRealLiveShift &&
             blocksPhysicallyOverlap &&
+            !hasIntermediatePassingLoop &&
             approxLiveArrB <= estDepA + 15;
 
           if (!isScheduledCrossing && !isPotentialLiveCrossing) continue;
@@ -703,8 +750,6 @@ export function detectIncomingTurnaround(
   const originDepNotConfirmed = liveA?.liveStatus === 'DEPARTURE_NOT_CONFIRMED';
   const originDepEst = snapshot.timeline[0].estimatedDepMin;
 
-  // Hide immediately once our train has confirmed departure from origin (and is running)
-  // OR has any official confirmation past its origin station!
   const confirmedDepartedOrigin = Boolean(
     isToday &&
       snapshot.runState === 'running' &&
@@ -713,10 +758,10 @@ export function detectIncomingTurnaround(
       nowMin >= originDepEst,
   );
   const confirmedPastOrigin =
-    isToday && snapshot.timeline.slice(1).some((st) => Boolean(st.confirmed));
-  if (confirmedDepartedOrigin || confirmedPastOrigin) return null;
-
-  if (isToday && nowMin > originDepEst + 25) return null;
+    isToday &&
+    (snapshot.timeline.slice(1).some((st) => Boolean(st.confirmed)) ||
+      Boolean(snapshot.confirmedLastStopIsPassing));
+  if (confirmedPastOrigin) return null;
 
   const originStopIdx = tripA.s[0];
   const originStop = bundle.stops[originStopIdx];
@@ -726,6 +771,11 @@ export function detectIncomingTurnaround(
   const schedDepA = tripA.d[0];
   const catA = classifyTrainCategory(tripA.n);
   const unitCodeA = liveA?.composition?.unitCode?.trim() || null;
+
+  // If no exact rolling-stock code is known, respect the confirmed origin departure & +25m cutoff early
+  if (!unitCodeA && (confirmedDepartedOrigin || (isToday && nowMin > originDepEst + 25))) {
+    return null;
+  }
 
   const { visitsByStop } = getActiveStopIndex(bundle, dateStr);
   const visits = visitsByStop.get(originStopIdx) ?? [];
@@ -815,6 +865,16 @@ export function detectIncomingTurnaround(
 
   if (!best) return null;
 
+  // Apply post-selection cutoffs:
+  // - Non-confirmed (probable) turnarounds hide immediately upon confirmed origin departure or >25m past dep.
+  // - Confirmed exact-unit turnarounds stay visible ONLY while that physical unit is still approaching;
+  //   once it has arrived and our train departed, hide immediately.
+  if (best.info.confidence !== 'confirmed') {
+    if (confirmedDepartedOrigin || (isToday && nowMin > originDepEst + 25)) return null;
+  } else if (isToday && nowMin > Math.max(originDepEst + 25, best.info.liveArrMin + 10)) {
+    return null;
+  }
+
   // If the incoming consist already arrived long ago and our train has already departed by schedule
   // (without DEPARTURE_NOT_CONFIRMED), don't show a stale "arrived HH:MM" card while en route.
   if (
@@ -823,7 +883,7 @@ export function detectIncomingTurnaround(
     !originDepNotConfirmed &&
     best.info.hasArrived &&
     !best.info.isApproaching &&
-    nowMin >= originDepEst + 3
+    (confirmedDepartedOrigin || nowMin >= originDepEst + 3)
   ) {
     return null;
   }
@@ -845,6 +905,30 @@ export function resolveActiveHoldPin(
 ): ActiveHoldPin | null {
   if (!isToday || snapshot.runState === 'finished') return null;
 
+  // Determine whether an express train's passing-through HŽPP confirmation already sits past `pos`
+  const passingStopPastPos = (pos: number): boolean => {
+    if (
+      !snapshot.confirmedLastStopIsPassing ||
+      snapshot.confirmedLastStopLat === null ||
+      snapshot.confirmedLastStopLon === null
+    ) {
+      return false;
+    }
+    let bestIdx = 0;
+    let bestDistSq = Infinity;
+    for (let k = 0; k < snapshot.timeline.length; k++) {
+      const st = snapshot.timeline[k];
+      const dSq =
+        (st.lat - snapshot.confirmedLastStopLat) ** 2 +
+        (st.lon - snapshot.confirmedLastStopLon) ** 2;
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq;
+        bestIdx = k;
+      }
+    }
+    return bestIdx > pos;
+  };
+
   // 1. Origin turnaround hold: if our confirmed physical trainset hasn't arrived yet and our train
   //    hasn't been confirmed past origin, keep our marker pinned at the origin station.
   if (
@@ -852,12 +936,14 @@ export function resolveActiveHoldPin(
     incomingTurnaround.confidence === 'confirmed' &&
     incomingTurnaround.isApproaching &&
     snapshot.timeline.length > 1 &&
-    !snapshot.timeline.slice(1).some((st) => Boolean(st.confirmed))
+    !snapshot.timeline.slice(1).some((st) => Boolean(st.confirmed)) &&
+    !passingStopPastPos(0)
   ) {
     const originEntry = snapshot.timeline[0];
+    const originMaxHold = Math.max(originEntry.scheduledDepMin, originEntry.estimatedDepMin) + 30;
     if (
       nowMin >= originEntry.estimatedDepMin - 1 &&
-      nowMin <= Math.min(originEntry.scheduledDepMin + 30, incomingTurnaround.liveArrMin + 5)
+      nowMin <= Math.min(originMaxHold, incomingTurnaround.liveArrMin + 5)
     ) {
       return {
         tripPos: 0,
@@ -887,7 +973,9 @@ export function resolveActiveHoldPin(
     const opp = hold.opposingTrain;
     if (!opp || opp.confirmedCleared || opp.status === 'cleared') continue;
 
-    const confirmedPastHere = snapshot.timeline.slice(pos + 1).some((st) => Boolean(st.confirmed));
+    const confirmedPastHere =
+      snapshot.timeline.slice(pos + 1).some((st) => Boolean(st.confirmed)) ||
+      passingStopPastPos(pos);
     if (confirmedPastHere) continue;
 
     const entry = snapshot.timeline[pos];
@@ -895,9 +983,10 @@ export function resolveActiveHoldPin(
 
     const oppStillApproaching = opp.liveArrMin > nowMin - 1;
     const pushesPastDep = opp.liveArrMin > entry.estimatedDepMin - 1;
+    const maxHoldHere = Math.max(entry.scheduledDepMin, entry.estimatedDepMin) + 25;
     const withinHoldWindow =
       nowMin >= entry.estimatedArrMin - 0.5 &&
-      nowMin <= Math.min(entry.scheduledDepMin + 25, opp.liveArrMin + 4);
+      nowMin <= Math.min(maxHoldHere, opp.liveArrMin + 4);
 
     if (oppStillApproaching && pushesPastDep && withinHoldWindow) {
       return {

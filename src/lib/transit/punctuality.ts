@@ -23,10 +23,11 @@ export function classifyPunctuality(
   isBus = false,
 ): PunctualityTone {
   if (isBus) return 'bus';
-  if (!isConfirmed && (delayMin === null || delayMin === undefined || delayMin === 0)) {
+  const hasFiniteDelay = typeof delayMin === 'number' && Number.isFinite(delayMin);
+  if (!isConfirmed && (!hasFiniteDelay || delayMin === 0)) {
     return 'estimated';
   }
-  if (delayMin === null || delayMin === undefined) {
+  if (!hasFiniteDelay) {
     return isConfirmed ? 'on_time' : 'estimated';
   }
   if (delayMin < 0) return 'early';
@@ -80,7 +81,7 @@ export function formatPunctualityText(
   isConfirmed: boolean,
   lang: 'hr' | 'en',
 ): string {
-  if (delayMin === null || delayMin === undefined) {
+  if (delayMin === null || delayMin === undefined || !Number.isFinite(delayMin)) {
     return isConfirmed
       ? lang === 'hr'
         ? 'Potvrđeno'
@@ -93,6 +94,9 @@ export function formatPunctualityText(
     return lang === 'hr' ? `${delayMin} min (ranije)` : `${delayMin} min (early)`;
   }
   if (delayMin === 0) {
+    if (!isConfirmed) {
+      return lang === 'hr' ? 'Procjena' : 'Estimated';
+    }
     return lang === 'hr' ? 'Na vrijeme' : 'On time';
   }
   return `+${delayMin} min`;

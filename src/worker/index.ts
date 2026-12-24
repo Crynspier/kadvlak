@@ -96,12 +96,13 @@ app.use('/api/*', async (c, next) => {
     resCacheControl.includes('public') &&
     !resCacheControl.includes('no-cache')
   ) {
-    const toCache = c.res.clone();
-    toCache.headers.set('Access-Control-Allow-Origin', '*');
     try {
-      c.executionCtx.waitUntil(edgeCache.put(cacheKey, toCache));
+      const cloned = c.res.clone();
+      const toCache = new Response(cloned.body, cloned);
+      toCache.headers.set('Access-Control-Allow-Origin', '*');
+      c.executionCtx.waitUntil(edgeCache.put(cacheKey, toCache).catch(() => {}));
     } catch {
-      // No ExecutionContext in test/dev environments
+      // No ExecutionContext or cache unavailable in test/dev environments
     }
   }
 });
@@ -135,7 +136,6 @@ interface LearnedCacheEntry {
 let cachedScheduleBundle: ScheduleBundle | null = null;
 let cachedLiveSnapshot: LiveSnapshotCache | null = null;
 let cachedBaguette: BaguetteCache | null = null;
-let inFlightLiveFetch: Promise<LiveSnapshotCache> | null = null;
 let cachedTrailsDate: string | null = null;
 let cachedTrailsByTrain: Record<string, Record<string, ConfirmedStopRecord>> = {};
 const cachedLearnedByDayType = new Map<DayTypeBucket, LearnedCacheEntry>();
@@ -170,11 +170,11 @@ async function getCachedLiveTelemetry(
   if (cachedLiveSnapshot && nowMs - cachedLiveSnapshot.fetchedAtMs < minTtl) {
     return cachedLiveSnapshot;
   }
-  if (inFlightLiveFetch) {
-    return inFlightLiveFetch;
-  }
 
-  inFlightLiveFetch = (async () => {
+  // Note: NEVER share an in-flight Promise across requests in Cloudflare Workers —
+  // awaiting another request's fetch/D1 I/O throws "Cannot perform I/O on behalf of a different request"
+  // and can permanently poison the isolate if the originating request disconnects.
+  try {
     const npt = createRealtimeProvider(env);
     let live: Record<string, LiveTrainTelemetry> = {};
     let providerName = 'hzpp';
@@ -312,26 +312,32 @@ async function getCachedLiveTelemetry(
     cachedLiveSnapshot = snap;
 
     // Record station transitions & daily delay profiles asynchronously without adding latency to /api/live
-    if (env.DB && Object.keys(live).length > 0) {
+    if (env.DB && Object.keys(live).length > 0 && executionCtx) {
       const recordTask = (async () => {
-        const b = bundleForLearning ?? (await getWorkerScheduleBundle(env, originUrl));
-        await recordLiveTransitionsToD1(env.DB, b, live, clock.dateStr, updatedAt);
-      })();
-      if (executionCtx) {
         try {
-          executionCtx.waitUntil(recordTask);
+          const b = bundleForLearning ?? (await getWorkerScheduleBundle(env, originUrl));
+          await recordLiveTransitionsToD1(env.DB, b, live, clock.dateStr, updatedAt);
         } catch {
-          // Non-Worker environment fallback
+          // Non-fatal background D1 logging error
         }
+      })();
+      try {
+        executionCtx.waitUntil(recordTask);
+      } catch {
+        // Non-Worker environment fallback
       }
     }
 
     return snap;
-  })().finally(() => {
-    inFlightLiveFetch = null;
-  });
-
-  return inFlightLiveFetch;
+  } catch {
+    if (cachedLiveSnapshot) return cachedLiveSnapshot;
+    return {
+      live: {},
+      updatedAt: new Date().toISOString(),
+      provider: 'hzpp',
+      fetchedAtMs: Date.now(),
+    };
+  }
 }
 
 async function checkRateLimit(
@@ -695,7 +701,13 @@ app.post('/api/refresh', async (c) => {
 
 app.get('/api/train/:trainNumber/live', async (c) => {
   const trainNumber = c.req.param('trainNumber').trim();
-  const snap = await getCachedLiveTelemetry(c.env, false, c.req.url);
+  let ctx: { waitUntil: (promise: Promise<unknown>) => void } | undefined;
+  try {
+    ctx = c.executionCtx;
+  } catch {
+    ctx = undefined;
+  }
+  const snap = await getCachedLiveTelemetry(c.env, false, c.req.url, ctx);
   const telemetry = snap.live[trainNumber] ?? null;
   return c.json(
     {

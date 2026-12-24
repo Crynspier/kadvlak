@@ -125,7 +125,7 @@ export function buildCompensationInfo(params: {
   const emailSubject =
     lang === 'hr'
       ? `Zahtjev za naknadu zbog kašnjenja vlaka ${category} ${trainNumber} (${dateStr})`
-      : `Delay compensation claim — Train ${category} ${trainNumber} (${dateStr})`;
+      : `Delay compensation claim: Train ${category} ${trainNumber} (${dateStr})`;
 
   const emailBody =
     lang === 'hr'

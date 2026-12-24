@@ -1723,8 +1723,8 @@ export function JourneyPage() {
                                 className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--surface-subtle)] text-[var(--fg-subtle)] border border-[var(--border)]"
                                 title={
                                   lang === 'hr'
-                                    ? 'Vrijeme iz voznog reda — HŽPP nije poslao potvrdu na ovoj stanici'
-                                    : 'Timetable time only — not confirmed live by HŽPP'
+                                    ? 'Vrijeme iz voznog reda (HŽPP nije poslao potvrdu na ovoj stanici)'
+                                    : 'Timetable time only (not confirmed live by HŽPP)'
                                 }
                               >
                                 {lang === 'hr' ? 'po VR' : 'sched.'}
@@ -1955,18 +1955,18 @@ export function JourneyPage() {
                         <div className="px-3.5 py-2 text-[11px] text-[var(--status-warn)] bg-[var(--status-warn-soft)] leading-snug">
                           {transferAfter.isJunctionFeederConnection
                             ? lang === 'hr'
-                              ? `Čvorište ${transferAfter.stationName}: ${transferAfter.outgoingTrainNumber} (${formatMinutesHHMM(transferAfter.liveDepMin)}) još nije potvrđen dalje — moguće čeka ${snap.hasReplacementBus ? 'autobus/' : 'vezu '}${snap.trainNumber} (bez javnog jamstva HŽPP-a).`
-                              : `Junction ${transferAfter.stationName}: ${transferAfter.outgoingTrainNumber} (${formatMinutesHHMM(transferAfter.liveDepMin)}) has no downstream confirmation yet — may be holding for ${snap.hasReplacementBus ? 'bus/' : ''}${snap.trainNumber}.`
+                              ? `Čvorište ${transferAfter.stationName}: ${transferAfter.outgoingTrainNumber} (${formatMinutesHHMM(transferAfter.liveDepMin)}) još nije potvrđen dalje, moguće čeka ${snap.hasReplacementBus ? 'autobus/' : 'vezu '}${snap.trainNumber} (bez javnog jamstva HŽPP-a).`
+                              : `Junction ${transferAfter.stationName}: ${transferAfter.outgoingTrainNumber} (${formatMinutesHHMM(transferAfter.liveDepMin)}) has no downstream confirmation yet, may be holding for ${snap.hasReplacementBus ? 'bus/' : ''}${snap.trainNumber}.`
                             : lang === 'hr'
-                              ? `Polazak ${transferAfter.outgoingTrainNumber} (${formatMinutesHHMM(transferAfter.liveDepMin)}) još nije potvrđen na idućoj stanici — moguće čeka vezu ${snap.trainNumber}.`
-                              : `Departure of ${transferAfter.outgoingTrainNumber} (${formatMinutesHHMM(transferAfter.liveDepMin)}) is unconfirmed downstream — may be holding for ${snap.trainNumber}.`}
+                              ? `Polazak ${transferAfter.outgoingTrainNumber} (${formatMinutesHHMM(transferAfter.liveDepMin)}) još nije potvrđen na idućoj stanici, moguće čeka vezu ${snap.trainNumber}.`
+                              : `Departure of ${transferAfter.outgoingTrainNumber} (${formatMinutesHHMM(transferAfter.liveDepMin)}) is unconfirmed downstream, may be holding for ${snap.trainNumber}.`}
                         </div>
                       )}
                       {isSmallNegativeBeforeDep && (
                         <div className="px-3.5 py-2 text-[11px] text-[var(--fg-muted)] leading-snug">
                           {lang === 'hr'
-                            ? `Dolazak ${snap.trainNumber} kasni ${Math.abs(transferAfter.liveWaitMin)} min iza polaska ${transferAfter.outgoingTrainNumber}. Čvorišni vlakovi ponekad pričekaju — čim ${transferAfter.outgoingTrainNumber} potvrdi idući kolodvor, prikazat će se „✓ Prošao”.`
-                            : `${snap.trainNumber} ETA is ${Math.abs(transferAfter.liveWaitMin)} min after ${transferAfter.outgoingTrainNumber} departure. Junction trains sometimes hold — status switches to “✓ Departed” once confirmed downstream.`}
+                            ? `Dolazak ${snap.trainNumber} kasni ${Math.abs(transferAfter.liveWaitMin)} min iza polaska ${transferAfter.outgoingTrainNumber}. Čvorišni vlakovi ponekad pričekaju; čim ${transferAfter.outgoingTrainNumber} potvrdi idući kolodvor, prikazat će se „✓ Prošao”.`
+                            : `${snap.trainNumber} ETA is ${Math.abs(transferAfter.liveWaitMin)} min after ${transferAfter.outgoingTrainNumber} departure. Junction trains sometimes hold; status switches to “✓ Departed” once confirmed downstream.`}
                         </div>
                       )}
 

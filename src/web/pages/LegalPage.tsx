@@ -127,10 +127,10 @@ export function LegalPage() {
           {isHr ? (
             <>
               <p className="m-0">
-                Svi podaci prikazani u aplikaciji Kadvlak — uključujući vozne redove, prijedloge
+                Svi podaci prikazani u aplikaciji Kadvlak (uključujući vozne redove, prijedloge
                 presjedanja, ocjene rizika veze, izračunate i potvrđene položaje vlakova na karti,
                 kašnjenja, rute zamjenskih autobusa, sastave garnitura te povijesne trendove i
-                naučene brzine — dostupni su{' '}
+                naučene brzine) dostupni su{' '}
                 <strong className="text-[var(--fg)]">isključivo u informativne svrhe („kakvi jesu” i „kako su dostupni”)</strong>,
                 bez ikakvog izričitog ili prešutnog jamstva točnosti, potpunosti, ažurnosti ili
                 neprekidne dostupnosti.
@@ -151,9 +151,9 @@ export function LegalPage() {
           ) : (
             <>
               <p className="m-0">
-                All information displayed in Kadvlak — including timetables, transfer options,
+                All information displayed in Kadvlak (including timetables, transfer options,
                 connection-risk ratings, estimated or confirmed map positions, delays, replacement
-                bus routes, rolling-stock consists, and historical trends — is provided{' '}
+                bus routes, rolling-stock consists, and historical trends) is provided{' '}
                 <strong className="text-[var(--fg)]">strictly for informational purposes (&ldquo;as is&rdquo; and &ldquo;as available&rdquo;)</strong>,
                 without express or implied warranty of accuracy, completeness, timeliness, or
                 uninterrupted availability.
@@ -262,16 +262,16 @@ export function LegalPage() {
           </li>
           <li>
             <strong className="text-[var(--fg)]">OpenStreetMap &amp; OpenFreeMap:</strong>{' '}
-            {isHr ? 'podloga karte i geometrija željezničkih pruga — ' : 'map tiles and rail geometry — '}
+            {isHr ? 'podloga karte i geometrija željezničkih pruga (' : 'map tiles and rail geometry ('}
             <a
               href="https://www.openstreetmap.org/copyright"
               target="_blank"
               rel="noreferrer"
               className="text-[var(--accent-text)] hover:underline"
             >
-              © OpenStreetMap contributors (ODbL)
+              © OpenStreetMap contributors, ODbL
             </a>
-            .
+            ).
           </li>
           <li>
             <strong className="text-[var(--fg)]">Project OSRM:</strong>{' '}

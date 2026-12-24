@@ -127,23 +127,23 @@ export function PrivacyPage() {
         </p>
         <ul className="m-0 pl-5 flex flex-col gap-1.5 text-xs sm:text-sm text-[var(--fg-muted)] leading-relaxed">
           <li>
-            <code className="mono text-[var(--fg)]">kadvlak-theme</code> —{' '}
+            <code className="mono text-[var(--fg)]">kadvlak-theme</code>:{' '}
             {isHr ? 'odabir tamnog ili svijetlog prikaza.' : 'dark or light theme preference.'}
           </li>
           <li>
-            <code className="mono text-[var(--fg)]">kadvlak-lang</code> —{' '}
+            <code className="mono text-[var(--fg)]">kadvlak-lang</code>:{' '}
             {isHr ? 'odabrani jezik sučelja (HR / EN).' : 'selected UI language (HR / EN).'}
           </li>
           <li>
-            <code className="mono text-[var(--fg)]">kadvlak-favorites-v1</code> —{' '}
+            <code className="mono text-[var(--fg)]">kadvlak-favorites-v1</code>:{' '}
             {isHr ? 'tvoje spremljene relacije, vlakovi i kolodvori.' : 'your starred routes, trains, and stations.'}
           </li>
           <li>
-            <code className="mono text-[var(--fg)]">kadvlak-recent-v1</code> —{' '}
+            <code className="mono text-[var(--fg)]">kadvlak-recent-v1</code>:{' '}
             {isHr ? 'zadnjih 6 nedavnih pretraga radi bržeg pristupa.' : 'your last 6 recent searches for quick access.'}
           </li>
           <li>
-            <code className="mono text-[var(--fg)]">kadvlak-triplog-v1</code> —{' '}
+            <code className="mono text-[var(--fg)]">kadvlak-triplog-v1</code>:{' '}
             {isHr ? 'tvoj osobni dnevnik spremljenih vožnji i kilometraže (ako koristiš način „U vlaku sam”).' : 'your personal saved rides and mileage log (if you use Onboard mode).'}
           </li>
           <li>

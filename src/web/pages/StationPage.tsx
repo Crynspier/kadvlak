@@ -129,7 +129,7 @@ export function StationPage() {
       <div
         role="dialog"
         aria-modal="true"
-        aria-label={`${stop.name} — ${lang === 'hr' ? 'Zaslon perona' : 'Platform display'}`}
+        aria-label={`${stop.name} · ${lang === 'hr' ? 'Zaslon perona' : 'Platform display'}`}
         className="fixed inset-0 z-50 bg-[#0B0E14] text-[#F3F2EE] flex flex-col overflow-hidden"
       >
         <header className="px-4 sm:px-8 py-4 border-b border-white/15 flex flex-wrap items-center justify-between gap-3 bg-[#101520]">

@@ -282,8 +282,8 @@ export function MapPage() {
                 count: filterCounts.fast,
                 title:
                   lang === 'hr'
-                    ? 'Samo brzi i IC vlakovi (ICN, IC, B, IR) — može se kombinirati s ostalim filterima'
-                    : 'Fast and IC trains only (ICN, IC, B, IR) — combinable with other filters',
+                    ? 'Samo brzi i IC vlakovi (ICN, IC, B, IR), može se kombinirati s ostalim filterima'
+                    : 'Fast and IC trains only (ICN, IC, B, IR), combinable with other filters',
               },
               {
                 key: 'delayed' as const,

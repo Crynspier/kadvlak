@@ -328,11 +328,11 @@ export function AlightAlarmModal({
                         unavailable
                           ? mode === 'minutes'
                             ? isHr
-                              ? `Nedostupno — do dolaska ostalo je samo ~${remainingMin} min`
-                              : `Unavailable — only ~${remainingMin} min remaining`
+                              ? `Nedostupno: do dolaska ostalo je samo ~${remainingMin} min`
+                              : `Unavailable: only ~${remainingMin} min remaining`
                             : isHr
-                              ? `Nedostupno — do kolodvora je manje od ${preset} km`
-                              : `Unavailable — under ${preset} km remaining`
+                              ? `Nedostupno: do kolodvora je manje od ${preset} km`
+                              : `Unavailable: under ${preset} km remaining`
                           : undefined
                       }
                       className={`mono min-h-[30px] px-2.5 rounded-[var(--radius-sm)] text-xs font-semibold border transition-colors ${
@@ -361,11 +361,11 @@ export function AlightAlarmModal({
             <div className="px-3 py-2.5 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--status-warn-soft)] text-xs text-[var(--status-warn)] leading-relaxed">
               {mode === 'minutes'
                 ? isHr
-                  ? `Do kolodvora ${targetStop.stopName} ostalo je samo ~${remainingMin} min — vremenski alarm nije moguće postaviti jer si već pred dolaskom.`
-                  : `Only ~${remainingMin} min remain to ${targetStop.stopName} — cannot set a time alert because arrival is imminent.`
+                  ? `Do kolodvora ${targetStop.stopName} ostalo je samo ~${remainingMin} min. Vremenski alarm nije moguće postaviti jer si već pred dolaskom.`
+                  : `Only ~${remainingMin} min remain to ${targetStop.stopName}. Cannot set a time alert because arrival is imminent.`
                 : isHr
-                  ? `Trenutno si samo ${currentGpsDistKm ?? '< 1'} km od kolodvora ${targetStop.stopName} — alarm po udaljenosti više nije moguće postaviti.`
-                  : `You are already ${currentGpsDistKm ?? '< 1'} km from ${targetStop.stopName} — cannot set a distance alert.`}
+                  ? `Trenutno si samo ${currentGpsDistKm ?? '< 1'} km od kolodvora ${targetStop.stopName}. Alarm po udaljenosti više nije moguće postaviti.`
+                  : `You are already ${currentGpsDistKm ?? '< 1'} km from ${targetStop.stopName}. Cannot set a distance alert.`}
             </div>
           )}
 

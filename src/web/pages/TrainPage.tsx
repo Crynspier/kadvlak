@@ -1279,8 +1279,8 @@ export function TrainPage() {
                 ·{' '}
                 {wakeLockActive
                   ? lang === 'hr'
-                    ? 'zaslon ostaje budan — ostavi karticu otvorenom'
-                    : 'screen stays awake — keep tab open'
+                    ? 'zaslon ostaje budan, ostavi karticu otvorenom'
+                    : 'screen stays awake, keep tab open'
                   : lang === 'hr'
                     ? 'ostavi karticu otvorenom'
                     : 'keep this tab open'}
@@ -1321,11 +1321,11 @@ export function TrainPage() {
               <AlarmClock size={14} strokeWidth={2} className="shrink-0" aria-hidden="true" />
               {alightAlarm.mode === 'minutes'
                 ? lang === 'hr'
-                  ? `Približavaš se kolodvoru ${activeAlarmTargetStop.stopName} (~${remainingMinToAlight ?? alightAlarm.value} min do dolaska) — pripremi se za silazak.`
-                  : `Approaching ${activeAlarmTargetStop.stopName} (~${remainingMinToAlight ?? alightAlarm.value} min remaining) — prepare to alight.`
+                  ? `Približavaš se kolodvoru ${activeAlarmTargetStop.stopName} (~${remainingMinToAlight ?? alightAlarm.value} min do dolaska). Pripremi se za silazak.`
+                  : `Approaching ${activeAlarmTargetStop.stopName} (~${remainingMinToAlight ?? alightAlarm.value} min remaining). Prepare to alight.`
                 : lang === 'hr'
-                  ? `Približavaš se kolodvoru ${activeAlarmTargetStop.stopName} (${onboardDistToAlightKm ?? `< ${alightAlarm.value}`} km) — pripremi se za silazak.`
-                  : `Approaching ${activeAlarmTargetStop.stopName} (${onboardDistToAlightKm ?? `< ${alightAlarm.value}`} km) — prepare to alight.`}
+                  ? `Približavaš se kolodvoru ${activeAlarmTargetStop.stopName} (${onboardDistToAlightKm ?? `< ${alightAlarm.value}`} km). Pripremi se za silazak.`
+                  : `Approaching ${activeAlarmTargetStop.stopName} (${onboardDistToAlightKm ?? `< ${alightAlarm.value}`} km). Prepare to alight.`}
             </span>
             <button
               type="button"
@@ -2001,8 +2001,8 @@ export function TrainPage() {
                       title={
                         hasLaterConfirmedDelay
                           ? lang === 'hr'
-                            ? `Samo po voznom redu (${formatMinutesHHMM(shownSchedMin)}) — HŽPP nije potvrdio stvarni prolazak na ovoj stanici`
-                            : `Timetable time only (${formatMinutesHHMM(shownSchedMin)}) — HŽPP did not confirm this stop`
+                            ? `Samo po voznom redu (${formatMinutesHHMM(shownSchedMin)}): HŽPP nije potvrdio stvarni prolazak na ovoj stanici`
+                            : `Timetable time only (${formatMinutesHHMM(shownSchedMin)}): HŽPP did not confirm this stop`
                           : isEstimatedPast
                             ? lang === 'hr'
                               ? `Procijenjeno na temelju potvrđenih kolodvora · redovno ${formatMinutesHHMM(shownSchedMin)} (${shownDelayMin > 0 ? '+' : ''}${shownDelayMin} min)`
@@ -2052,8 +2052,8 @@ export function TrainPage() {
                           className="text-[10px] text-[var(--fg-subtle)]"
                           title={
                             lang === 'hr'
-                              ? 'Višetjedni povijesni prosjek prethodnih vožnji — uvijek dođi na stanicu po službenom vremenu gore.'
-                              : 'Multi-week historical average from prior runs — always arrive by the official time above.'
+                              ? 'Višetjedni povijesni prosjek prethodnih vožnji. Uvijek dođi na stanicu po službenom vremenu gore.'
+                              : 'Multi-week historical average from prior runs. Always arrive by the official time above.'
                           }
                         >
                           {lang === 'hr' ? 'obično ~' : 'typ. ~'}
@@ -2165,8 +2165,8 @@ export function TrainPage() {
                             className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-[var(--surface-subtle)] text-[var(--fg-subtle)] border border-[var(--border)] shrink-0"
                             title={
                               lang === 'hr'
-                                ? 'Vrijeme iz voznog reda — HŽPP nije poslao potvrdu polaska/prolaska na ovoj stanici'
-                                : 'Timetable time only — HŽPP did not report a live confirmation at this stop'
+                                ? 'Vrijeme iz voznog reda (HŽPP nije poslao potvrdu polaska/prolaska na ovoj stanici)'
+                                : 'Timetable time only (HŽPP did not report a live confirmation at this stop)'
                             }
                           >
                             {lang === 'hr' ? 'po VR' : 'sched.'}

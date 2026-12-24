@@ -217,9 +217,17 @@ export function TopBar() {
 
       {isOffline && (
         <div className="border-t border-[var(--border)] bg-[var(--status-warn-soft)] text-[var(--status-warn)]">
-          <div className="container-shell py-1.5 flex items-center gap-2 text-xs font-medium">
-            <WifiOff size={14} strokeWidth={1.75} aria-hidden="true" />
+          <div className="container-shell py-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs font-medium">
+            <WifiOff size={14} strokeWidth={1.75} className="shrink-0" aria-hidden="true" />
             <span>{t.offlineBanner}</span>
+            {liveUpdatedAt && (
+              <span className="mono opacity-90">
+                ·{' '}
+                {lang === 'hr'
+                  ? `zadnje stanje uživo: ${formatRelativeAge(liveUpdatedAt, lang, nowMs)}`
+                  : `last live update: ${formatRelativeAge(liveUpdatedAt, lang, nowMs)}`}
+              </span>
+            )}
           </div>
         </div>
       )}

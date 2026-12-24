@@ -121,7 +121,7 @@ export function TrainPage() {
   const onboardLastFixRef = useRef<{ lat: number; lon: number; ts: number } | null>(null);
 
   // Keep screen awake while local onboard GPS tracking is active
-  useWakeLock(onboardActive);
+  const wakeLockActive = useWakeLock(onboardActive);
 
   const liveTelemetry: LiveTrainTelemetry | null = isToday
     ? (trainId ? liveByTrain[trainId] : undefined) ?? trainLiveFallback
@@ -487,12 +487,7 @@ export function TrainPage() {
       ? Number(haversineKm(onboardCoords.lat, onboardCoords.lon, alightTargetStop.lat, alightTargetStop.lon).toFixed(1))
       : null;
 
-  // Trigger a one-shot gentle local arrival alarm when within 3 km of the alighting stop
-  useEffect(() => {
-    if (!onboardActive || !alightAlarmEnabled || alightAlarmTriggered) return;
-    if (onboardDistToAlightKm === null || onboardDistToAlightKm > 3.0) return;
-    setAlightAlarmTriggered(true);
-
+  const playTransitChime = () => {
     try {
       navigator.vibrate?.([220, 120, 220]);
     } catch {
@@ -524,6 +519,14 @@ export function TrainPage() {
     } catch {
       // ignore audio autoplay restriction
     }
+  };
+
+  // Trigger a one-shot gentle local arrival alarm when within 3 km of the alighting stop
+  useEffect(() => {
+    if (!onboardActive || !alightAlarmEnabled || alightAlarmTriggered) return;
+    if (onboardDistToAlightKm === null || onboardDistToAlightKm > 3.0) return;
+    setAlightAlarmTriggered(true);
+    playTransitChime();
     if (typeof Notification !== 'undefined' && Notification.permission === 'granted' && alightTargetStop) {
       try {
         new Notification(
@@ -1218,6 +1221,34 @@ export function TrainPage() {
                 {lang === 'hr' ? 'Završi' : 'Stop'}
               </button>
             </div>
+            {alightAlarmEnabled && !alightAlarmTriggered && alightTargetStop && (
+              <div className="w-full pt-2 mt-1 border-t border-[var(--border)] flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--fg-muted)]">
+                <span className="inline-flex items-center gap-1.5">
+                  <AlarmClock size={12} strokeWidth={2} className="text-[var(--accent-text)] shrink-0" aria-hidden="true" />
+                  <span>
+                    {wakeLockActive
+                      ? lang === 'hr'
+                        ? 'Alarm aktivan · zaslon ostaje budan — ostavi karticu otvorenom (zaključavanje može pauzirati GPS).'
+                        : 'Alert active · screen stays awake — keep this tab open (locking may pause GPS).'
+                      : lang === 'hr'
+                        ? 'Alarm aktivan — ostavi karticu otvorenom i zaslon uključen dok traje praćenje.'
+                        : 'Alert active — keep this tab open and screen on while tracking.'}
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  onClick={playTransitChime}
+                  className="font-semibold text-[var(--accent-text)] hover:underline cursor-pointer shrink-0"
+                  title={
+                    lang === 'hr'
+                      ? 'Provjeri zvuk i vibraciju (ujedno otključava zvuk u mobilnom pregledniku)'
+                      : 'Test chime and vibration (also unlocks mobile browser audio)'
+                  }
+                >
+                  {lang === 'hr' ? 'Test zvuka' : 'Test sound'}
+                </button>
+              </div>
+            )}
             {alightAlarmTriggered && alightTargetStop && (
               <div className="w-full pt-2 mt-1 border-t border-[var(--border)] flex items-center justify-between gap-2 text-[var(--status-warn)] font-semibold">
                 <span className="inline-flex items-center gap-1.5">

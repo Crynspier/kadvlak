@@ -382,7 +382,91 @@ export function HomePage() {
   const tomorrowStr = addDaysToDateStr(clock.dateStr, 1);
 
   return (
-    <main className="container-shell py-5 sm:py-6 flex flex-col gap-6">
+    <main className="container-shell py-5 sm:py-6 flex flex-col gap-5">
+      {/* Pinned Commuter Favorites Bar (1-tap access with live departures & instant return swap) */}
+      {favorites.length > 0 && (
+        <section
+          aria-label={lang === 'hr' ? 'Spremljene relacije i kolodvori' : 'Saved routes and stations'}
+          className="flex flex-wrap items-center gap-2"
+        >
+          <span className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--fg-muted)]">
+            <Star size={12} strokeWidth={2} className="text-[var(--status-warn)] fill-current" aria-hidden="true" />
+            {lang === 'hr' ? 'Spremljeno:' : 'Saved:'}
+          </span>
+          {favorites.map((fav) => {
+            const nextDeps = fav.type === 'route' ? favoriteRouteNextMap.get(fav.id) : undefined;
+            let reverseRouteUrl: string | null = null;
+            if (fav.type === 'route') {
+              const qPart = fav.url.includes('?') ? fav.url.split('?')[1] : '';
+              const sp = new URLSearchParams(qPart);
+              const fId = sp.get('from');
+              const tId = sp.get('to');
+              if (fId && tId) {
+                reverseRouteUrl = `/relacija?from=${encodeURIComponent(tId)}&to=${encodeURIComponent(fId)}`;
+              }
+            }
+            return (
+              <span
+                key={fav.id}
+                className="inline-flex items-stretch rounded-[var(--radius-sm)] border border-[var(--accent-border)] bg-[var(--accent-soft)] text-xs text-[var(--fg)] overflow-hidden"
+              >
+                <Link
+                  to={fav.url}
+                  className="px-2.5 py-1.5 hover:underline inline-flex flex-wrap items-center gap-x-1.5 gap-y-0.5 font-medium"
+                >
+                  {fav.type === 'station' && (
+                    <MapPin size={11} strokeWidth={2} className="text-[var(--accent-text)] shrink-0" aria-hidden="true" />
+                  )}
+                  {fav.type === 'train' && (
+                    <TrainFront size={11} strokeWidth={2} className="text-[var(--accent-text)] shrink-0" aria-hidden="true" />
+                  )}
+                  <span>{fav.label}</span>
+                  {nextDeps && nextDeps.length > 0 && (
+                    <span className="mono text-[11px] font-normal text-[var(--fg-muted)] inline-flex items-center gap-1">
+                      <span>·</span>
+                      {nextDeps.map((dep, idx) => (
+                        <span key={`${dep.trainNumber}-${idx}`} className="inline-flex items-center gap-0.5">
+                          {idx > 0 && <span>,</span>}
+                          <span className="text-[var(--fg)] font-semibold">{dep.depLabel}</span>
+                          {dep.delayMin !== null && dep.delayMin > 0 && (
+                            <span className="text-[var(--status-danger)] font-semibold">
+                              (+{dep.delayMin}m)
+                            </span>
+                          )}
+                        </span>
+                      ))}
+                    </span>
+                  )}
+                </Link>
+                {reverseRouteUrl && (
+                  <Link
+                    to={reverseRouteUrl}
+                    aria-label={
+                      lang === 'hr'
+                        ? `Povratni smjer za ${fav.label}`
+                        : `Return direction for ${fav.label}`
+                    }
+                    title={lang === 'hr' ? 'Obrnuti smjer (povratak)' : 'Reverse direction (return)'}
+                    className="px-2 py-1.5 text-[var(--accent-text)] hover:bg-[var(--accent)]/15 inline-flex items-center border-l border-[var(--accent-border)]"
+                  >
+                    <ArrowLeftRight size={12} strokeWidth={2} aria-hidden="true" />
+                  </Link>
+                )}
+                <button
+                  type="button"
+                  onClick={() => removeFavorite(fav.id)}
+                  aria-label={lang === 'hr' ? `Ukloni ${fav.label}` : `Remove ${fav.label}`}
+                  title={lang === 'hr' ? 'Ukloni iz spremljenih' : 'Remove from saved'}
+                  className="px-1.5 py-1.5 text-[var(--fg-subtle)] hover:text-[var(--fg)] cursor-pointer border-l border-[var(--accent-border)]"
+                >
+                  <X size={11} strokeWidth={2} aria-hidden="true" />
+                </button>
+              </span>
+            );
+          })}
+        </section>
+      )}
+
       {/* Primary Search Ledger — Date only (shows full day's departures) */}
       <section
         aria-label={t.navSearch}
@@ -641,86 +725,6 @@ export function HomePage() {
                 <ArrowRight size={13} strokeWidth={2} aria-hidden="true" />
               </Link>
             </div>
-          </div>
-        )}
-
-        {favorites.length > 0 && (
-          <div className="mt-3 pt-3 border-t border-[var(--border)] flex flex-wrap items-center gap-2">
-            <span className="inline-flex items-center gap-1 text-xs font-medium text-[var(--fg-muted)]">
-              <Star size={12} strokeWidth={2} className="text-[var(--status-warn)] fill-current" aria-hidden="true" />
-              {lang === 'hr' ? 'Spremljeno:' : 'Saved:'}
-            </span>
-            {favorites.map((fav) => {
-              const nextDeps = fav.type === 'route' ? favoriteRouteNextMap.get(fav.id) : undefined;
-              let reverseRouteUrl: string | null = null;
-              if (fav.type === 'route') {
-                const qPart = fav.url.includes('?') ? fav.url.split('?')[1] : '';
-                const sp = new URLSearchParams(qPart);
-                const fId = sp.get('from');
-                const tId = sp.get('to');
-                if (fId && tId) {
-                  reverseRouteUrl = `/relacija?from=${encodeURIComponent(tId)}&to=${encodeURIComponent(fId)}`;
-                }
-              }
-              return (
-                <span
-                  key={fav.id}
-                  className="inline-flex items-stretch rounded-[var(--radius-sm)] border border-[var(--accent-border)] bg-[var(--accent-soft)] text-xs text-[var(--fg)] overflow-hidden"
-                >
-                  <Link
-                    to={fav.url}
-                    className="px-2.5 py-1 hover:underline inline-flex flex-wrap items-center gap-x-1.5 gap-y-0.5 font-medium"
-                  >
-                    {fav.type === 'station' && (
-                      <MapPin size={11} strokeWidth={2} className="text-[var(--accent-text)] shrink-0" aria-hidden="true" />
-                    )}
-                    {fav.type === 'train' && (
-                      <TrainFront size={11} strokeWidth={2} className="text-[var(--accent-text)] shrink-0" aria-hidden="true" />
-                    )}
-                    <span>{fav.label}</span>
-                    {nextDeps && nextDeps.length > 0 && (
-                      <span className="mono text-[11px] font-normal text-[var(--fg-muted)] inline-flex items-center gap-1">
-                        <span>·</span>
-                        {nextDeps.map((dep, idx) => (
-                          <span key={`${dep.trainNumber}-${idx}`} className="inline-flex items-center gap-0.5">
-                            {idx > 0 && <span>,</span>}
-                            <span className="text-[var(--fg)] font-semibold">{dep.depLabel}</span>
-                            {dep.delayMin !== null && dep.delayMin > 0 && (
-                              <span className="text-[var(--status-danger)] font-semibold">
-                                (+{dep.delayMin}m)
-                              </span>
-                            )}
-                          </span>
-                        ))}
-                      </span>
-                    )}
-                  </Link>
-                  {reverseRouteUrl && (
-                    <Link
-                      to={reverseRouteUrl}
-                      aria-label={
-                        lang === 'hr'
-                          ? `Povratni smjer za ${fav.label}`
-                          : `Return direction for ${fav.label}`
-                      }
-                      title={lang === 'hr' ? 'Obrnuti smjer (povratak)' : 'Reverse direction (return)'}
-                      className="px-1.5 py-1 text-[var(--accent-text)] hover:bg-[var(--accent)]/15 inline-flex items-center border-l border-[var(--accent-border)]"
-                    >
-                      <ArrowLeftRight size={11} strokeWidth={2} aria-hidden="true" />
-                    </Link>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => removeFavorite(fav.id)}
-                    aria-label={lang === 'hr' ? `Ukloni ${fav.label}` : `Remove ${fav.label}`}
-                    title={lang === 'hr' ? 'Ukloni iz spremljenih' : 'Remove from saved'}
-                    className="px-1.5 py-1 text-[var(--fg-subtle)] hover:text-[var(--fg)] cursor-pointer border-l border-[var(--accent-border)]"
-                  >
-                    <X size={11} strokeWidth={2} aria-hidden="true" />
-                  </button>
-                </span>
-              );
-            })}
           </div>
         )}
 

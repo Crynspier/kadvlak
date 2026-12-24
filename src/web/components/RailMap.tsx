@@ -181,6 +181,7 @@ function buildLinesData(lines: [number, number][][]): GeoJsonCollection {
 function buildStopsAndBoardingData(
   curStops: MapRouteStop[],
   curBoardingPoints: BusBoardingPoint[],
+  curTransferStops: MapTransferStop[] = [],
 ): {
   stopsData: GeoJsonCollection;
   busConnectorData: GeoJsonCollection;
@@ -205,6 +206,10 @@ function buildStopsAndBoardingData(
           : isConfirmedReached
             ? classifyPunctuality(s.delayMin, true, false)
             : status;
+      const overlapsTransferHub = curTransferStops.some(
+        (tr) =>
+          tr.name === s.name || approxDistMeters(tr.lat, tr.lon, s.lat, s.lon) < 180,
+      );
       return {
         type: 'Feature',
         properties: {
@@ -218,6 +223,7 @@ function buildStopsAndBoardingData(
           confirmed: isConfirmedReached ? 1 : 0,
           delayMin: typeof s.delayMin === 'number' ? s.delayMin : '',
           isEndpoint: s.isEndpoint ? 1 : 0,
+          hideLabel: overlapsTransferHub ? 1 : 0,
         },
         geometry: { type: 'Point', coordinates: [s.lon, s.lat] },
       };
@@ -675,6 +681,7 @@ export function RailMap({
     const { stopsData, busConnectorData, busBoardingData } = buildStopsAndBoardingData(
       cur.stops,
       cur.busBoardingPoints,
+      cur.transferStops,
     );
 
     map.addSource('bus-boarding-connectors', { type: 'geojson', data: busConnectorData });
@@ -775,12 +782,14 @@ export function RailMap({
       id: 'route-stops-labels',
       type: 'symbol',
       source: 'route-stops',
+      filter: ['!=', ['get', 'hideLabel'], 1],
       layout: {
         'text-field': ['get', 'name'],
         'text-font': ['Noto Sans Regular'],
         'text-size': ['case', ['==', ['get', 'isEndpoint'], 1], 12, 10.5],
-        'text-offset': [0, 1.15],
-        'text-anchor': 'top',
+        'text-variable-anchor': ['top', 'bottom', 'right', 'left'],
+        'text-radial-offset': 1.1,
+        'text-padding': 4,
         'text-allow-overlap': false,
         'text-optional': true,
       },
@@ -828,9 +837,19 @@ export function RailMap({
         'text-field': ['get', 'label'],
         'text-font': ['Noto Sans Regular'],
         'text-size': 11,
-        'text-offset': [0, -1.4],
-        'text-anchor': 'bottom',
-        'text-allow-overlap': true,
+        'text-variable-anchor': [
+          'top',
+          'bottom',
+          'right',
+          'left',
+          'top-right',
+          'top-left',
+          'bottom-right',
+          'bottom-left',
+        ],
+        'text-radial-offset': 1.45,
+        'text-padding': 4,
+        'text-allow-overlap': false,
       },
       paint: {
         'text-color': isDark ? '#F3F2EE' : '#141518',
@@ -908,9 +927,10 @@ export function RailMap({
         'text-field': ['get', 'name'],
         'text-font': ['Noto Sans Regular'],
         'text-size': 11,
-        'text-offset': [0, 1.35],
-        'text-anchor': 'top',
-        'text-allow-overlap': true,
+        'text-variable-anchor': ['top', 'bottom', 'right', 'left'],
+        'text-radial-offset': 1.3,
+        'text-padding': 4,
+        'text-allow-overlap': false,
       },
       paint: {
         'text-color': isDark ? '#F3F2EE' : '#141518',
@@ -1023,8 +1043,18 @@ export function RailMap({
         'text-field': ['get', 'label'],
         'text-font': ['Noto Sans Regular'],
         'text-size': 10.5,
-        'text-offset': [0, -1.45],
-        'text-anchor': 'bottom',
+        'text-variable-anchor': [
+          'bottom',
+          'top',
+          'right',
+          'left',
+          'bottom-right',
+          'bottom-left',
+          'top-right',
+          'top-left',
+        ],
+        'text-radial-offset': 1.25,
+        'text-padding': 4,
         'text-allow-overlap': false,
       },
       paint: {
@@ -1309,11 +1339,12 @@ export function RailMap({
     const { stopsData, busConnectorData, busBoardingData } = buildStopsAndBoardingData(
       stops,
       busBoardingPoints,
+      transferStops,
     );
     updateGeoJsonSource(map, 'bus-boarding-connectors', busConnectorData);
     updateGeoJsonSource(map, 'bus-boarding-stops', busBoardingData);
     updateGeoJsonSource(map, 'route-stops', stopsData);
-  }, [stops, busBoardingPoints]);
+  }, [stops, busBoardingPoints, transferStops]);
 
   useEffect(() => {
     const map = mapRef.current;

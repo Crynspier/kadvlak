@@ -26,6 +26,7 @@ import {
   TrainFront,
   Wifi,
 } from 'lucide-react';
+import { getAlertSummaryForTrain } from '../../lib/alerts/alertMatcher';
 import { formatHumanDate, formatShortHumanDate } from '../../lib/i18n';
 import {
   formatDuration,
@@ -1640,20 +1641,27 @@ export function TrainPage() {
               ) : (
                 <AlertTriangle size={16} strokeWidth={2} className="text-[var(--status-warn)] shrink-0 mt-0.5" aria-hidden="true" />
               )}
-              <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 min-w-0">
-                <span className="text-xs sm:text-sm font-bold text-[var(--status-warn)] leading-snug">
-                  {primaryAlert.title}
-                </span>
-                {primaryAlert.timeWindow && (
-                  <span className="mono text-xs text-[var(--fg-muted)] whitespace-nowrap">
-                    ({primaryAlert.timeWindow})
+              <div className="flex flex-col gap-0.5 min-w-0">
+                <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 min-w-0">
+                  <span className="text-xs sm:text-sm font-bold text-[var(--status-warn)] leading-snug">
+                    {primaryAlert.title}
                   </span>
+                  {primaryAlert.timeWindow && (
+                    <span className="mono text-xs text-[var(--fg-muted)] whitespace-nowrap">
+                      ({primaryAlert.timeWindow})
+                    </span>
+                  )}
+                  {primaryAlert.busDistanceKm ? (
+                    <span className="mono text-xs text-[var(--fg-muted)] whitespace-nowrap">
+                      · {primaryAlert.busDistanceKm} km {lang === 'hr' ? 'cestom' : 'by road'}
+                    </span>
+                  ) : null}
+                </div>
+                {!alertsExpanded && primaryAlert.category === 'daily' && (
+                  <p className="text-xs text-[var(--fg-muted)] leading-snug m-0">
+                    {getAlertSummaryForTrain(primaryAlert, snapshot.trainNumber)}
+                  </p>
                 )}
-                {primaryAlert.busDistanceKm ? (
-                  <span className="mono text-xs text-[var(--fg-muted)] whitespace-nowrap">
-                    · {primaryAlert.busDistanceKm} km {lang === 'hr' ? 'cestom' : 'by road'}
-                  </span>
-                ) : null}
               </div>
             </div>
 
@@ -1692,7 +1700,9 @@ export function TrainPage() {
                     {alert.title}
                     {alert.timeWindow ? ` (${alert.timeWindow})` : ''}
                   </div>
-                  <p className="text-[var(--fg-muted)] leading-relaxed m-0">{alert.summary}</p>
+                  <p className="text-[var(--fg-muted)] leading-relaxed m-0">
+                    {getAlertSummaryForTrain(alert, snapshot.trainNumber)}
+                  </p>
                   {alert.busStopLocations && alert.busStopLocations.length > 0 && (
                     <div className="mt-0.5">
                       <div className="font-medium text-[var(--fg)] mb-1">

@@ -16,7 +16,7 @@ function decodeHtmlEntities(text: string): string {
     .trim();
 }
 
-function stripTagsToParagraphs(html: string): string[] {
+function stripTagsToParagraphs(html: string, preserveIntroLines = false): string[] {
   const cleaned = html
     .replace(/<script[\s\S]*?<\/script>/gi, ' ')
     .replace(/<style[\s\S]*?<\/style>/gi, ' ')
@@ -27,8 +27,8 @@ function stripTagsToParagraphs(html: string): string[] {
   return cleaned
     .split('\n')
     .map((line) => decodeHtmlEntities(line))
-    .filter((line) => line.length >= 16)
-    .filter((line) => !/:\s*$/.test(line))
+    .filter((line) => line.length >= 12)
+    .filter((line) => preserveIntroLines || !/:\s*$/.test(line))
     .filter((line) => !/^(ovdje pogledajte|više informacija|preuzmite)/i.test(line));
 }
 
@@ -137,33 +137,104 @@ export function extractCorridorAndStops(title: string): {
   };
 }
 
+function cleanNoticeLine(raw: string): string {
+  return raw
+    .replace(/Ovdje\s+možete\s+preuzeti[\s\S]*$/i, '')
+    .replace(/Ovdje\s+pogledajte[\s\S]*$/i, '')
+    .replace(/Više\s+informacija\s+potražite[\s\S]*$/i, '')
+    .replace(/Ispričavamo\s+se[\s\S]*$/i, '')
+    .replace(/Zbog\s+posebne\s+regulacije[\s\S]*$/i, '')
+    .trim();
+}
+
 function buildStructuredChanges(paragraphs: string[], isDaily: boolean): string[] {
   const items: string[] = [];
-  for (const p of paragraphs) {
-    // Strip boilerplate tail links ("Ovdje pogledajte...", "Ispričavamo se...")
-    const cleaned = p
-      .replace(/Ovdje\s+pogledajte[\s\S]*$/i, '')
-      .replace(/Ispričavamo\s+se[\s\S]*$/i, '')
-      .replace(/Zbog\s+posebne\s+regulacije[\s\S]*$/i, '')
-      .trim();
-    if (cleaned.length < 15) continue;
+  const maxItems = isDaily ? 24 : 8;
 
-    if (isDaily) {
-      // Split multi-notice daily paragraph on sentence boundaries introducing a new date/train
-      const parts = cleaned
-        .split(/(?<=\.)\s+(?=(?:Od\s+\d|Dana\s+\d|Vlak\s+\d|Zbog\s+|Na\s+relaciji))/i)
-        .map((x) => x.trim())
-        .filter((x) => x.length >= 15);
-      for (const part of parts) {
-        items.push(part.length > 360 ? `${part.slice(0, 357).trimEnd()}…` : part);
-        if (items.length >= 8) break;
-      }
-    } else {
+  if (!isDaily) {
+    for (const p of paragraphs) {
+      const cleaned = cleanNoticeLine(p);
+      if (cleaned.length < 15) continue;
       items.push(cleaned.length > 420 ? `${cleaned.slice(0, 417).trimEnd()}…` : cleaned);
+      if (items.length >= maxItems) break;
     }
-    if (items.length >= 8) break;
+    return items;
   }
-  return items;
+
+  let activeColonIntro: string | null = null;
+  let groupedTrainLines: string[] = [];
+  let activeSectionPrefix: string | null = null;
+
+  const flushGrouped = () => {
+    if (activeColonIntro && groupedTrainLines.length > 0) {
+      const merged = `${activeColonIntro} ${groupedTrainLines.join('; ')}`;
+      items.push(merged.length > 460 ? `${merged.slice(0, 457).trimEnd()}…` : merged);
+    }
+    activeColonIntro = null;
+    groupedTrainLines = [];
+  };
+
+  for (const p of paragraphs) {
+    // Stop before HŽPP contact/international boilerplate footer inside daily notice
+    if (
+      /^međunarodni\s+promet$/i.test(p) ||
+      /informacije\s+možete\s+dobiti|060\s*333\s*444|informacije@hzpp\.hr/i.test(p)
+    ) {
+      flushGrouped();
+      break;
+    }
+
+    const cleaned = cleanNoticeLine(p);
+    if (cleaned.length < 12) continue;
+
+    // Sub-heading like "Obavijest o zamjenskom prijevozu autobusom"
+    if (/^obavijest\s+o\s+zamjenskom\s+prijevozu\s+autobusom$/i.test(cleaned)) {
+      flushGrouped();
+      activeSectionPrefix = 'Zamjenski autobus:';
+      continue;
+    }
+
+    // Intro sentence ending with ":" (e.g. "Zbog poteškoća... sljedeći vlakovi bit će supstituirani autobusom:")
+    if (/:\s*$/.test(cleaned)) {
+      flushGrouped();
+      activeSectionPrefix = null;
+      activeColonIntro = cleaned;
+      continue;
+    }
+
+    // Train-schedule bullet directly following a ":" intro (e.g. "5826 Šibenik 14.27 - Perković 14.56")
+    const isShortTrainBullet = /^\d{3,5}\s+[A-ZČĆŽŠĐ]/.test(cleaned) && cleaned.length <= 120;
+    if (activeColonIntro && isShortTrainBullet) {
+      groupedTrainLines.push(cleaned);
+      continue;
+    }
+
+    flushGrouped();
+
+    // Fragment bullet following "Obavijest o zamjenskom prijevozu autobusom" (starts with lowercase "između..." / "umjesto...")
+    if (activeSectionPrefix && /^[a-zčćžšđ]/.test(cleaned)) {
+      const prefixed = `${activeSectionPrefix} ${cleaned}`;
+      items.push(prefixed.length > 380 ? `${prefixed.slice(0, 377).trimEnd()}…` : prefixed);
+      if (items.length >= maxItems) break;
+      continue;
+    }
+
+    activeSectionPrefix = null;
+
+    // Split multi-notice daily paragraph on sentence boundaries introducing a new date/train
+    const parts = cleaned
+      .split(/(?<=\.)\s+(?=(?:Od\s+\d|Dana\s+\d|Vlak\s+\d|Zbog\s+|Na\s+relaciji))/i)
+      .map((x) => x.trim())
+      .filter((x) => x.length >= 15);
+    for (const part of parts) {
+      items.push(part.length > 380 ? `${part.slice(0, 377).trimEnd()}…` : part);
+      if (items.length >= maxItems) break;
+    }
+    if (items.length >= maxItems) break;
+  }
+
+  flushGrouped();
+  return items.slice(0, maxItems);
 }
 
 function extractBusStopLocations(htmlBlock: string): string[] {
@@ -265,12 +336,11 @@ export function parseHzppInfoHtml(
 
     const nextStart =
       i + 1 < headings.length ? headings[i + 1].start : Math.min(html.length, h.end + 6000);
-    const rawBody = html.slice(h.end, Math.min(nextStart, h.end + 8000));
-    const paragraphs = stripTagsToParagraphs(rawBody);
+    const isDailyHeading = lower.includes('dnevne obavijesti');
+    const rawBody = html.slice(h.end, Math.min(nextStart, h.end + (isDailyHeading ? 12000 : 8000)));
+    const paragraphs = stripTagsToParagraphs(rawBody, isDailyHeading);
     const bodyText = paragraphs.join(' ');
     const combined = `${h.title} ${bodyText}`;
-
-    const isDailyHeading = lower.includes('dnevne obavijesti');
     const category: ServiceAlert['category'] =
       currentSection === 'works'
         ? 'works'

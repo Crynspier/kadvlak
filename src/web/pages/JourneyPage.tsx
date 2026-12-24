@@ -19,6 +19,7 @@ import {
   TrainFront,
   XCircle,
 } from 'lucide-react';
+import { getAlertSummaryForTrain } from '../../lib/alerts/alertMatcher';
 import { formatHumanDate, formatTransfersCount } from '../../lib/i18n';
 import {
   formatDuration,
@@ -1428,22 +1429,29 @@ export function JourneyPage() {
                         to={`/stanje?alert=${encodeURIComponent(primaryAlert.id)}`}
                         className="mt-0.5 px-2.5 py-1.5 rounded-[var(--radius-sm)] bg-[var(--status-warn-soft)] text-xs text-[var(--status-warn)] flex items-center justify-between gap-2 hover:opacity-90 transition-opacity"
                       >
-                        <span className="inline-flex items-center gap-1.5 min-w-0">
-                          {primaryAlert.isReplacementBus ? (
-                            <Bus size={13} strokeWidth={2} className="shrink-0" aria-hidden="true" />
-                          ) : (
-                            <AlertTriangle size={13} strokeWidth={2} className="shrink-0" aria-hidden="true" />
-                          )}
-                          <span className="font-semibold truncate">
-                            {primaryAlert.isReplacementBus
-                              ? lang === 'hr'
-                                ? `Zamjenski autobus · ${primaryAlert.title}`
-                                : `Replacement bus · ${primaryAlert.title}`
-                              : primaryAlert.title}
+                        <span className="flex flex-col gap-0.5 min-w-0">
+                          <span className="inline-flex items-center gap-1.5 min-w-0">
+                            {primaryAlert.isReplacementBus ? (
+                              <Bus size={13} strokeWidth={2} className="shrink-0" aria-hidden="true" />
+                            ) : (
+                              <AlertTriangle size={13} strokeWidth={2} className="shrink-0" aria-hidden="true" />
+                            )}
+                            <span className="font-semibold truncate">
+                              {primaryAlert.isReplacementBus
+                                ? lang === 'hr'
+                                  ? `Zamjenski autobus · ${primaryAlert.title}`
+                                  : `Replacement bus · ${primaryAlert.title}`
+                                : primaryAlert.title}
+                            </span>
+                            {primaryAlert.timeWindow && (
+                              <span className="mono text-[11px] opacity-85 shrink-0 hidden sm:inline">
+                                ({primaryAlert.timeWindow})
+                              </span>
+                            )}
                           </span>
-                          {primaryAlert.timeWindow && (
-                            <span className="mono text-[11px] opacity-85 shrink-0 hidden sm:inline">
-                              ({primaryAlert.timeWindow})
+                          {primaryAlert.category === 'daily' && (
+                            <span className="text-[11px] leading-snug opacity-90 line-clamp-2 pl-[19px]">
+                              {getAlertSummaryForTrain(primaryAlert, snap.trainNumber)}
                             </span>
                           )}
                         </span>

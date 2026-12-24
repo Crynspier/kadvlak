@@ -18,6 +18,7 @@ import {
   Ticket,
   TrainFront,
 } from 'lucide-react';
+import { getAlertSummaryForTrain } from '../../lib/alerts/alertMatcher';
 import { formatHumanDate, formatTransfersCount } from '../../lib/i18n';
 import {
   addDaysToDateStr,
@@ -670,7 +671,7 @@ export function RoutePage() {
                               ) : null}
                             </div>
                             <div className="text-[var(--fg-muted)] mt-0.5">
-                              {primaryAlert.summary}
+                              {getAlertSummaryForTrain(primaryAlert, leg.trainNumber)}
                             </div>
                           </div>
                         </div>

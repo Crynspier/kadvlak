@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { isAlertActiveOnDateAndTime, isAlertExpiredOnDate } from '../alerts/alertMatcher';
+import {
+  getAlertSummaryForTrain,
+  isAlertActiveOnDateAndTime,
+  isAlertExpiredOnDate,
+} from '../alerts/alertMatcher';
 import {
   classifyStopAccessMode,
   matchBusStopNotes,
@@ -72,6 +76,60 @@ describe('hzppParser', () => {
 
     const kcKl = alerts.find((a) => a.corridor === 'Koprivnica - Kloštar');
     expect(kcKl?.delayMinutes).toBe(15);
+  });
+
+  it('parses real HŽPP daily notice colon intros, replacement-bus subheadings, strips footer, and matches train-specific summaries', () => {
+    const dailyHtml = `
+      <html><body>
+        <h2>Stanje u prometu</h2>
+        <h3>Dnevne obavijesti za 24. prosinca 2026.</h3>
+        <p>Zbog poteškoća na infrastrukturi sljedeći vlakovi bit će supstituirani sa autobusom na relaciji:</p>
+        <ul>
+          <li>5826 Šibenik 14.27 - Perković 14.56</li>
+          <li>5827 Perković 15.10 - Šibenik 15.39</li>
+        </ul>
+        <p>Zbog kvara vozila ne vozi vlak 971 na relaciji Koprivnica - Osijek, putnici koriste vlak 2212.</p>
+        <p><strong>Obavijest o zamjenskom prijevozu autobusom</strong></p>
+        <ul>
+          <li>između kolodvora Koprivnica i Varaždin umjesto vlaka 3604 putnike prevoze autobusi. Ovdje možete preuzeti vozni red zamjenskih autobusa.</li>
+          <li>između kolodvora Karlovac i Ozalj umjesto vlakova 3900 i 3907 voze autobusi. Ovdje možete preuzeti detalje.</li>
+        </ul>
+        <p><strong>Međunarodni promet</strong></p>
+        <p>Više informacija možete dobiti na broj 060 333 444 ili na informacije@hzpp.hr.</p>
+      </body></html>
+    `;
+
+    const alerts = parseHzppInfoHtml(dailyHtml);
+    expect(alerts).toHaveLength(1);
+    const daily = alerts[0];
+    expect(daily.category).toBe('daily');
+    expect(daily.changes).toBeDefined();
+    expect(daily.changes!.length).toBe(4);
+
+    // Colon intro is merged with its train bullets instead of leaving bare "5826 Šibenik..."
+    expect(daily.changes![0]).toContain('supstituirani sa autobusom na relaciji:');
+    expect(daily.changes![0]).toContain('5826 Šibenik 14.27 - Perković 14.56');
+    expect(daily.changes![0]).toContain('5827 Perković 15.10 - Šibenik 15.39');
+
+    // Replacement-bus lowercase bullets get "Zamjenski autobus:" prefix and strip download boilerplate
+    expect(daily.changes![2]).toMatch(/^Zamjenski autobus: između kolodvora Koprivnica i Varaždin/);
+    expect(daily.changes![2]).not.toContain('Ovdje možete preuzeti');
+    expect(daily.changes![3]).toMatch(/^Zamjenski autobus: između kolodvora Karlovac i Ozalj/);
+
+    // Footer boilerplate ("Međunarodni promet", 060 333 444) is excluded
+    const joined = daily.changes!.join(' ');
+    expect(joined).not.toContain('Međunarodni promet');
+    expect(joined).not.toContain('060 333 444');
+
+    // Per-train summary matching returns ONLY the relevant daily notice item
+    expect(getAlertSummaryForTrain(daily, '971')).toContain('ne vozi vlak 971');
+    expect(getAlertSummaryForTrain(daily, '971')).not.toContain('5826');
+    expect(getAlertSummaryForTrain(daily, '3604')).toContain('Zamjenski autobus:');
+    expect(getAlertSummaryForTrain(daily, '3604')).toContain('3604');
+    expect(getAlertSummaryForTrain(daily, '3900')).toContain('Karlovac i Ozalj');
+    expect(getAlertSummaryForTrain(daily, '5826')).toContain('5826 Šibenik');
+    // Unmatched train falls back cleanly to overall summary
+    expect(getAlertSummaryForTrain(daily, '9999')).toBe(daily.summary);
   });
 
   it('handles open-start ("do 12.12."), year-crossing, and multi-range weekend exclusions', () => {

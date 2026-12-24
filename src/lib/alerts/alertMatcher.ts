@@ -417,3 +417,22 @@ export function matchAlertsForTripOnDate(
   }
   return deduped;
 }
+
+/**
+ * Extracts the specific bullet/sentence from a multi-train notice (especially HŽPP's
+ * aggregated daily notice) that actually applies to `trainNumber`, so opening train 3604
+ * never displays an unrelated Šibenik bullet from the top of the daily digest.
+ */
+export function getAlertSummaryForTrain(alert: ServiceAlert, trainNumber: string): string {
+  const cleanNum = trainNumber.trim();
+  if (!cleanNum || !alert.changes || alert.changes.length === 0) {
+    return alert.summary;
+  }
+  const escaped = cleanNum.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const numRe = new RegExp(`(?<!\\d)${escaped}(?!\\d)`);
+  const hits = alert.changes.filter((item) => numRe.test(item));
+  if (hits.length > 0) {
+    return hits.join(' · ');
+  }
+  return alert.summary;
+}

@@ -103,6 +103,16 @@ export function StatusPage() {
 
   const [filter, setFilter] = useState<'all' | 'works' | 'daily'>('all');
   const [query, setQuery] = useState('');
+  const [expandedAlertIds, setExpandedAlertIds] = useState<Set<string>>(() => new Set());
+
+  const toggleAlertExpanded = (id: string) => {
+    setExpandedAlertIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
 
   useDocumentTitle(lang === 'hr' ? 'Stanje u prometu' : 'Service status');
   const [selectedAlertId, setSelectedAlertId] = useState<string | null>(() => focusAlertParam);
@@ -169,7 +179,7 @@ export function StatusPage() {
       if (filter === 'daily' && a.category === 'works') return false;
       if (!q) return true;
       const hay = normalizeCroatianText(
-        `${a.title} ${a.summary} ${a.corridor ?? ''} ${a.trainNumbers.join(' ')}`,
+        `${a.title} ${a.summary} ${(a.changes ?? []).join(' ')} ${a.corridor ?? ''} ${a.trainNumbers.join(' ')}`,
       );
       return hay.includes(q);
     });
@@ -680,11 +690,38 @@ export function StatusPage() {
                   </div>
 
                   {/* Structured change items (instead of wall of raw text) */}
-                  <ul className="m-0 pl-5 flex flex-col gap-1 text-xs sm:text-sm text-[var(--fg-muted)] leading-relaxed">
-                    {changes.slice(0, alert.category === 'daily' ? 5 : 2).map((item, idx) => (
-                      <li key={idx}>{item}</li>
-                    ))}
-                  </ul>
+                  {(() => {
+                    const isExpanded = expandedAlertIds.has(alert.id);
+                    const defaultChangesLimit = alert.category === 'daily' ? 5 : 2;
+                    const visibleChanges = isExpanded
+                      ? changes
+                      : changes.slice(0, defaultChangesLimit);
+                    const hiddenChangesCount = Math.max(0, changes.length - visibleChanges.length);
+                    return (
+                      <div className="flex flex-col gap-1.5">
+                        <ul className="m-0 pl-5 flex flex-col gap-1 text-xs sm:text-sm text-[var(--fg-muted)] leading-relaxed">
+                          {visibleChanges.map((item, idx) => (
+                            <li key={idx}>{item}</li>
+                          ))}
+                        </ul>
+                        {(hiddenChangesCount > 0 || (isExpanded && changes.length > defaultChangesLimit)) && (
+                          <button
+                            type="button"
+                            onClick={() => toggleAlertExpanded(alert.id)}
+                            className="self-start pl-5 text-xs font-semibold text-[var(--accent-text)] hover:underline cursor-pointer"
+                          >
+                            {isExpanded
+                              ? lang === 'hr'
+                                ? 'Prikaži manje'
+                                : 'Show less'
+                              : lang === 'hr'
+                                ? `Prikaži sve stavke (+${hiddenChangesCount})`
+                                : `Show all items (+${hiddenChangesCount})`}
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })()}
 
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                     {alert.trainNumbers.length > 0 ? (
@@ -692,7 +729,10 @@ export function StatusPage() {
                         <span className="text-xs text-[var(--fg-subtle)]">
                           {lang === 'hr' ? 'Vlakovi:' : 'Trains:'}
                         </span>
-                        {alert.trainNumbers.slice(0, 10).map((tn) => (
+                        {(expandedAlertIds.has(alert.id)
+                          ? alert.trainNumbers
+                          : alert.trainNumbers.slice(0, 10)
+                        ).map((tn) => (
                           <Link
                             key={tn}
                             to={`/vlak/${encodeURIComponent(tn)}`}
@@ -701,6 +741,15 @@ export function StatusPage() {
                             {tn}
                           </Link>
                         ))}
+                        {alert.trainNumbers.length > 10 && !expandedAlertIds.has(alert.id) && (
+                          <button
+                            type="button"
+                            onClick={() => toggleAlertExpanded(alert.id)}
+                            className="mono text-xs font-semibold px-2 py-0.5 rounded border border-[var(--border)] text-[var(--fg-muted)] hover:text-[var(--fg)] cursor-pointer"
+                          >
+                            +{alert.trainNumbers.length - 10}
+                          </button>
+                        )}
                       </div>
                     ) : (
                       <span className="text-xs text-[var(--fg-subtle)]">

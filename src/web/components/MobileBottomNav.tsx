@@ -12,6 +12,7 @@ export function MobileBottomNav() {
 
   return (
     <nav
+      data-nosnippet
       aria-label={lang === 'hr' ? 'Mobilna navigacija' : 'Mobile navigation'}
       className="sm:hidden fixed bottom-0 inset-x-0 z-30 border-t border-[var(--border)] bg-[var(--bg)]/95 backdrop-blur-sm pb-[env(safe-area-inset-bottom)]"
     >

@@ -121,7 +121,7 @@ export function TopBar() {
   );
 
   return (
-    <header className="sticky top-0 z-30 border-b border-[var(--border)] bg-[var(--bg)]">
+    <header data-nosnippet className="sticky top-0 z-30 border-b border-[var(--border)] bg-[var(--bg)]">
       <div className="container-shell flex items-center justify-between gap-2 h-14">
         <div className="flex items-center gap-6 min-w-0">
           <Link

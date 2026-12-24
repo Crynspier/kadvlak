@@ -7,7 +7,7 @@
     <meta name="theme-color" content="#111214" />
     <meta
       name="description"
-      content="Kadvlak: nezavisni pregled voznog reda, pametnog rutiranja s presjedanjima, karte vlakova i obavijesti o stanju u prometu za HŽPP."
+      content="HŽPP vozni red, kašnjenja vlakova uživo, pametna presjedanja, karta pruga i zamjenski autobusi za cijelu Hrvatsku — besplatno, bez registracije i bez oglasa."
     />
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="Kadvlak" />
@@ -57,21 +57,34 @@
     <script type="application/ld+json">
       {
         "@context": "https://schema.org",
-        "@type": "WebApplication",
-        "name": "Kadvlak",
-        "url": "https://kadvlak.pages.dev/",
-        "image": "https://kadvlak.pages.dev/og-image.png",
-        "screenshot": "https://kadvlak.pages.dev/og-image.png",
-        "applicationCategory": "TravelApplication",
-        "operatingSystem": "Web, Android, iOS",
-        "inLanguage": ["hr", "en"],
-        "isAccessibleForFree": true,
-        "description": "Nezavisni open-source pregled HŽPP voznog reda, kašnjenja uživo, presjedanja, karte pruga i zamjenskih autobusa u Hrvatskoj.",
-        "author": {
-          "@type": "Person",
-          "name": "Leon Zjakić",
-          "url": "https://github.com/Crynspier"
-        }
+        "@graph": [
+          {
+            "@type": "WebSite",
+            "@id": "https://kadvlak.pages.dev/#website",
+            "name": "Kadvlak",
+            "alternateName": ["Kadvlak HŽPP", "kadvlak.pages.dev"],
+            "url": "https://kadvlak.pages.dev/",
+            "inLanguage": ["hr", "en"]
+          },
+          {
+            "@type": "WebApplication",
+            "@id": "https://kadvlak.pages.dev/#app",
+            "name": "Kadvlak",
+            "url": "https://kadvlak.pages.dev/",
+            "image": "https://kadvlak.pages.dev/og-image.png",
+            "screenshot": "https://kadvlak.pages.dev/og-image.png",
+            "applicationCategory": "TravelApplication",
+            "operatingSystem": "Web, Android, iOS",
+            "inLanguage": ["hr", "en"],
+            "isAccessibleForFree": true,
+            "description": "HŽPP vozni red, kašnjenja vlakova uživo, pametna presjedanja, karta pruga i zamjenski autobusi za cijelu Hrvatsku — nezavisna open-source aplikacija bez oglasa.",
+            "author": {
+              "@type": "Person",
+              "name": "Leon Zjakić",
+              "url": "https://github.com/Crynspier"
+            }
+          }
+        ]
       }
     </script>
     <script>
@@ -89,7 +102,7 @@
   </head>
   <body>
     <div id="root">
-      <header class="border-b border-[var(--border)] bg-[var(--bg)]">
+      <header data-nosnippet class="border-b border-[var(--border)] bg-[var(--bg)]">
         <nav aria-label="Glavna navigacija" class="container-shell flex items-center gap-4 h-14 text-sm">
           <a href="/" class="font-bold">Kadvlak</a>
           <a href="/planer" class="text-[var(--fg-muted)]">Planer</a>

@@ -1131,7 +1131,16 @@ export function TrainPage() {
 
               <button
                 type="button"
-                onClick={() => setOnboardActive((v) => !v)}
+                onClick={() => {
+                  setOnboardActive((prev) => {
+                    const next = !prev;
+                    if (!next && alightAlarm?.mode === 'km') {
+                      setAlightAlarm(null);
+                      setAlightAlarmTriggered(false);
+                    }
+                    return next;
+                  });
+                }}
                 aria-pressed={onboardActive}
                 title={
                   onboardActive
@@ -1246,7 +1255,13 @@ export function TrainPage() {
               </button>
               <button
                 type="button"
-                onClick={() => setOnboardActive(false)}
+                onClick={() => {
+                  setOnboardActive(false);
+                  if (alightAlarm?.mode === 'km') {
+                    setAlightAlarm(null);
+                    setAlightAlarmTriggered(false);
+                  }
+                }}
                 className="font-semibold text-[var(--fg-muted)] hover:text-[var(--fg)] cursor-pointer"
               >
                 {lang === 'hr' ? 'Završi' : 'Stop'}
@@ -2351,14 +2366,12 @@ export function TrainPage() {
         effectiveNowMin={effectiveNowMin}
         onboardActive={onboardActive}
         onboardCoords={onboardCoords}
-        totalDistanceKm={snapshot.totalDistanceKm}
+        onboardError={onboardError}
+        onEnableGps={() => setOnboardActive(true)}
         currentConfig={alightAlarm}
         onSave={(cfg) => {
           setAlightAlarm(cfg);
           setAlightAlarmTriggered(false);
-          if (cfg.mode === 'km' && !onboardActive) {
-            setOnboardActive(true);
-          }
           if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
             void Notification.requestPermission().catch(() => {});
           }

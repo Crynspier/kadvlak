@@ -29,7 +29,8 @@ interface Props {
   effectiveNowMin: number;
   onboardActive: boolean;
   onboardCoords: { lat: number; lon: number } | null;
-  totalDistanceKm: number;
+  onboardError: string | null;
+  onEnableGps: () => void;
   currentConfig: AlightAlarmConfig | null;
   onSave: (config: AlightAlarmConfig) => void;
   onDelete: () => void;
@@ -48,7 +49,8 @@ export function AlightAlarmModal({
   effectiveNowMin,
   onboardActive,
   onboardCoords,
-  totalDistanceKm,
+  onboardError,
+  onEnableGps,
   currentConfig,
   onSave,
   onDelete,
@@ -69,6 +71,8 @@ export function AlightAlarmModal({
   const [mode, setMode] = useState<'minutes' | 'km'>(currentConfig?.mode ?? 'minutes');
   const [value, setValue] = useState<number>(currentConfig?.value ?? 10);
 
+  const gpsReady = Boolean(onboardActive && onboardCoords !== null);
+
   // Sync draft state whenever modal opens
   useEffect(() => {
     if (!open) return;
@@ -79,9 +83,16 @@ export function AlightAlarmModal({
           ? defaultStopId
           : selectableStops[selectableStops.length - 1]?.stopId ?? '';
     setSelectedStopId(initialStopId);
-    setMode(currentConfig?.mode ?? 'minutes');
+    setMode(currentConfig?.mode === 'km' && gpsReady ? 'km' : 'minutes');
     setValue(currentConfig?.value ?? 10);
-  }, [open, currentConfig, defaultStopId, selectableStops]);
+  }, [open, currentConfig, defaultStopId, selectableStops, gpsReady]);
+
+  // If GPS is disabled or loses fix while modal is open, force back to minutes mode
+  useEffect(() => {
+    if (open && !gpsReady && mode === 'km') {
+      setMode('minutes');
+    }
+  }, [open, gpsReady, mode]);
 
   // Close on Escape
   useEffect(() => {
@@ -119,13 +130,12 @@ export function AlightAlarmModal({
   const minAllowedMinutes = 2;
   const canSetMinutes = maxAllowedMinutes >= minAllowedMinutes;
 
-  const fallbackKmCap = Math.max(2, Math.min(30, Math.floor(Math.max(1, totalDistanceKm - 1))));
   const maxAllowedKm =
-    currentGpsDistKm !== null
+    gpsReady && currentGpsDistKm !== null
       ? Math.min(30, Math.max(0, Math.floor(currentGpsDistKm - 0.5)))
-      : fallbackKmCap;
+      : 0;
   const minAllowedKm = 1;
-  const canSetKm = maxAllowedKm >= minAllowedKm;
+  const canSetKm = gpsReady && maxAllowedKm >= minAllowedKm;
 
   const canSetActiveMode = mode === 'minutes' ? canSetMinutes : canSetKm;
   const activeMin = mode === 'minutes' ? minAllowedMinutes : minAllowedKm;
@@ -259,20 +269,56 @@ export function AlightAlarmModal({
               </button>
               <button
                 type="button"
+                disabled={!gpsReady}
                 onClick={() => {
+                  if (!gpsReady) return;
                   setMode('km');
                   setValue((v) => (v > 10 ? 3 : v));
                 }}
                 aria-pressed={mode === 'km'}
-                className={`min-h-[36px] px-3 rounded-[var(--radius-sm)] text-xs font-semibold border cursor-pointer transition-colors ${
-                  mode === 'km'
-                    ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]'
-                    : 'border-[var(--border)] bg-[var(--bg)] text-[var(--fg-muted)] hover:text-[var(--fg)]'
+                title={
+                  !gpsReady
+                    ? isHr
+                      ? 'Dostupno tek nakon što uključiš GPS lokaciju na stranici'
+                      : 'Available once GPS location is enabled on this page'
+                    : undefined
+                }
+                className={`min-h-[36px] px-3 rounded-[var(--radius-sm)] text-xs font-semibold border transition-colors ${
+                  !gpsReady
+                    ? 'border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--fg-subtle)] opacity-55 cursor-not-allowed'
+                    : mode === 'km'
+                      ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer'
+                      : 'border-[var(--border)] bg-[var(--bg)] text-[var(--fg-muted)] hover:text-[var(--fg)] cursor-pointer'
                 }`}
               >
                 {isHr ? 'Udaljenost (GPS km)' : 'Distance (GPS km)'}
               </button>
             </div>
+
+            {!gpsReady && (
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--fg-muted)] pt-0.5">
+                <span className={onboardError ? 'text-[var(--status-warn)]' : undefined}>
+                  {onboardError
+                    ? onboardError
+                    : onboardActive
+                      ? isHr
+                        ? 'Tražim GPS signal… opcija km otključat će se čim stigne lokacija.'
+                        : 'Waiting for GPS fix… km option unlocks once location arrives.'
+                      : isHr
+                        ? 'Za alarm po kilometrima najprije omogući GPS na stranici.'
+                        : 'Enable GPS on this page first to use distance alerts.'}
+                </span>
+                {!onboardActive && (
+                  <button
+                    type="button"
+                    onClick={onEnableGps}
+                    className="font-semibold text-[var(--accent-text)] hover:underline cursor-pointer shrink-0"
+                  >
+                    {isHr ? 'Uključi GPS' : 'Enable GPS'}
+                  </button>
+                )}
+              </div>
+            )}
           </div>
 
           {/* 3. Presets + Slider with strict remaining-time / remaining-distance limits */}
@@ -348,14 +394,6 @@ export function AlightAlarmModal({
                   );
                 })}
               </div>
-
-              {mode === 'km' && !onboardActive && (
-                <p className="text-[11px] text-[var(--fg-muted)] m-0 leading-snug">
-                  {isHr
-                    ? 'Spremanjem alarma po kilometrima automatski će se uključiti lokalni GPS („U vlaku sam”).'
-                    : 'Saving a distance alert automatically enables local GPS (“Onboard” mode).'}
-                </p>
-              )}
             </div>
           ) : (
             <div className="px-3 py-2.5 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--status-warn-soft)] text-xs text-[var(--status-warn)] leading-relaxed">

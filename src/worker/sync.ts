@@ -32,7 +32,10 @@ export interface SyncResult {
   updatedAt: string;
 }
 
-export async function runAlertsAndRealtimeSync(env: WorkerEnv): Promise<SyncResult> {
+export async function runAlertsAndRealtimeSync(
+  env: WorkerEnv,
+  originUrl?: string,
+): Promise<SyncResult> {
   const alertsUrl = env.HZPP_ALERTS_URL || 'https://www.hzpp.hr/hr/informacije?type=info';
   const nowIso = new Date().toISOString();
   const zagrebNow = getZagrebNow();
@@ -57,16 +60,20 @@ export async function runAlertsAndRealtimeSync(env: WorkerEnv): Promise<SyncResu
     let newBusCacheEntries = new Map<string, BusRouteCacheEntry>();
     if (env.ASSETS) {
       try {
-        const schedRes = await env.ASSETS.fetch(new Request('https://assets.local/data/schedule.json'));
+        const schedUrl = originUrl
+          ? new URL('/data/schedule.json', originUrl).toString()
+          : 'https://assets.local/data/schedule.json';
+        const schedRes = await env.ASSETS.fetch(new Request(schedUrl));
         if (schedRes.ok) {
           const bundle = (await schedRes.json()) as ScheduleBundle;
           loadedScheduleBundle = bundle;
           const existingCache = new Map<string, BusRouteCacheEntry | null>();
           // Seed cache from static build-time alerts-snapshot.json (0 external OSRM calls!)
           try {
-            const snapRes = await env.ASSETS.fetch(
-              new Request('https://assets.local/data/alerts-snapshot.json'),
-            );
+            const snapUrl = originUrl
+              ? new URL('/data/alerts-snapshot.json', originUrl).toString()
+              : 'https://assets.local/data/alerts-snapshot.json';
+            const snapRes = await env.ASSETS.fetch(new Request(snapUrl));
             if (snapRes.ok) {
               const snapData = (await snapRes.json()) as { alerts?: ServiceAlert[] };
               for (const sa of snapData.alerts ?? []) {

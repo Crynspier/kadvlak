@@ -154,8 +154,9 @@ export function TrainPage() {
   const needsLiveTicker = Boolean(
     isToday &&
       match?.activeToday &&
-      clock.minutesOfDay >= match.trip.d[0] - 2 &&
-      clock.minutesOfDay <= match.trip.a[match.trip.a.length - 1] + 180,
+      (alightAlarm !== null ||
+        (clock.minutesOfDay >= match.trip.d[0] - 2 &&
+          clock.minutesOfDay <= match.trip.a[match.trip.a.length - 1] + 180)),
   );
   const [liveExactMin, setLiveExactMin] = useState<number>(() => getZagrebExactMinutes());
   useEffect(() => {

@@ -1122,10 +1122,12 @@ export function RailMap({
       }
     });
 
+    let disposed = false;
     let dashTimer: number | null = null;
     let dashStep = 0;
 
     map.on('load', () => {
+      if (disposed) return;
       loadedRef.current = true;
       initDataLayers(map);
       fitToActiveLines(map);
@@ -1298,6 +1300,7 @@ export function RailMap({
       (window as unknown as { __kadvlakMap?: maplibregl.Map }).__kadvlakMap = map;
     }
     return () => {
+      disposed = true;
       loadedRef.current = false;
       if (dashTimer !== null) window.clearInterval(dashTimer);
       if (glideRafRef.current !== null) {

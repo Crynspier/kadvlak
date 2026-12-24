@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   AlertTriangle,
@@ -70,6 +70,15 @@ export function HomePage() {
   const [toIdx, setToIdx] = useState<number | null>(null);
   const [trainQuery, setTrainQuery] = useState('');
   const [dateStr, setDateStr] = useState(clock.dateStr);
+  const prevClockDateRef = useRef(clock.dateStr);
+  useEffect(() => {
+    if (prevClockDateRef.current !== clock.dateStr) {
+      const prev = prevClockDateRef.current;
+      prevClockDateRef.current = clock.dateStr;
+      // If user left the tab open overnight on "Today", automatically roll to the new date
+      setDateStr((cur) => (cur === prev ? clock.dateStr : cur));
+    }
+  }, [clock.dateStr]);
   const [selectedMapTrainNum, setSelectedMapTrainNum] = useState<string | null>(null);
   const [validationMsg, setValidationMsg] = useState<string | null>(null);
   const [scannerOpen, setScannerOpen] = useState(false);

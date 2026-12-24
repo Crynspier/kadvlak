@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import {
   ArrowLeft,
@@ -38,6 +38,14 @@ export function StationPage() {
 
   const [tab, setTab] = useState<'departures' | 'arrivals'>('departures');
   const [dateStr, setDateStr] = useState(clock.dateStr);
+  const prevClockDateRef = useRef(clock.dateStr);
+  useEffect(() => {
+    if (prevClockDateRef.current !== clock.dateStr) {
+      const prev = prevClockDateRef.current;
+      prevClockDateRef.current = clock.dateStr;
+      setDateStr((cur) => (cur === prev ? clock.dateStr : cur));
+    }
+  }, [clock.dateStr]);
   const [showPast, setShowPast] = useState(false);
   const [boardMode, setBoardMode] = useState(false);
   const { canGoBack, goBack } = useSmartBack('/');

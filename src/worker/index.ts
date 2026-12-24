@@ -412,8 +412,8 @@ function rowToAlert(row: Record<string, unknown>): ServiceAlert {
     ...(row.impact_type ? { impactType: String(row.impact_type) as ServiceAlert['impactType'] } : {}),
     corridor: row.corridor ? String(row.corridor) : null,
     isReplacementBus: Number(row.is_replacement_bus) === 1,
-    trainNumbers: JSON.parse(String(row.train_numbers_json || '[]')) as string[],
-    stopNames: JSON.parse(String(row.stop_names_json || '[]')) as string[],
+    trainNumbers: safeJsonArray<string>(row.train_numbers_json) ?? [],
+    stopNames: safeJsonArray<string>(row.stop_names_json) ?? [],
     ...(corridorStopIds ? { corridorStopIds } : {}),
     ...(corridorStopNames ? { corridorStopNames } : {}),
     ...(busStopLocations ? { busStopLocations } : {}),
@@ -602,7 +602,7 @@ app.get('/api/alerts', async (c) => {
             .bind(nowIso)
             .run();
           try {
-            c.executionCtx.waitUntil(runAlertsAndRealtimeSync(c.env));
+            c.executionCtx.waitUntil(runAlertsAndRealtimeSync(c.env, c.req.url));
           } catch {
             // No ExecutionContext in non-Worker test environments
           }
@@ -676,7 +676,22 @@ app.post('/api/refresh', async (c) => {
     }
   }
 
-  const sync = await runAlertsAndRealtimeSync(c.env);
+  const sync = await runAlertsAndRealtimeSync(c.env, c.req.url);
+
+  // Purge edge-cached /api/alerts and /api/status in this PoP so subsequent GETs see the fresh sync immediately
+  const edgeCache = (globalThis as unknown as { caches?: { default?: Cache } }).caches?.default;
+  if (edgeCache) {
+    try {
+      const origin = new URL(c.req.url).origin;
+      const purge = Promise.all([
+        edgeCache.delete(new Request(`${origin}/api/alerts`, { method: 'GET' })),
+        edgeCache.delete(new Request(`${origin}/api/status`, { method: 'GET' })),
+      ]).catch(() => {});
+      c.executionCtx.waitUntil(purge);
+    } catch {
+      // Non-Worker environment fallback
+    }
+  }
   let alerts: ServiceAlert[] = [];
   if (c.env.DB) {
     try {

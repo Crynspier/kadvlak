@@ -1,4 +1,263 @@
-import type { TrainComposition } from '../transit/types';
+import type { TrainComposition, TrainCompositionUnit } from '../transit/types';
+
+function formatUicEvn(digits12: string): string {
+  return `${digits12.slice(0, 4)} ${digits12.slice(4, 8)} ${digits12.slice(8, 11)}-${digits12.slice(11)}`;
+}
+
+function describeSingleUnit(
+  code: string,
+  index: number,
+  uicCode?: string | null,
+): TrainCompositionUnit {
+  const seriesMatch = code.match(/^(\d{4})-/);
+  const series = seriesMatch ? seriesMatch[1] : null;
+
+  if (series === '6112') {
+    return {
+      index,
+      code,
+      ...(uicCode ? { uicCode } : {}),
+      roleHr: 'Končar niskopodni elektromotorni vlak',
+      roleEn: 'Končar low-floor EMU',
+      tagHr: 'Niskopodni EMV',
+      tagEn: 'Low-floor EMU',
+    };
+  }
+  if (series === '6012' || series === '6113') {
+    return {
+      index,
+      code,
+      ...(uicCode ? { uicCode } : {}),
+      roleHr: 'Končar niskopodni baterijski vlak',
+      roleEn: 'Končar low-floor battery EMU',
+      tagHr: 'Baterijski EMV',
+      tagEn: 'Battery EMU',
+    };
+  }
+  if (series === '7023') {
+    return {
+      index,
+      code,
+      ...(uicCode ? { uicCode } : {}),
+      roleHr: 'Končar niskopodni dizelmotorni vlak',
+      roleEn: 'Končar low-floor DMU',
+      tagHr: 'Niskopodni DMV',
+      tagEn: 'Low-floor DMU',
+    };
+  }
+  if (series === '7123') {
+    return {
+      index,
+      code,
+      ...(uicCode ? { uicCode } : {}),
+      roleHr: 'ICN nagibni vlak (RegioSwinger)',
+      roleEn: 'ICN tilting train (RegioSwinger)',
+      tagHr: 'Nagibni',
+      tagEn: 'Tilting',
+    };
+  }
+  if (series === '7121' || series === '4121') {
+    return {
+      index,
+      code,
+      ...(uicCode ? { uicCode } : {}),
+      roleHr: series === '4121' ? 'Macosa prikolica' : 'Macosa dizelmotorni vlak',
+      roleEn: series === '4121' ? 'Macosa trailer car' : 'Classic Macosa DMU',
+      tagHr: 'DMV',
+      tagEn: 'DMU',
+    };
+  }
+  if (series === '7122') {
+    return {
+      index,
+      code,
+      ...(uicCode ? { uicCode } : {}),
+      roleHr: 'Šveđanin dizelmotorni vlak',
+      roleEn: 'Classic DMU (series 7122)',
+      tagHr: 'DMV',
+      tagEn: 'DMU',
+    };
+  }
+  if (series === '6111' || series === '4111' || series === '5111') {
+    return {
+      index,
+      code,
+      ...(uicCode ? { uicCode } : {}),
+      roleHr: series === '6111' ? 'Mađar elektromotorni vlak' : 'Mađar prikolica',
+      roleEn: series === '6111' ? 'Classic EMU (series 6111)' : 'Classic EMU trailer',
+      tagHr: 'EMV',
+      tagEn: 'EMU',
+    };
+  }
+  if (series === '1141' || series === '1142' || series === '1144') {
+    return {
+      index,
+      code,
+      ...(uicCode ? { uicCode } : {}),
+      roleHr: 'Elektro lokomotiva',
+      roleEn: 'Electric locomotive',
+      tagHr: 'Lokomotiva',
+      tagEn: 'Locomotive',
+    };
+  }
+  if (series === '2044' || series === '2062') {
+    return {
+      index,
+      code,
+      ...(uicCode ? { uicCode } : {}),
+      roleHr: 'Dizel lokomotiva',
+      roleEn: 'Diesel locomotive',
+      tagHr: 'Lokomotiva',
+      tagEn: 'Locomotive',
+    };
+  }
+  if (/^wl/i.test(code)) {
+    return {
+      index,
+      code,
+      ...(uicCode ? { uicCode } : {}),
+      roleHr: 'Spavaći vagon',
+      roleEn: 'Sleeping car',
+      tagHr: 'Spavaći',
+      tagEn: 'Sleeper',
+    };
+  }
+  if (/^bc/i.test(code)) {
+    return {
+      index,
+      code,
+      ...(uicCode ? { uicCode } : {}),
+      roleHr: 'Kušet vagon (ležajevi)',
+      roleEn: 'Couchette car',
+      tagHr: 'Kušet',
+      tagEn: 'Couchette',
+    };
+  }
+  if (/^(?:wr|ar)/i.test(code)) {
+    return {
+      index,
+      code,
+      ...(uicCode ? { uicCode } : {}),
+      roleHr: 'Vagon restoran / bife',
+      roleEn: 'Dining / buffet car',
+      tagHr: 'Restoran',
+      tagEn: 'Dining',
+    };
+  }
+  if (/^ab/i.test(code)) {
+    return {
+      index,
+      code,
+      ...(uicCode ? { uicCode } : {}),
+      roleHr: 'Putnički vagon 1. i 2. razreda',
+      roleEn: '1st & 2nd class passenger coach',
+      tagHr: '1./2. razred',
+      tagEn: '1st/2nd cl.',
+    };
+  }
+  if (/^a/i.test(code) && !/^autobus/i.test(code)) {
+    return {
+      index,
+      code,
+      ...(uicCode ? { uicCode } : {}),
+      roleHr: 'Putnički vagon 1. razreda',
+      roleEn: '1st class passenger coach',
+      tagHr: '1. razred',
+      tagEn: '1st class',
+    };
+  }
+  if (/^(?:bd|beelmt)/i.test(code)) {
+    return {
+      index,
+      code,
+      ...(uicCode ? { uicCode } : {}),
+      roleHr: 'Putnički vagon 2. razreda + bicikli',
+      roleEn: '2nd class coach + bike space',
+      tagHr: '2. raz. · Bicikli',
+      tagEn: '2nd cl. · Bikes',
+    };
+  }
+  if (/^b/i.test(code) && !/^bus/i.test(code)) {
+    return {
+      index,
+      code,
+      ...(uicCode ? { uicCode } : {}),
+      roleHr: 'Putnički vagon 2. razreda',
+      roleEn: '2nd class passenger coach',
+      tagHr: '2. razred',
+      tagEn: '2nd class',
+    };
+  }
+  if (/^d/i.test(code)) {
+    return {
+      index,
+      code,
+      ...(uicCode ? { uicCode } : {}),
+      roleHr: 'Službeni / prtljažni vagon',
+      roleEn: 'Luggage / service van',
+      tagHr: 'Prtljaga',
+      tagEn: 'Luggage',
+    };
+  }
+
+  return {
+    index,
+    code,
+    ...(uicCode ? { uicCode } : {}),
+    roleHr: 'Željeznička jedinica',
+    roleEn: 'Rolling stock unit',
+    tagHr: 'Jedinica',
+    tagEn: 'Unit',
+  };
+}
+
+function parseCompositionUnits(cleaned: string): TrainCompositionUnit[] {
+  const units: TrainCompositionUnit[] = [];
+  if (cleaned.includes(';')) {
+    const groups = cleaned
+      .split(';')
+      .map((g) => g.trim())
+      .filter(Boolean);
+    for (const group of groups) {
+      const sub = group
+        .split(',')
+        .map((x) => x.trim())
+        .filter(Boolean);
+      const uicRaw = sub.find((x) => /^\d{12}$/.test(x)) ?? null;
+      let code = sub.find((x) => !/^\d{12}$/.test(x)) ?? null;
+      if (!code && uicRaw) {
+        const m = /^9\d78(\d{4})(\d{3})\d$/.exec(uicRaw);
+        code = m ? `${m[1]}-${m[2]}` : uicRaw;
+      }
+      if (!code || /^(?:auto)?bus\b/i.test(code)) continue;
+      units.push(describeSingleUnit(code, units.length + 1, uicRaw ? formatUicEvn(uicRaw) : null));
+    }
+    return units;
+  }
+
+  const parts = cleaned
+    .split(',')
+    .map((x) => x.trim())
+    .filter(Boolean);
+  for (let i = 0; i < parts.length; i++) {
+    const tok = parts[i];
+    if (/^\d{12}$/.test(tok)) {
+      const nextTok = parts[i + 1];
+      if (nextTok && !/^\d{12}$/.test(nextTok) && !/^(?:auto)?bus\b/i.test(nextTok)) {
+        units.push(describeSingleUnit(nextTok, units.length + 1, formatUicEvn(tok)));
+        i++;
+      } else {
+        const m = /^9\d78(\d{4})(\d{3})\d$/.exec(tok);
+        const code = m ? `${m[1]}-${m[2]}` : tok;
+        units.push(describeSingleUnit(code, units.length + 1, formatUicEvn(tok)));
+      }
+      continue;
+    }
+    if (/^(?:auto)?bus\b/i.test(tok)) continue;
+    units.push(describeSingleUnit(tok, units.length + 1, null));
+  }
+  return units;
+}
 
 /**
  * Decodes real Croatian railway (HŽPP) vehicle/rolling-stock labels from GTFS-RT
@@ -48,6 +307,7 @@ export function decodeHzppComposition(raw: string | null | undefined): TrainComp
       /^(?:A|B|AB|AR|WR|WL|Bc|BD|D)(?:ee|lmt|e|t|m|a|b|c|r|l|s|z|v|p|k|u|\d)*$/i.test(t),
   );
   const coachCount = coachTokens.length;
+  const units = parseCompositionUnits(cleaned);
 
   // Modern Končar low-floor EMU (6112)
   if (series === '6112') {
@@ -64,6 +324,7 @@ export function decodeHzppComposition(raw: string | null | undefined): TrainComp
       hasSleeper: false,
       hasCouchette: false,
       coachCount: 0,
+      ...(units.length > 0 ? { units } : {}),
     };
   }
 
@@ -79,6 +340,7 @@ export function decodeHzppComposition(raw: string | null | undefined): TrainComp
       hasSleeper: false,
       hasCouchette: false,
       coachCount: 0,
+      ...(units.length > 0 ? { units } : {}),
     };
   }
 
@@ -94,6 +356,7 @@ export function decodeHzppComposition(raw: string | null | undefined): TrainComp
       hasSleeper: false,
       hasCouchette: false,
       coachCount: 0,
+      ...(units.length > 0 ? { units } : {}),
     };
   }
 
@@ -109,6 +372,7 @@ export function decodeHzppComposition(raw: string | null | undefined): TrainComp
       hasSleeper: false,
       hasCouchette: false,
       coachCount: 0,
+      ...(units.length > 0 ? { units } : {}),
     };
   }
 
@@ -125,6 +389,7 @@ export function decodeHzppComposition(raw: string | null | undefined): TrainComp
       hasSleeper: false,
       hasCouchette: false,
       coachCount: 0,
+      ...(units.length > 0 ? { units } : {}),
     };
   }
 
@@ -140,6 +405,7 @@ export function decodeHzppComposition(raw: string | null | undefined): TrainComp
       hasSleeper: false,
       hasCouchette: false,
       coachCount: 0,
+      ...(units.length > 0 ? { units } : {}),
     };
   }
 
@@ -180,6 +446,7 @@ export function decodeHzppComposition(raw: string | null | undefined): TrainComp
       hasSleeper,
       hasCouchette,
       coachCount,
+      ...(units.length > 0 ? { units } : {}),
     };
   }
 
@@ -193,5 +460,6 @@ export function decodeHzppComposition(raw: string | null | undefined): TrainComp
     hasSleeper,
     hasCouchette,
     coachCount,
+    ...(units.length > 0 ? { units } : {}),
   };
 }

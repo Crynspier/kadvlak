@@ -28,6 +28,7 @@ import {
 } from 'lucide-react';
 import { getAlertSummaryForTrain, isAlertReplacementBusForTrain } from '../../lib/alerts/alertMatcher';
 import { formatHumanDate, formatShortHumanDate } from '../../lib/i18n';
+import { decodeHzppComposition } from '../../lib/realtime/composition';
 import {
   addDaysToDateStr,
   formatDuration,
@@ -121,6 +122,7 @@ export function TrainPage() {
   const isToday = dateStr === clock.dateStr || (isOvernightContinuation && dateStr === prevDateStr);
 
   const [tab, setTab] = useState<'stops' | 'history'>('stops');
+  const [historyWindow, setHistoryWindow] = useState<'7d' | '30d'>('30d');
   const [alertsExpanded, setAlertsExpanded] = useState(false);
   const [trainLiveFallback, setTrainLiveFallback] = useState<LiveTrainTelemetry | null>(null);
   const [history, setHistory] = useState<TrainDelayHistory | null>(null);
@@ -1852,6 +1854,71 @@ export function TrainPage() {
             <span>{t.amenitiesUnknown}</span>
           )}
         </span>
+
+        {(() => {
+          const liveUnits = snapshot.composition?.units ?? [];
+          const typicalUnits =
+            liveUnits.length === 0 && history?.typicalComposition?.rawLabel
+              ? decodeHzppComposition(history.typicalComposition.rawLabel)?.units ?? []
+              : [];
+          const consistUnits = liveUnits.length > 0 ? liveUnits : typicalUnits;
+          if (consistUnits.length === 0) return null;
+          const isTypicalOnly = liveUnits.length === 0;
+          return (
+            <details className="w-full pt-2 mt-1 border-t border-[var(--border)] group">
+              <summary className="list-none flex items-center justify-between gap-2 cursor-pointer text-xs font-medium text-[var(--fg-muted)] hover:text-[var(--fg)] select-none">
+                <span className="inline-flex items-center gap-1.5">
+                  <span>
+                    {lang === 'hr'
+                      ? isTypicalOnly
+                        ? `Tipičan sastav garniture (${consistUnits.length})`
+                        : `Sastav garniture (${consistUnits.length})`
+                      : isTypicalOnly
+                        ? `Typical consist breakdown (${consistUnits.length})`
+                        : `Consist breakdown (${consistUnits.length})`}
+                  </span>
+                </span>
+                <ChevronDown
+                  size={14}
+                  strokeWidth={1.75}
+                  className="transition-transform group-open:rotate-180 text-[var(--fg-subtle)] shrink-0"
+                  aria-hidden="true"
+                />
+              </summary>
+              <div className="mt-2 flex flex-col divide-y divide-[var(--border)] rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface)] overflow-hidden">
+                {consistUnits.map((unit) => (
+                  <div
+                    key={`${unit.index}-${unit.code}-${unit.uicCode ?? ''}`}
+                    className="px-3 py-2 flex items-center justify-between gap-3 text-xs"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span className="mono text-[11px] font-semibold text-[var(--fg-subtle)] w-4 text-center shrink-0">
+                        {unit.index}
+                      </span>
+                      <div className="min-w-0">
+                        <div className="font-semibold text-[var(--fg)] truncate">
+                          <span className="mono">{unit.code}</span>
+                          <span className="font-normal text-[var(--fg-muted)]">
+                            {' · '}
+                            {lang === 'hr' ? unit.roleHr : unit.roleEn}
+                          </span>
+                        </div>
+                        {unit.uicCode && (
+                          <div className="mono text-[11px] text-[var(--fg-subtle)] mt-0.5">
+                            UIC {unit.uicCode}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                    <span className="px-2 py-0.5 rounded bg-[var(--surface-subtle)] border border-[var(--border)] text-[11px] font-medium text-[var(--fg-muted)] shrink-0">
+                      {lang === 'hr' ? unit.tagHr : unit.tagEn}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </details>
+          );
+        })()}
       </section>
 
       {/* Primary Split: Interactive Map Immediately Visible + Stops / History Ledger */}
@@ -2309,88 +2376,238 @@ export function TrainPage() {
             </div>
           )}
 
-          {tab === 'history' && (
-            <div className="flex flex-col gap-4">
-              <p className="text-xs text-[var(--fg-subtle)]">{t.historyNoticeOnlyNote}</p>
+          {tab === 'history' && (() => {
+            const activeDist =
+              historyWindow === '7d'
+                ? (history?.stats7d ?? history?.stats30d ?? null)
+                : (history?.stats30d ?? history?.stats7d ?? null);
+            const has7d = Boolean(history?.stats7d && history.stats7d.sampleCount > 0);
+            const has30d = Boolean(history?.stats30d && history.stats30d.sampleCount > 0);
+            const distRows = activeDist
+              ? [
+                  {
+                    key: 'onTime',
+                    label: lang === 'hr' ? 'Na vrijeme' : 'On time',
+                    pct: activeDist.buckets.onTime,
+                    barColor: 'var(--status-ok)',
+                  },
+                  {
+                    key: 'd1_5',
+                    label: '+1-5 min',
+                    pct: activeDist.buckets.d1_5,
+                    barColor: 'var(--accent)',
+                  },
+                  {
+                    key: 'd6_15',
+                    label: '+6-15 min',
+                    pct: activeDist.buckets.d6_15,
+                    barColor: 'var(--status-warn)',
+                  },
+                  {
+                    key: 'd16_30',
+                    label: '+16-30 min',
+                    pct: activeDist.buckets.d16_30,
+                    barColor: '#f97316',
+                  },
+                  {
+                    key: 'd30Plus',
+                    label: '> 30 min',
+                    pct: activeDist.buckets.d30Plus,
+                    barColor: 'var(--status-danger)',
+                  },
+                ]
+              : [];
 
-              {history?.recentCompositions && history.recentCompositions.length > 0 && (
-                <div className="flex flex-col gap-1.5 pb-3 border-b border-[var(--border)]">
-                  <div className="text-xs font-semibold text-[var(--fg)]">
-                    {lang === 'hr'
-                      ? 'Zabilježene garniture (zadnjih 30 dana)'
-                      : 'Observed rolling stock (last 30 days)'}
-                  </div>
-                  <div className="flex flex-col">
-                    {history.recentCompositions.map((c, idx) => (
-                      <div
-                        key={`${c.serviceDate}-${idx}`}
-                        className="hairline-row py-2 flex items-center justify-between gap-3 text-xs"
-                      >
-                        <span className="mono text-[var(--fg-muted)] shrink-0">
-                          {formatShortHumanDate(c.serviceDate, lang)}
-                        </span>
-                        <span className="flex-1 text-[var(--fg)] truncate">
-                          {lang === 'hr' ? c.labelHr : c.labelEn}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
+            return (
+              <div className="flex flex-col gap-4">
+                <p className="text-xs text-[var(--fg-subtle)]">{t.historyNoticeOnlyNote}</p>
 
-              {!history || history.observations === 0 ? (
-                <div className="py-8 border-t border-b border-[var(--border)] text-sm text-[var(--fg-muted)]">
-                  {t.historyEmpty}
-                </div>
-              ) : (
-                <>
-                  <div className="grid grid-cols-3 gap-4 py-3 border-t border-b border-[var(--border)]">
-                    <div>
-                      <div className="text-xs text-[var(--fg-subtle)]">
-                        {lang === 'hr' ? 'Zabilježeni dani' : 'Recorded events'}
+                {activeDist && activeDist.sampleCount > 0 && (
+                  <div className="rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface)] p-3.5 sm:p-4 flex flex-col gap-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="text-xs font-semibold text-[var(--fg)]">
+                          {lang === 'hr' ? 'Raspodjela kašnjenja' : 'Delay distribution'}
+                        </div>
+                        <div className="text-[11px] text-[var(--fg-subtle)]">
+                          {lang === 'hr'
+                            ? `${activeDist.sampleCount} praćenih vožnji`
+                            : `${activeDist.sampleCount} tracked runs`}
+                        </div>
                       </div>
-                      <div className="mono text-lg font-bold">{history.observations}</div>
+                      {(has7d || has30d) && (
+                        <div
+                          role="group"
+                          aria-label={lang === 'hr' ? 'Vremenski raspon' : 'Time window'}
+                          className="inline-flex rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)] p-0.5 text-[11px]"
+                        >
+                          <button
+                            type="button"
+                            disabled={!has7d}
+                            onClick={() => setHistoryWindow('7d')}
+                            className={`px-2 py-1 rounded-[calc(var(--radius-sm)-2px)] font-medium transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                              (historyWindow === '7d' && has7d) || (!has30d && has7d)
+                                ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                                : 'text-[var(--fg-muted)] hover:text-[var(--fg)]'
+                            }`}
+                          >
+                            {lang === 'hr' ? '7 dana' : '7 days'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={!has30d}
+                            onClick={() => setHistoryWindow('30d')}
+                            className={`px-2 py-1 rounded-[calc(var(--radius-sm)-2px)] font-medium transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                              (historyWindow === '30d' && has30d) || (!has7d && has30d)
+                                ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                                : 'text-[var(--fg-muted)] hover:text-[var(--fg)]'
+                            }`}
+                          >
+                            {lang === 'hr' ? '30 dana' : '30 days'}
+                          </button>
+                        </div>
+                      )}
                     </div>
-                    <div>
-                      <div className="text-xs text-[var(--fg-subtle)]">
-                        {lang === 'hr' ? 'Prosječno kašnjenje' : 'Avg delay'}
-                      </div>
-                      <div className="mono text-lg font-bold">
-                        {history.avgDelayMinutes > 0 ? `+${history.avgDelayMinutes} min` : '—'}
-                      </div>
-                    </div>
-                    <div>
-                      <div className="text-xs text-[var(--fg-subtle)]">
-                        {lang === 'hr' ? 'Zamjenski bus' : 'Bus replacement'}
-                      </div>
-                      <div className="mono text-lg font-bold">{history.busReplacementDays}</div>
-                    </div>
-                  </div>
 
-                  <div className="flex flex-col">
-                    {history.recent.map((row, idx) => (
-                      <div
-                        key={`${row.serviceDate}-${idx}`}
-                        className="hairline-row py-2.5 flex items-center justify-between gap-3 text-sm"
-                      >
-                        <span className="mono text-xs text-[var(--fg-muted)]">
-                          {formatShortHumanDate(row.serviceDate, lang)}
-                        </span>
-                        <span className="flex-1 truncate text-[var(--fg)]">{row.note || '—'}</span>
-                        <span className="mono text-xs font-semibold text-[var(--status-warn)]">
-                          {row.isReplacementBus
-                            ? 'BUS'
-                            : row.delayMinutes > 0
-                              ? `+${row.delayMinutes} min`
-                              : '—'}
-                        </span>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                      <div className="rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)] px-2.5 py-2">
+                        <div className="text-[11px] text-[var(--fg-subtle)]">
+                          {lang === 'hr' ? 'Medijan (P50)' : 'Median (P50)'}
+                        </div>
+                        <div className="mono text-sm font-bold text-[var(--fg)] mt-0.5">
+                          {activeDist.medianDelayMin > 0 ? `+${activeDist.medianDelayMin} min` : '0 min'}
+                        </div>
                       </div>
-                    ))}
+                      <div className="rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)] px-2.5 py-2">
+                        <div className="text-[11px] text-[var(--fg-subtle)]">
+                          {lang === 'hr' ? '90% vožnji (P90)' : '90% of runs (P90)'}
+                        </div>
+                        <div className="mono text-sm font-bold text-[var(--status-warn)] mt-0.5">
+                          {activeDist.p90DelayMin > 0 ? `+${activeDist.p90DelayMin} min` : '0 min'}
+                        </div>
+                      </div>
+                      <div className="rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)] px-2.5 py-2">
+                        <div className="text-[11px] text-[var(--fg-subtle)]">
+                          {lang === 'hr' ? 'Kasni' : 'Delayed'}
+                        </div>
+                        <div className="mono text-sm font-bold text-[var(--fg)] mt-0.5">
+                          {activeDist.latePercent}%
+                        </div>
+                      </div>
+                      <div className="rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)] px-2.5 py-2">
+                        <div className="text-[11px] text-[var(--fg-subtle)]">
+                          {lang === 'hr' ? 'Prosjek' : 'Average'}
+                        </div>
+                        <div className="mono text-sm font-bold text-[var(--fg)] mt-0.5">
+                          {activeDist.avgDelayMin > 0 ? `+${activeDist.avgDelayMin} min` : '0 min'}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-col gap-1.5 pt-1">
+                      {distRows.map((row) => (
+                        <div
+                          key={row.key}
+                          className="grid grid-cols-[76px_1fr_36px] items-center gap-2.5 text-xs"
+                        >
+                          <span className="text-[11px] text-[var(--fg-muted)]">{row.label}</span>
+                          <div className="h-2 rounded-full bg-[var(--bg)] border border-[var(--border)] overflow-hidden">
+                            <div
+                              className="h-full rounded-full transition-all"
+                              style={{
+                                width: `${row.pct > 0 ? Math.max(row.pct, 3) : 0}%`,
+                                backgroundColor: row.barColor,
+                              }}
+                            />
+                          </div>
+                          <span className="mono text-[11px] text-right text-[var(--fg-muted)]">
+                            {row.pct}%
+                          </span>
+                        </div>
+                      ))}
+                    </div>
                   </div>
-                </>
-              )}
-            </div>
-          )}
+                )}
+
+                {history?.recentCompositions && history.recentCompositions.length > 0 && (
+                  <div className="flex flex-col gap-1.5 pb-3 border-b border-[var(--border)]">
+                    <div className="text-xs font-semibold text-[var(--fg)]">
+                      {lang === 'hr'
+                        ? 'Zabilježene garniture (zadnjih 30 dana)'
+                        : 'Observed rolling stock (last 30 days)'}
+                    </div>
+                    <div className="flex flex-col">
+                      {history.recentCompositions.map((c, idx) => (
+                        <div
+                          key={`${c.serviceDate}-${idx}`}
+                          className="hairline-row py-2 flex items-center justify-between gap-3 text-xs"
+                        >
+                          <span className="mono text-[var(--fg-muted)] shrink-0">
+                            {formatShortHumanDate(c.serviceDate, lang)}
+                          </span>
+                          <span className="flex-1 text-[var(--fg)] truncate">
+                            {lang === 'hr' ? c.labelHr : c.labelEn}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {(!history || history.observations === 0) && !activeDist ? (
+                  <div className="py-8 border-t border-b border-[var(--border)] text-sm text-[var(--fg-muted)]">
+                    {t.historyEmpty}
+                  </div>
+                ) : history && history.observations > 0 ? (
+                  <>
+                    <div className="grid grid-cols-3 gap-4 py-3 border-t border-b border-[var(--border)]">
+                      <div>
+                        <div className="text-xs text-[var(--fg-subtle)]">
+                          {lang === 'hr' ? 'Zabilježeni dani' : 'Recorded events'}
+                        </div>
+                        <div className="mono text-lg font-bold">{history.observations}</div>
+                      </div>
+                      <div>
+                        <div className="text-xs text-[var(--fg-subtle)]">
+                          {lang === 'hr' ? 'Prosječno kašnjenje' : 'Avg delay'}
+                        </div>
+                        <div className="mono text-lg font-bold">
+                          {history.avgDelayMinutes > 0 ? `+${history.avgDelayMinutes} min` : '-'}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-xs text-[var(--fg-subtle)]">
+                          {lang === 'hr' ? 'Zamjenski bus' : 'Bus replacement'}
+                        </div>
+                        <div className="mono text-lg font-bold">{history.busReplacementDays}</div>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-col">
+                      {history.recent.map((row, idx) => (
+                        <div
+                          key={`${row.serviceDate}-${idx}`}
+                          className="hairline-row py-2.5 flex items-center justify-between gap-3 text-sm"
+                        >
+                          <span className="mono text-xs text-[var(--fg-muted)]">
+                            {formatShortHumanDate(row.serviceDate, lang)}
+                          </span>
+                          <span className="flex-1 truncate text-[var(--fg)]">{row.note || '-'}</span>
+                          <span className="mono text-xs font-semibold text-[var(--status-warn)]">
+                            {row.isReplacementBus
+                              ? 'BUS'
+                              : row.delayMinutes > 0
+                                ? `+${row.delayMinutes} min`
+                                : '-'}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </>
+                ) : null}
+              </div>
+            );
+          })()}
         </div>
       </div>
       <AlightAlarmModal

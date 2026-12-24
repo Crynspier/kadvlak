@@ -8,7 +8,7 @@ import {
   matchHzppStationToStop,
   stabilizeSameStationDelay,
 } from '../lib/realtime/hzppLive';
-import { getDayTypeForDateStr } from '../lib/realtime/learning';
+import { computeDelayDistributionStats, getDayTypeForDateStr } from '../lib/realtime/learning';
 import { createRealtimeProvider } from '../lib/realtime/provider';
 import { addDaysToDateStr, getZagrebNow } from '../lib/transit/calendar';
 import { deserializeBusRouteFromStorage } from '../lib/transit/polyline';
@@ -869,6 +869,67 @@ app.get('/api/stats/train/:trainNumber', async (c) => {
           note: row.note ? String(row.note) : null,
         };
       });
+
+      const dailyMaxRes = await c.env.DB.prepare(
+        `SELECT service_date, MAX(delay_minutes) AS max_delay
+         FROM delay_observations
+         WHERE train_number = ?
+           AND is_replacement_bus = 0
+           AND service_date >= date('now', '-30 days')
+         GROUP BY service_date
+         ORDER BY service_date DESC`,
+      )
+        .bind(trainNumber)
+        .all();
+
+      const learnedSummary = await c.env.DB.prepare(
+        `SELECT
+          SUM(on_time_count + early_count) AS on_time_runs,
+          SUM(late_count) AS late_runs,
+          SUM(sample_count) AS total_runs
+         FROM learned_train_profiles
+         WHERE train_number = ?`,
+      )
+        .bind(trainNumber)
+        .first<Record<string, unknown>>()
+        .catch(() => null);
+
+      const todayStr = getZagrebNow().dateStr;
+      const cutoff7d = addDaysToDateStr(todayStr, -6);
+      const dailyRows = (dailyMaxRes.results ?? []).map((r) => {
+        const row = r as Record<string, unknown>;
+        return {
+          serviceDate: String(row.service_date),
+          maxDelay: Number(row.max_delay ?? 0),
+        };
+      });
+
+      const delays30d = dailyRows.map((r) => r.maxDelay);
+      const delays7d = dailyRows
+        .filter((r) => r.serviceDate >= cutoff7d)
+        .map((r) => r.maxDelay);
+
+      // Fold confirmed on-time/early runs from learned_train_profiles (since delay_observations only logs >= 3m)
+      const onTimeRuns = Number(learnedSummary?.on_time_runs ?? 0);
+      const existingZero30 = delays30d.filter((d) => d <= 0).length;
+      const extraOnTime30 = Math.max(0, Math.min(30 - delays30d.length, onTimeRuns - existingZero30));
+      for (let k = 0; k < extraOnTime30; k++) delays30d.push(0);
+
+      if (delays7d.length > 0 || extraOnTime30 > 0) {
+        const onTimeShare =
+          delays30d.length > 0 ? delays30d.filter((d) => d <= 0).length / delays30d.length : 0;
+        const estOnTime7 = Math.max(
+          0,
+          Math.min(
+            7 - delays7d.length,
+            Math.round((Math.min(7, delays30d.length) - delays7d.length) * onTimeShare),
+          ),
+        );
+        for (let k = 0; k < estOnTime7; k++) delays7d.push(0);
+      }
+
+      history.stats30d = computeDelayDistributionStats(delays30d);
+      history.stats7d = computeDelayDistributionStats(delays7d);
 
       const compHistory = await loadTrainCompositionHistoryFromD1(c.env.DB, trainNumber);
       if (compHistory.typicalComposition) {

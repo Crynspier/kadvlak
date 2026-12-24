@@ -16,6 +16,7 @@ import {
 import {
   buildSegmentLookupKey,
   computeBaselineDelayAtTarget,
+  computeDelayDistributionStats,
   getDayTypeForDateStr,
   SEGMENT_EWMA_ALPHA,
   updateWinsorizedEwma,
@@ -2035,5 +2036,68 @@ describe('RAPTOR multi-hop routing & transfer risk', () => {
     expect(formatPunctualityText(0, false, 'hr')).toBe('Procjena');
     expect(classifyPunctuality(Number.NaN, true, false)).toBe('on_time');
     expect(formatPunctualityText(Number.NaN, false, 'en')).toBe('Estimated');
+  });
+});
+
+describe('Delay distribution statistics & car-by-car UIC consist decoding', () => {
+  it('computes P50 median, P90 percentile, late %, avg, and 5 distribution buckets accurately', () => {
+    expect(computeDelayDistributionStats([])).toBeNull();
+
+    const stats = computeDelayDistributionStats([0, 0, -2, 2, 4, 5, 10, 14, 22, 35]);
+    expect(stats).not.toBeNull();
+    expect(stats!.sampleCount).toBe(10);
+    expect(stats!.latePercent).toBe(70);
+    expect(stats!.medianDelayMin).toBe(5);
+    expect(stats!.p90DelayMin).toBe(22);
+    expect(stats!.avgDelayMin).toBe(9.2);
+    expect(stats!.buckets).toEqual({
+      onTime: 30,
+      d1_5: 30,
+      d6_15: 20,
+      d16_30: 10,
+      d30Plus: 10,
+    });
+  });
+
+  it('decodes semicolon UIC EVN consists and comma consists into ordered car-by-car units', () => {
+    const uicConsist = decodeHzppComposition(
+      '927820440174,2044-017;517820700338,Bee;617820000645,Beelmt;517871700012,WLee',
+    );
+    expect(uicConsist).not.toBeNull();
+    expect(uicConsist!.family).toBe('loco_coaches');
+    expect(uicConsist!.hasSleeper).toBe(true);
+    expect(uicConsist!.coachCount).toBe(3);
+    expect(uicConsist!.units).toHaveLength(4);
+    expect(uicConsist!.units![0]).toMatchObject({
+      index: 1,
+      code: '2044-017',
+      uicCode: '9278 2044 017-4',
+      tagHr: 'Lokomotiva',
+    });
+    expect(uicConsist!.units![1]).toMatchObject({
+      index: 2,
+      code: 'Bee',
+      uicCode: '5178 2070 033-8',
+      tagHr: '2. razred',
+    });
+    expect(uicConsist!.units![2]).toMatchObject({
+      index: 3,
+      code: 'Beelmt',
+      uicCode: '6178 2000 064-5',
+      tagHr: '2. raz. · Bicikli',
+    });
+    expect(uicConsist!.units![3]).toMatchObject({
+      index: 4,
+      code: 'WLee',
+      uicCode: '5178 7170 001-2',
+      tagHr: 'Spavaći',
+    });
+
+    const commaConsist = decodeHzppComposition('1142-013, Aee, Bee');
+    expect(commaConsist?.units).toHaveLength(3);
+    expect(commaConsist?.units?.[0].tagHr).toBe('Lokomotiva');
+    expect(commaConsist?.units?.[1].tagHr).toBe('1. razred');
+    expect(commaConsist?.units?.[2].tagHr).toBe('2. razred');
+    expect(commaConsist?.units?.[0].uicCode).toBeUndefined();
   });
 });

@@ -803,6 +803,17 @@ export function HomePage() {
               const shortDate = item.dateStr
                 ? `${Number(item.dateStr.slice(8, 10))}.${Number(item.dateStr.slice(5, 7))}.`
                 : null;
+              let reverseRecentUrl: string | null = null;
+              if (item.url.startsWith('/relacija')) {
+                const qPart = item.url.includes('?') ? item.url.split('?')[1] : '';
+                const sp = new URLSearchParams(qPart);
+                const fId = sp.get('from');
+                const tId = sp.get('to');
+                const dParam = sp.get('date');
+                if (fId && tId) {
+                  reverseRecentUrl = `/relacija?from=${encodeURIComponent(tId)}&to=${encodeURIComponent(fId)}${dParam ? `&date=${encodeURIComponent(dParam)}` : ''}`;
+                }
+              }
               return (
                 <span
                   key={`${item.url}-${item.dateStr ?? ''}`}
@@ -817,6 +828,22 @@ export function HomePage() {
                       <span className="mono text-[var(--fg-subtle)] ml-1">({shortDate})</span>
                     )}
                   </Link>
+                  {reverseRecentUrl && (
+                    <Link
+                      to={reverseRecentUrl}
+                      aria-label={
+                        lang === 'hr'
+                          ? `Povratni smjer za ${item.label}`
+                          : `Return direction for ${item.label}`
+                      }
+                      title={
+                        lang === 'hr' ? 'Obrnuti smjer (povratak)' : 'Reverse direction (return)'
+                      }
+                      className="px-1.5 py-1 text-[var(--fg-subtle)] hover:text-[var(--fg)] inline-flex items-center border-l border-[var(--border)]"
+                    >
+                      <ArrowLeftRight size={11} strokeWidth={2} aria-hidden="true" />
+                    </Link>
+                  )}
                   <button
                     type="button"
                     onClick={() => removeRecentSearch(item.url, item.dateStr)}

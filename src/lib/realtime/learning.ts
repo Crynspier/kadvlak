@@ -6,6 +6,7 @@ import type {
   LearnedSegmentProfile,
   ScheduleBundle,
   TrainCategory,
+  TrainDelayDistributionStats,
 } from '../transit/types';
 
 export const MIN_LEARNED_SAMPLES = 4;
@@ -235,5 +236,64 @@ export function computeLearnedEdgeAdjustments(
     matchedSpans,
     minSpanSamples: matchedSpans > 0 ? minSpanSamples : 0,
     totalAppliedDeltaMin: Math.round(totalAppliedDeltaMin * 10) / 10,
+  };
+}
+
+/**
+ * Computes P50 median, P90 percentile, average delay, late share, and 5-bucket
+ * punctuality distribution from a list of per-run delay observations (minutes).
+ */
+export function computeDelayDistributionStats(
+  delays: number[],
+): TrainDelayDistributionStats | null {
+  const valid = delays
+    .filter((d) => Number.isFinite(d))
+    .map((d) => Math.max(0, Math.round(d)));
+  const n = valid.length;
+  if (n === 0) return null;
+
+  valid.sort((a, b) => a - b);
+  const sum = valid.reduce((acc, v) => acc + v, 0);
+  const avgDelayMin = Math.round((sum / n) * 10) / 10;
+
+  const mid = Math.floor(n / 2);
+  const medianDelayMin =
+    n % 2 === 1 ? valid[mid] : Math.round((valid[mid - 1] + valid[mid]) / 2);
+
+  const p90Idx = Math.min(n - 1, Math.max(0, Math.ceil(n * 0.9) - 1));
+  const p90DelayMin = valid[p90Idx];
+
+  let onTime = 0;
+  let d1_5 = 0;
+  let d6_15 = 0;
+  let d16_30 = 0;
+  let d30Plus = 0;
+  let lateCount = 0;
+
+  for (const d of valid) {
+    if (d <= 0) {
+      onTime++;
+    } else {
+      lateCount++;
+      if (d <= 5) d1_5++;
+      else if (d <= 15) d6_15++;
+      else if (d <= 30) d16_30++;
+      else d30Plus++;
+    }
+  }
+
+  return {
+    sampleCount: n,
+    avgDelayMin,
+    medianDelayMin,
+    p90DelayMin,
+    latePercent: Math.round((lateCount / n) * 100),
+    buckets: {
+      onTime: Math.round((onTime / n) * 100),
+      d1_5: Math.round((d1_5 / n) * 100),
+      d6_15: Math.round((d6_15 / n) * 100),
+      d16_30: Math.round((d16_30 / n) * 100),
+      d30Plus: Math.round((d30Plus / n) * 100),
+    },
   };
 }

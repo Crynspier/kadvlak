@@ -139,6 +139,21 @@ export interface CorridorStat {
   lastIncidentAt: string;
 }
 
+export interface TrainDelayDistributionStats {
+  sampleCount: number;
+  avgDelayMin: number;
+  medianDelayMin: number;
+  p90DelayMin: number;
+  latePercent: number;
+  buckets: {
+    onTime: number;
+    d1_5: number;
+    d6_15: number;
+    d16_30: number;
+    d30Plus: number;
+  };
+}
+
 export interface TrainDelayHistory {
   trainNumber: string;
   daysWindow: number;
@@ -146,6 +161,8 @@ export interface TrainDelayHistory {
   busReplacementDays: number;
   avgDelayMinutes: number;
   maxDelayMinutes: number;
+  stats7d?: TrainDelayDistributionStats | null;
+  stats30d?: TrainDelayDistributionStats | null;
   recent: Array<{
     serviceDate: string;
     delayMinutes: number;
@@ -157,6 +174,7 @@ export interface TrainDelayHistory {
     family: TrainComposition['family'];
     labelHr: string;
     labelEn: string;
+    rawLabel?: string | null;
     isLowFloor: boolean | null;
     count: number;
     totalDays: number;
@@ -193,6 +211,19 @@ export interface ConfirmedStopRecord {
   observedMin?: number | null;
 }
 
+export interface TrainCompositionUnit {
+  /** 1-based position in the consist */
+  index: number;
+  /** Short unit/coach code, e.g. "2044-017", "6112-109", "Bee", "Beelmt", "WLee" */
+  code: string;
+  /** Formatted 12-digit UIC EVN when published by GTFS-RT, e.g. "9278 2044 017-4" */
+  uicCode?: string | null;
+  roleHr: string;
+  roleEn: string;
+  tagHr: string;
+  tagEn: string;
+}
+
 export interface TrainComposition {
   /** Raw vehicle label from GTFS-RT, e.g. "6112-109" or "2044-028, Bee, WLee, Bee, Bee" */
   rawLabel: string;
@@ -219,6 +250,8 @@ export interface TrainComposition {
   hasCouchette: boolean;
   /** Count of passenger coaches attached behind a locomotive (0 for EMU/DMU) */
   coachCount: number;
+  /** Ordered unit-by-unit breakdown with UIC EVN codes when available */
+  units?: TrainCompositionUnit[];
 }
 
 export interface LiveTrainTelemetry {

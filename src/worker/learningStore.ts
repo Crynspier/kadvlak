@@ -897,7 +897,7 @@ export async function loadTrainCompositionHistoryFromD1(
   try {
     const res = await db
       .prepare(
-        `SELECT service_date, unit_code, family, label_hr, label_en, is_low_floor
+        `SELECT service_date, unit_code, family, label_hr, label_en, raw_label, is_low_floor
          FROM train_compositions
          WHERE train_number = ?
            AND service_date >= date('now', '-30 days')
@@ -916,6 +916,7 @@ export async function loadTrainCompositionHistoryFromD1(
         family,
         labelHr: String(row.label_hr),
         labelEn: String(row.label_en),
+        rawLabel: row.raw_label ? String(row.raw_label) : null,
         isLowFloor:
           row.is_low_floor === null || row.is_low_floor === undefined
             ? null
@@ -946,6 +947,7 @@ export async function loadTrainCompositionHistoryFromD1(
         family: topFamily,
         labelHr: topFamily === 'unknown' && latestOfTop ? latestOfTop.labelHr : meta.hr,
         labelEn: topFamily === 'unknown' && latestOfTop ? latestOfTop.labelEn : meta.en,
+        rawLabel: latestOfTop?.rawLabel ?? null,
         isLowFloor: meta.isLowFloor,
         count: topCount,
         totalDays: rows.length,

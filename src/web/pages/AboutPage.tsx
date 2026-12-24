@@ -66,7 +66,7 @@ export function AboutPage() {
         </h1>
         <p className="text-sm text-[var(--fg-muted)] leading-relaxed m-0">
           {isHr
-            ? 'Kadvlak (Kad vlak) je nezavisna, neprofitna web i PWA aplikacija otvorenog koda za brz pregled kad ide vlak, HŽPP voznog reda, pametnih presjedanja, karte vlakova i obavijesti u Republici Hrvatskoj.'
+            ? 'Kadvlak je nezavisna, neprofitna web i PWA aplikacija otvorenog koda za brzu provjeru kad vlak dolazi, HŽPP voznog reda, pametnih presjedanja, karte vlakova i obavijesti u Republici Hrvatskoj.'
             : 'Kadvlak is an independent, non-profit, open-source web & PWA application for fast timetable lookup, multi-hop transfers, live rail maps, and disruption notices in Croatia.'}
         </p>
       </header>

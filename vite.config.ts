@@ -13,6 +13,7 @@ export default defineConfig({
         'favicon.ico',
         'favicon-48.png',
         'favicon-96.png',
+        'favicon-192.png',
         'favicon.svg',
         'apple-touch-icon.png',
         'icon-192.png',

@@ -269,9 +269,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
-  // Refresh cooldown ticker
+  // Refresh cooldown ticker (auto-clear rate-limit error once cooldown finishes)
   useEffect(() => {
-    if (refreshCooldownSec <= 0) return;
+    if (refreshCooldownSec <= 0) {
+      setRefreshError(null);
+      return;
+    }
     const id = window.setInterval(() => {
       setRefreshCooldownSec((prev) => (prev <= 1 ? 0 : prev - 1));
     }, 1000);
@@ -329,6 +332,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           segJson = (await segRes.json()) as RailSegmentsMap;
         }
 
+        let apiAlertsAuthoritative = false;
         let liveAlerts: ServiceAlert[] = [];
         let liveUpdatedAt: string | null = null;
         let alertsRevalidating = false;
@@ -340,15 +344,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               updatedAt?: string | null;
               revalidating?: boolean;
             };
-            liveAlerts = apiData.alerts ?? [];
-            liveUpdatedAt = apiData.updatedAt ?? null;
-            alertsRevalidating = Boolean(apiData.revalidating);
+            if (Array.isArray(apiData.alerts)) {
+              liveAlerts = apiData.alerts;
+              liveUpdatedAt = apiData.updatedAt ?? null;
+              alertsRevalidating = Boolean(apiData.revalidating);
+              if (liveUpdatedAt !== null || liveAlerts.length > 0) {
+                apiAlertsAuthoritative = true;
+              }
+            }
           }
         }
 
         let snapAlerts: ServiceAlert[] = [];
         let snapUpdatedAt: string | null = null;
-        if (liveAlerts.length === 0) {
+        if (!apiAlertsAuthoritative) {
           const snapRes = await fetch('/data/alerts-snapshot.json').catch(() => null);
           if (snapRes && snapRes.ok) {
             const ct = snapRes.headers.get('content-type') || '';
@@ -369,12 +378,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
         let nextAlerts: ServiceAlert[] | null = null;
         let nextAlertsUpdatedAt: string | null = null;
-        if (liveAlerts.length > 0) {
+        if (apiAlertsAuthoritative) {
           nextAlerts = filterActiveAlerts(liveAlerts);
           nextAlertsUpdatedAt = liveUpdatedAt ?? new Date().toISOString();
         } else if (snapAlerts.length > 0) {
           nextAlerts = filterActiveAlerts(snapAlerts);
           nextAlertsUpdatedAt = snapUpdatedAt;
+        } else {
+          nextAlerts = [];
+          nextAlertsUpdatedAt = new Date().toISOString();
         }
 
         let nextRealtimeEnabled: boolean | null = null;
@@ -440,7 +452,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
                   alerts?: ServiceAlert[];
                   updatedAt?: string | null;
                 };
-                if (active && freshData.alerts && freshData.alerts.length > 0) {
+                if (active && Array.isArray(freshData.alerts)) {
                   const curDateStr = getZagrebNow().dateStr;
                   startTransition(() => {
                     setAlerts(freshData.alerts!.filter((a) => !isAlertExpiredOnDate(a, curDateStr)));
@@ -469,6 +481,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     let active = true;
     let lastLiveFetchMs = Date.now();
     let lastAlertsFetchMs = Date.now();
+    let revalidateTimerId: number | null = null;
 
     const fetchLive = async () => {
       if (document.hidden || (typeof navigator !== 'undefined' && !navigator.onLine)) return;
@@ -492,7 +505,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
     };
 
-    const fetchAlertsFresh = async () => {
+    const fetchAlertsFresh = async (allowRevalidateRetry = true) => {
       if (document.hidden || (typeof navigator !== 'undefined' && !navigator.onLine)) return;
       try {
         const res = await fetch('/api/alerts', { cache: 'no-store' });
@@ -506,14 +519,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         };
         if (!active) return;
         lastAlertsFetchMs = Date.now();
-        if (ad.alerts && ad.alerts.length > 0) {
+        if (Array.isArray(ad.alerts) && (ad.updatedAt !== null || ad.alerts.length > 0)) {
           const curDateStr = getZagrebNow().dateStr;
           setAlerts(ad.alerts.filter((a) => !isAlertExpiredOnDate(a, curDateStr)));
         }
         if (ad.updatedAt) setAlertsUpdatedAt(ad.updatedAt);
-        if (ad.revalidating) {
-          window.setTimeout(() => {
-            if (active) fetchAlertsFresh();
+        if (ad.revalidating && allowRevalidateRetry) {
+          if (revalidateTimerId !== null) window.clearTimeout(revalidateTimerId);
+          revalidateTimerId = window.setTimeout(() => {
+            revalidateTimerId = null;
+            if (active) void fetchAlertsFresh(false);
           }, 4500);
         }
       } catch {
@@ -524,7 +539,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const id = window.setInterval(() => {
       fetchLive();
       if (Date.now() - lastAlertsFetchMs > 15 * 60_000) {
-        fetchAlertsFresh();
+        void fetchAlertsFresh(true);
       }
     }, 60_000);
 
@@ -535,13 +550,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         fetchLive();
       }
       if (Date.now() - lastAlertsFetchMs > 10 * 60_000) {
-        fetchAlertsFresh();
+        void fetchAlertsFresh(true);
       }
     };
     document.addEventListener('visibilitychange', onVis);
     return () => {
       active = false;
       window.clearInterval(id);
+      if (revalidateTimerId !== null) window.clearTimeout(revalidateTimerId);
       document.removeEventListener('visibilitychange', onVis);
     };
   }, []);

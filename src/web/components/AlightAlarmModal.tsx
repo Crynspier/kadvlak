@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { AlarmClock, Trash2, Volume2, X } from 'lucide-react';
 import type { Lang } from '../../lib/i18n';
 import { formatMinutesHHMM } from '../../lib/transit/calendar';
@@ -72,10 +72,16 @@ export function AlightAlarmModal({
   const [value, setValue] = useState<number>(currentConfig?.value ?? 10);
 
   const gpsReady = Boolean(onboardActive && onboardCoords !== null);
+  const wasOpenRef = useRef(false);
 
-  // Sync draft state whenever modal opens
+  // Sync draft state ONLY when modal transitions from closed -> open (never reset on 1s ticker or GPS lock!)
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      wasOpenRef.current = false;
+      return;
+    }
+    if (wasOpenRef.current) return;
+    wasOpenRef.current = true;
     const initialStopId =
       currentConfig?.stopId && selectableStops.some((s) => s.stopId === currentConfig.stopId)
         ? currentConfig.stopId

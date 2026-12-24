@@ -91,13 +91,18 @@ export function StationPage() {
   }, [schedule, stopIdx, dateStr, effectiveNowMin, alerts, isToday, liveByTrain]);
 
   const rows = tab === 'departures' ? board.departures : board.arrivals;
-  const visibleRows = useMemo(() => {
-    if (!isToday || showPast) return rows;
-    const upcoming = rows.filter(
-      (r) => Math.max(r.timeMin, r.estimatedTimeMin) >= clock.minutesOfDay - 10,
-    );
-    return upcoming.length > 0 ? upcoming : rows;
-  }, [rows, isToday, showPast, clock.minutesOfDay]);
+  const upcomingRows = useMemo(
+    () =>
+      isToday
+        ? rows.filter(
+            (r) => Math.max(r.timeMin, r.estimatedTimeMin) >= clock.minutesOfDay - 10,
+          )
+        : rows,
+    [rows, isToday, clock.minutesOfDay],
+  );
+  const hasUpcomingToday = isToday && upcomingRows.length > 0;
+  const hasPastHidden = hasUpcomingToday && upcomingRows.length < rows.length;
+  const visibleRows = !isToday || showPast || !hasUpcomingToday ? rows : upcomingRows;
 
   const liveCount = useMemo(
     () => rows.filter((r) => r.isLiveConfirmed).length,
@@ -418,7 +423,9 @@ export function StationPage() {
             name="date"
             type="date"
             value={dateStr}
-            onChange={(e) => setDateStr(e.target.value)}
+            onChange={(e) => {
+              if (e.target.value) setDateStr(e.target.value);
+            }}
             onClick={(e) => {
               try {
                 e.currentTarget.showPicker?.();
@@ -463,7 +470,7 @@ export function StationPage() {
           </button>
         </div>
 
-        {isToday && (
+        {hasPastHidden && (
           <button
             type="button"
             onClick={() => setShowPast((p) => !p)}

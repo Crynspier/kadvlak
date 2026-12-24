@@ -1160,7 +1160,18 @@ export function RailMap({
       }
     });
 
+    // Deduplicate overlapping MapLibre layer clicks (e.g. active-trains-heading + active-trains-dots,
+    // or route-stops-dots + route-stops-labels) so one tap NEVER double-fires selection or leg creation!
+    let lastHandledClickEvent: Event | null = null;
+    const claimClick = (e: maplibregl.MapLayerMouseEvent): boolean => {
+      const orig = e.originalEvent as Event | undefined;
+      if (orig && orig === lastHandledClickEvent) return false;
+      if (orig) lastHandledClickEvent = orig;
+      return true;
+    };
+
     const handleTrainClick = (e: maplibregl.MapLayerMouseEvent) => {
+      if (!claimClick(e)) return;
       const feat = e.features?.[0];
       const tn = feat?.properties?.trainNumber;
       if (tn && onSelectRef.current) {
@@ -1172,6 +1183,7 @@ export function RailMap({
     map.on('click', 'active-trains-dots', handleTrainClick);
 
     map.on('click', 'last-stop-passing-dot', (e) => {
+      if (!claimClick(e)) return;
       const feat = e.features?.[0];
       if (!feat || feat.geometry.type !== 'Point') return;
       const coords = feat.geometry.coordinates as [number, number];
@@ -1205,6 +1217,7 @@ export function RailMap({
     });
 
     const handleStopClick = (e: maplibregl.MapLayerMouseEvent) => {
+      if (!claimClick(e)) return;
       const feat = e.features?.[0];
       if (!feat || feat.geometry.type !== 'Point') return;
       const stopId = String(feat.properties?.id ?? '');
@@ -1255,6 +1268,7 @@ export function RailMap({
     map.on('click', 'route-stops-labels', handleStopClick);
 
     map.on('click', 'bus-boarding-dots', (e) => {
+      if (!claimClick(e)) return;
       const feat = e.features?.[0];
       if (!feat || feat.geometry.type !== 'Point') return;
       const coords = feat.geometry.coordinates as [number, number];
@@ -1349,6 +1363,14 @@ export function RailMap({
     if (!map || !loadedRef.current) return;
     updateGeoJsonSource(map, 'highlight-route', buildLinesData(resolvedHighlightLines));
   }, [resolvedHighlightLines]);
+
+  // Dismiss stale stop/passing popups whenever train focus or rendered stops change
+  useEffect(() => {
+    if (popupRef.current) {
+      popupRef.current.remove();
+      popupRef.current = null;
+    }
+  }, [selectedTrainNumber, stops]);
 
   useEffect(() => {
     const map = mapRef.current;

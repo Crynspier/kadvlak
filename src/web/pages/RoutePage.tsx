@@ -18,7 +18,7 @@ import {
   Ticket,
   TrainFront,
 } from 'lucide-react';
-import { getAlertSummaryForTrain } from '../../lib/alerts/alertMatcher';
+import { getAlertSummaryForTrain, isAlertReplacementBusForTrain } from '../../lib/alerts/alertMatcher';
 import { formatHumanDate, formatTransfersCount } from '../../lib/i18n';
 import {
   addDaysToDateStr,
@@ -31,7 +31,7 @@ import { splitRailAndBusForSlice } from '../../lib/transit/geometry';
 import { buildJourneyUrlFromOption } from '../../lib/transit/journeyTracking';
 import { computeTrainSnapshot, type ActiveMapTrain } from '../../lib/transit/position';
 import { classifyPunctuality, getPunctualityHex } from '../../lib/transit/punctuality';
-import { findJourneys } from '../../lib/transit/raptor';
+import { evaluateTransferRisk, findJourneys } from '../../lib/transit/raptor';
 import type { BusBoardingPoint, JourneyOption } from '../../lib/transit/types';
 import { RailMap, type MapRouteStop, type MapTransferStop } from '../components/LazyRailMap';
 import { PageSkeleton } from '../components/PageSkeleton';
@@ -205,11 +205,9 @@ export function RoutePage() {
 
   const submitSearch = (e: React.FormEvent) => {
     e.preventDefault();
-    const f = draftFromIdx ?? activeFromIdx;
-    const to = draftToIdx ?? activeToIdx;
-    if (f === null || to === null || f === to) return;
-    const fStop = stops[f];
-    const tStop = stops[to];
+    if (draftFromIdx === null || draftToIdx === null || draftFromIdx === draftToIdx) return;
+    const fStop = stops[draftFromIdx];
+    const tStop = stops[draftToIdx];
     if (!fStop || !tStop) return;
     const next = new URLSearchParams({
       from: fStop.id,
@@ -226,19 +224,15 @@ export function RoutePage() {
     });
   };
 
-  const buildJourneyMapData = (journey: JourneyOption) => {
-    if (!schedule) {
-      return {
-        highlightLines: [] as [number, number][][],
-        contextLines: [] as [number, number][][],
-        busLines: [] as [number, number][][],
-        busBoardingPoints: [] as BusBoardingPoint[],
-        routeStops: [] as MapRouteStop[],
-        transferStops: [] as MapTransferStop[],
-        liveTrains: [] as ActiveMapTrain[],
-      };
-    }
+  // Memoize static route geometry & stops for the currently open quick-map journey so 1s live motion
+  // NEVER forces RailMap to re-upload and re-tile static GeoJSON layers every second!
+  const openMapJourney = useMemo(
+    () => (mapJourneyId ? allJourneys.find((j) => j.id === mapJourneyId) ?? null : null),
+    [mapJourneyId, allJourneys],
+  );
 
+  const staticOpenMapData = useMemo(() => {
+    if (!schedule || !openMapJourney) return null;
     const highlightLines: [number, number][][] = [];
     const contextLines: [number, number][][] = [];
     const busLines: [number, number][][] = [];
@@ -246,10 +240,9 @@ export function RoutePage() {
     const seenBoardingStopIds = new Set<string>();
     const routeStops: MapRouteStop[] = [];
     const seenStopIds = new Set<string>();
-    const liveTrains: ActiveMapTrain[] = [];
 
-    for (let legIdx = 0; legIdx < journey.legs.length; legIdx++) {
-      const leg = journey.legs[legIdx];
+    for (let legIdx = 0; legIdx < openMapJourney.legs.length; legIdx++) {
+      const leg = openMapJourney.legs[legIdx];
       const trip = schedule.trips[leg.tripIndex];
       if (!trip) continue;
 
@@ -276,67 +269,30 @@ export function RoutePage() {
         const s = schedule.stops[sIdx];
         if (!s || seenStopIds.has(s.id)) continue;
         seenStopIds.add(s.id);
-        const timeAtStop = boardPos >= 0 ? trip.d[boardPos + i] : leg.depMin;
+        const isLegEnd = i === leg.stopSliceIndices.length - 1;
+        const timeAtStop =
+          boardPos >= 0
+            ? isLegEnd
+              ? trip.a[boardPos + i]
+              : trip.d[boardPos + i]
+            : isLegEnd
+              ? leg.arrMin
+              : leg.depMin;
         routeStops.push({
           id: s.id,
           name: s.name,
           lat: s.lat,
           lon: s.lon,
           timeLabel: formatMinutesHHMM(timeAtStop),
-          status: isToday && liveExactMin >= timeAtStop ? 'passed' : 'upcoming',
+          status: isToday && clock.minutesOfDay >= timeAtStop ? 'passed' : 'upcoming',
           isEndpoint:
             (legIdx === 0 && i === 0) ||
-            (legIdx === journey.legs.length - 1 && i === leg.stopSliceIndices.length - 1),
+            (legIdx === openMapJourney.legs.length - 1 && isLegEnd),
         });
-      }
-
-      if (isToday) {
-        const snap = computeTrainSnapshot(
-          schedule,
-          leg.tripIndex,
-          dateParam,
-          liveExactMin,
-          true,
-          alerts,
-          liveByTrain[leg.trainNumber] ?? null,
-          railSegments,
-          { includeTrackCoords: false, learned: learnedProfiles },
-        );
-        if (snap.runState === 'running') {
-          liveTrains.push({
-            tripIndex: snap.tripIndex,
-            trainNumber: snap.trainNumber,
-            category: snap.category,
-            originName: snap.originName,
-            destinationName: snap.destinationName,
-            lat: snap.lat,
-            lon: snap.lon,
-            bearingDeg: snap.bearingDeg,
-            progressRatio: snap.progressRatio,
-            currentPositionLabel: snap.currentPositionLabel,
-            lastStopName: snap.lastStopName,
-            lastStopLat: snap.lastStopLat,
-            lastStopLon: snap.lastStopLon,
-            lastStopTimeMin: snap.lastStopTimeMin,
-            confirmedLastStopName: snap.confirmedLastStopName,
-            confirmedLastStopLat: snap.confirmedLastStopLat,
-            confirmedLastStopLon: snap.confirmedLastStopLon,
-            confirmedLastStopTimeMin: snap.confirmedLastStopTimeMin,
-            nextStopName: snap.nextStopName,
-            nextStopTimeMin: snap.nextStopTimeMin,
-            delayMinutes: snap.delayMinutes,
-            hasReplacementBus: snap.hasReplacementBus,
-            isCurrentlyBus: snap.isCurrentlyBus,
-            hasAlert: snap.alerts.length > 0,
-            avgSpeedKmh: snap.overallAvgSpeedKmh,
-            provenance: snap.provenance,
-            isLiveConfirmed: snap.isLiveConfirmed,
-          });
-        }
       }
     }
 
-    const transferStops: MapTransferStop[] = journey.transfers.map((tr) => {
+    const transferStops: MapTransferStop[] = openMapJourney.transfers.map((tr) => {
       const s = schedule.stops[tr.stationIdx];
       return {
         lat: s.lat,
@@ -354,20 +310,105 @@ export function RoutePage() {
       busBoardingPoints,
       routeStops,
       transferStops,
-      liveTrains,
     };
+  }, [schedule, openMapJourney, railSegments, isToday, clock.minutesOfDay]);
+
+  const liveOpenMapTrains = useMemo<ActiveMapTrain[]>(() => {
+    if (!schedule || !openMapJourney || !isToday) return [];
+    const liveTrains: ActiveMapTrain[] = [];
+    for (const leg of openMapJourney.legs) {
+      const snap = computeTrainSnapshot(
+        schedule,
+        leg.tripIndex,
+        dateParam,
+        liveExactMin,
+        true,
+        alerts,
+        liveByTrain[leg.trainNumber] ?? null,
+        railSegments,
+        { includeTrackCoords: false, learned: learnedProfiles },
+      );
+      if (snap.runState === 'running') {
+        liveTrains.push({
+          tripIndex: snap.tripIndex,
+          trainNumber: snap.trainNumber,
+          category: snap.category,
+          originName: snap.originName,
+          destinationName: snap.destinationName,
+          lat: snap.lat,
+          lon: snap.lon,
+          bearingDeg: snap.bearingDeg,
+          progressRatio: snap.progressRatio,
+          currentPositionLabel: snap.currentPositionLabel,
+          lastStopName: snap.lastStopName,
+          lastStopLat: snap.lastStopLat,
+          lastStopLon: snap.lastStopLon,
+          lastStopTimeMin: snap.lastStopTimeMin,
+          confirmedLastStopName: snap.confirmedLastStopName,
+          confirmedLastStopLat: snap.confirmedLastStopLat,
+          confirmedLastStopLon: snap.confirmedLastStopLon,
+          confirmedLastStopTimeMin: snap.confirmedLastStopTimeMin,
+          nextStopName: snap.nextStopName,
+          nextStopTimeMin: snap.nextStopTimeMin,
+          delayMinutes: snap.delayMinutes,
+          hasReplacementBus: snap.hasReplacementBus,
+          isCurrentlyBus: snap.isCurrentlyBus,
+          hasAlert: snap.alerts.length > 0,
+          avgSpeedKmh: snap.overallAvgSpeedKmh,
+          provenance: snap.provenance,
+          isLiveConfirmed: snap.isLiveConfirmed,
+        });
+      }
+    }
+    return liveTrains;
+  }, [schedule, openMapJourney, isToday, dateParam, liveExactMin, alerts, liveByTrain, railSegments, learnedProfiles]);
+
+  const TRANSFER_RISK_RANK: Record<string, number> = {
+    safe: 0,
+    tight: 1,
+    risky: 2,
+    missed: 3,
   };
 
   const renderJourneyRow = (journey: JourneyOption, state: JourneyTemporalState) => {
     const isOpen = expandedId === journey.id;
     const isMapOpen = mapJourneyId === journey.id;
-    const tightestTransfer = journey.transfers.reduce<typeof journey.transfers[0] | null>(
-      (worst, tr) => (!worst || tr.effectiveWaitMin < worst.effectiveWaitMin ? tr : worst),
-      null,
-    );
     const isPast = state === 'past';
     const isActive = state === 'active';
-    const mapData = isOpen && isMapOpen ? buildJourneyMapData(journey) : null;
+
+    // Reflect live delays in transfer risk on today's journeys when simulation is at 0 (matches JourneyPage!)
+    const effectiveTransfers = journey.transfers.map((tr, idx) => {
+      if (!isToday || isPast || simDelayMin > 0) return tr;
+      const incLeg = journey.legs[idx];
+      const outLeg = journey.legs[idx + 1];
+      const incLive = incLeg ? liveByTrain[incLeg.trainNumber]?.delayMinutes ?? null : null;
+      const outLive = outLeg ? liveByTrain[outLeg.trainNumber]?.delayMinutes ?? null : null;
+      if (incLive === null && outLive === null) return tr;
+      const incDelay = Math.max(incLive ?? 0, incLeg?.estimatedDelayMin ?? 0);
+      const outDelay = outLive ?? outLeg?.estimatedDelayMin ?? 0;
+      const netDelay = incDelay - outDelay;
+      const liveEffWait = tr.scheduledWaitMin - netDelay;
+      return {
+        ...tr,
+        incomingDelayMin: Math.max(0, netDelay),
+        effectiveWaitMin: liveEffWait,
+        risk: evaluateTransferRisk(tr.scheduledWaitMin, netDelay, tr.affectedByBus),
+      };
+    });
+
+    const tightestTransfer = effectiveTransfers.reduce<typeof effectiveTransfers[0] | null>(
+      (worst, tr) => {
+        if (!worst) return tr;
+        const rDiff = (TRANSFER_RISK_RANK[tr.risk] ?? 0) - (TRANSFER_RISK_RANK[worst.risk] ?? 0);
+        if (rDiff !== 0) return rDiff > 0 ? tr : worst;
+        return tr.effectiveWaitMin < worst.effectiveWaitMin ? tr : worst;
+      },
+      null,
+    );
+    const mapData =
+      isOpen && isMapOpen && staticOpenMapData && openMapJourney?.id === journey.id
+        ? { ...staticOpenMapData, liveTrains: liveOpenMapTrains }
+        : null;
 
     return (
       <div key={journey.id} className={`hairline-row ${isPast ? 'opacity-65' : ''}`}>
@@ -647,11 +688,13 @@ export function RoutePage() {
 
                   {leg.matchedAlerts.length > 0 && (() => {
                     const primaryAlert =
-                      leg.matchedAlerts.find((a) => a.isReplacementBus) ?? leg.matchedAlerts[0];
+                      leg.matchedAlerts.find((a) => isAlertReplacementBusForTrain(a, leg.trainNumber)) ??
+                      leg.matchedAlerts[0];
+                    const primaryIsBus = isAlertReplacementBusForTrain(primaryAlert, leg.trainNumber);
                     return (
                       <div className="ml-6 px-3 py-2 rounded-[var(--radius-sm)] bg-[var(--status-warn-soft)] text-xs text-[var(--status-warn)] flex flex-col gap-1.5">
                         <div className="flex items-start gap-2">
-                          {primaryAlert.isReplacementBus ? (
+                          {primaryIsBus ? (
                             <Bus size={14} strokeWidth={2} className="shrink-0 mt-0.5" aria-hidden="true" />
                           ) : (
                             <AlertTriangle size={14} strokeWidth={2} className="shrink-0 mt-0.5" aria-hidden="true" />
@@ -707,9 +750,9 @@ export function RoutePage() {
                     );
                   })()}
 
-                  {legIdx < journey.transfers.length && (
+                  {legIdx < effectiveTransfers.length && (
                     <div className="ml-6">
-                      <TransferGauge transfer={journey.transfers[legIdx]} />
+                      <TransferGauge transfer={effectiveTransfers[legIdx]} />
                     </div>
                   )}
                 </div>
@@ -737,17 +780,15 @@ export function RoutePage() {
               label={lang === 'hr' ? 'Polazak' : 'From'}
               placeholder={t.fromPlaceholder}
               stops={stops}
-              selectedIdx={draftFromIdx ?? activeFromIdx}
+              selectedIdx={draftFromIdx}
               onSelect={(idx) => setDraftFromIdx(idx)}
             />
           </div>
           <button
             type="button"
             onClick={() => {
-              const curFrom = draftFromIdx ?? activeFromIdx;
-              const curTo = draftToIdx ?? activeToIdx;
-              setDraftFromIdx(curTo);
-              setDraftToIdx(curFrom);
+              setDraftFromIdx(draftToIdx);
+              setDraftToIdx(draftFromIdx);
               setSwapTurns((n) => n + 1);
             }}
             aria-label={t.swapStations}
@@ -770,7 +811,7 @@ export function RoutePage() {
               label={lang === 'hr' ? 'Odredište' : 'To'}
               placeholder={t.toPlaceholder}
               stops={stops}
-              selectedIdx={draftToIdx ?? activeToIdx}
+              selectedIdx={draftToIdx}
               onSelect={(idx) => setDraftToIdx(idx)}
             />
           </div>
@@ -805,7 +846,9 @@ export function RoutePage() {
             name="date"
             type="date"
             value={draftDate}
-            onChange={(e) => setDraftDate(e.target.value)}
+            onChange={(e) => {
+              if (e.target.value) setDraftDate(e.target.value);
+            }}
             onClick={(e) => {
               try {
                 e.currentTarget.showPicker?.();
@@ -992,6 +1035,14 @@ export function RoutePage() {
       {/* Full-Day Results Ledger */}
       {scheduleLoading ? (
         <PageSkeleton label={t.loadingSchedule} />
+      ) : !fromStop || !toStop ? (
+        <div className="py-8 border-t border-b border-[var(--border)] flex flex-col gap-2">
+          <p className="text-sm font-medium text-[var(--fg)] m-0">
+            {lang === 'hr'
+              ? 'Odaberi polazni i odredišni kolodvor pa klikni Pretraži.'
+              : 'Choose both origin and destination stations, then click Search.'}
+          </p>
+        </div>
       ) : allJourneys.length === 0 ? (
         <div className="py-8 border-t border-b border-[var(--border)] flex flex-col gap-3">
           {isAfterScheduleEnd && scheduleBounds ? (

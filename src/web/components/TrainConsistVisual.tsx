@@ -41,7 +41,7 @@ export function TrainConsistVisual({
         {/* Low-floor articulated body */}
         <path
           d={`M4 17 L4 11 C4 7.8 6.8 6 10.5 6 L${width - 10.5} 6 C${width - 6.8} 6 ${width - 4} 7.8 ${width - 4} 11 L${width - 4} 17 Z`}
-          fill="var(--surface-2)"
+          fill="var(--surface)"
           stroke="var(--accent)"
           strokeWidth="1.3"
         />
@@ -81,7 +81,7 @@ export function TrainConsistVisual({
         <line x1="2" y1="20" x2="74" y2="20" stroke="var(--border-strong)" strokeWidth="1.2" />
         <path
           d="M4 17 L9 7.5 C10.2 6.2 12 6 14 6 L62 6 C64 6 65.8 6.2 67 7.5 L72 17 Z"
-          fill="var(--surface-2)"
+          fill="var(--surface)"
           stroke="var(--accent)"
           strokeWidth="1.3"
         />
@@ -124,7 +124,7 @@ export function TrainConsistVisual({
                 width={carW}
                 height="11"
                 rx="2"
-                fill="var(--surface-2)"
+                fill="var(--surface)"
                 stroke="var(--fg-muted)"
                 strokeWidth="1.2"
               />
@@ -177,7 +177,7 @@ export function TrainConsistVisual({
                 width={coachW}
                 height="10.5"
                 rx="1.6"
-                fill="var(--surface-2)"
+                fill="var(--surface)"
                 stroke={isNightCar ? 'var(--accent)' : 'var(--fg-muted)'}
                 strokeWidth="1.2"
               />
@@ -208,7 +208,7 @@ export function TrainConsistVisual({
         width="54"
         height="10.5"
         rx={isLowFloor ? '3' : '2'}
-        fill="var(--surface-2)"
+        fill="var(--surface)"
         stroke={isLowFloor ? 'var(--accent)' : 'var(--fg-muted)'}
         strokeWidth="1.2"
       />

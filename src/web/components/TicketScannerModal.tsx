@@ -56,7 +56,21 @@ export default function TicketScannerModal({
     Boolean(navigator.mediaDevices?.getUserMedia) &&
     Boolean(getBarcodeDetectorCtor());
 
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const mountedRef = useRef(true);
+  const scanTimerRef = useRef<number | null>(null);
+  const attachTimerRef = useRef<number | null>(null);
+
   const stopCamera = () => {
+    if (scanTimerRef.current !== null) {
+      window.clearTimeout(scanTimerRef.current);
+      scanTimerRef.current = null;
+    }
+    if (attachTimerRef.current !== null) {
+      window.clearTimeout(attachTimerRef.current);
+      attachTimerRef.current = null;
+    }
     if (streamRef.current) {
       for (const track of streamRef.current.getTracks()) track.stop();
       streamRef.current = null;
@@ -65,18 +79,46 @@ export default function TicketScannerModal({
   };
 
   useEffect(() => {
+    mountedRef.current = true;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         stopCamera();
-        onClose();
+        onCloseRef.current();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => {
+      mountedRef.current = false;
       window.removeEventListener('keydown', onKey);
       stopCamera();
     };
-  }, [onClose]);
+  }, []);
+
+  const createSupportedDetector = async (Detector: NonNullable<ReturnType<typeof getBarcodeDetectorCtor>>) => {
+    const wanted = ['aztec', 'qr_code'];
+    const ctorWithCheck = Detector as unknown as {
+      getSupportedFormats?: () => Promise<string[]>;
+    };
+    if (typeof ctorWithCheck.getSupportedFormats === 'function') {
+      try {
+        const supported = await ctorWithCheck.getSupportedFormats();
+        const filtered = wanted.filter((f) => supported.includes(f));
+        if (filtered.length === 0) return null;
+        return new Detector({ formats: filtered });
+      } catch {
+        // Fallback below
+      }
+    }
+    try {
+      return new Detector({ formats: wanted });
+    } catch {
+      try {
+        return new Detector({ formats: ['qr_code'] });
+      } catch {
+        return null;
+      }
+    }
+  };
 
   const handleParsed = (parsed: ParsedHzppTicket) => {
     if (!parsed.targetUrl) {
@@ -99,50 +141,67 @@ export default function TicketScannerModal({
     setError(null);
     setResult(null);
 
+    const detector = await createSupportedDetector(Detector);
+    if (!detector) {
+      setError(
+        lang === 'hr'
+          ? 'Ovaj preglednik ne podržava skeniranje Aztec/QR barkoda kamerom. Učitaj PDF kartu ili zalijepi tekst.'
+          : 'This browser does not support Aztec/QR barcode scanning via camera. Upload the PDF ticket or paste text instead.',
+      );
+      return;
+    }
+
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         video: { facingMode: { ideal: 'environment' } },
         audio: false,
       });
+      if (!mountedRef.current) {
+        for (const track of stream.getTracks()) track.stop();
+        return;
+      }
       streamRef.current = stream;
       setCameraActive(true);
 
-      const detector = new Detector({ formats: ['aztec', 'qr_code'] });
-      window.setTimeout(() => {
-        if (videoRef.current) {
+      attachTimerRef.current = window.setTimeout(() => {
+        attachTimerRef.current = null;
+        if (mountedRef.current && videoRef.current && streamRef.current === stream) {
           videoRef.current.srcObject = stream;
           videoRef.current.play().catch(() => {});
         }
       }, 60);
 
       const scanLoop = async () => {
-        if (!streamRef.current || !videoRef.current) return;
+        scanTimerRef.current = null;
+        if (!mountedRef.current || !streamRef.current || !videoRef.current) return;
         if (videoRef.current.readyState >= 2) {
           try {
             const codes = await detector.detect(videoRef.current);
             const raw = codes.find((c) => c.rawValue)?.rawValue;
-            if (raw) {
+            if (raw && mountedRef.current) {
               stopCamera();
               const parsed = await parseHzppTicketPayload(raw, schedule);
-              handleParsed(parsed);
+              if (mountedRef.current) handleParsed(parsed);
               return;
             }
           } catch {
             // Keep scanning smoothly
           }
         }
-        if (streamRef.current) {
-          window.setTimeout(scanLoop, 280);
+        if (mountedRef.current && streamRef.current) {
+          scanTimerRef.current = window.setTimeout(scanLoop, 280);
         }
       };
-      window.setTimeout(scanLoop, 450);
+      scanTimerRef.current = window.setTimeout(scanLoop, 450);
     } catch {
       stopCamera();
-      setError(
-        lang === 'hr'
-          ? 'Pristup kameri nije dopušten. Možeš umjesto toga učitati PDF ili sliku karte.'
-          : 'Camera permission was denied. You can upload a PDF or photo of the ticket instead.',
-      );
+      if (mountedRef.current) {
+        setError(
+          lang === 'hr'
+            ? 'Pristup kameri nije dopušten. Možeš umjesto toga učitati PDF ili sliku karte.'
+            : 'Camera permission was denied. You can upload a PDF or photo of the ticket instead.',
+        );
+      }
     }
   };
 
@@ -172,7 +231,15 @@ export default function TicketScannerModal({
         } else {
           const bmp = await createImageBitmap(file);
           try {
-            const detector = new Detector({ formats: ['aztec', 'qr_code'] });
+            const detector = await createSupportedDetector(Detector);
+            if (!detector) {
+              setError(
+                lang === 'hr'
+                  ? 'Ovaj preglednik ne podržava skeniranje Aztec/QR barkoda sa slike. Učitaj HŽPP PDF kartu ili zalijepi tekst karte.'
+                  : 'This browser does not support Aztec/QR barcode decoding from images. Upload the HŽPP PDF ticket or paste ticket text.',
+              );
+              return;
+            }
             const codes = await detector.detect(bmp);
             const raw = codes.find((c) => c.rawValue)?.rawValue;
             if (!raw) {

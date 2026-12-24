@@ -77,11 +77,6 @@ export function MapPage() {
     );
   }, [schedule, clock.dateStr, effectiveMin, alerts, liveByTrain, railSegments, learnedProfiles]);
 
-  const selected = useMemo(
-    () => allActive.find((x) => x.trainNumber === selectedTrainNum) ?? null,
-    [allActive, selectedTrainNum],
-  );
-
   const filterCounts = useMemo(() => {
     let fast = 0;
     let delayed = 0;
@@ -135,6 +130,12 @@ export function MapPage() {
         tr.currentPositionLabel.toLowerCase().includes(q),
     );
   }, [allActive, activeFilters, listQuery]);
+
+  // Resolve selection strictly against filtered trains so hidden trains never leave orphan routes/inspectors
+  const selected = useMemo(
+    () => filtered.find((x) => x.trainNumber === selectedTrainNum) ?? null,
+    [filtered, selectedTrainNum],
+  );
 
   const selectedTripIndex = selected?.tripIndex ?? null;
 

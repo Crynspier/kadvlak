@@ -19,9 +19,10 @@ import {
   TrainFront,
   XCircle,
 } from 'lucide-react';
-import { getAlertSummaryForTrain } from '../../lib/alerts/alertMatcher';
+import { getAlertSummaryForTrain, isAlertReplacementBusForTrain } from '../../lib/alerts/alertMatcher';
 import { formatHumanDate, formatTransfersCount } from '../../lib/i18n';
 import {
+  addDaysToDateStr,
   formatDuration,
   formatMinutesHHMM,
   getZagrebExactMinutes,
@@ -139,7 +140,7 @@ export function JourneyPage() {
 
   const dateStr = searchParams.get('date') || clock.dateStr;
   const legsParam = searchParams.get('legs');
-  const isToday = dateStr === clock.dateStr;
+  const prevDateStr = addDaysToDateStr(clock.dateStr, -1);
 
   const [copied, setCopied] = useState(false);
   const [selectedMapTrain, setSelectedMapTrain] = useState<string | null>(null);
@@ -165,6 +166,16 @@ export function JourneyPage() {
     return out;
   }, [schedule, legSpecs, dateStr]);
 
+  const latestLegArrMin =
+    resolvedLegs.length > 0 ? Math.max(...resolvedLegs.map((l) => l.trip.a[l.alightPos])) : 0;
+  const isOvernightContinuation = Boolean(
+    dateStr === prevDateStr &&
+      clock.minutesOfDay < 780 &&
+      latestLegArrMin >= 1440 &&
+      clock.minutesOfDay + 1440 <= latestLegArrMin + 180,
+  );
+  const isToday = dateStr === clock.dateStr || isOvernightContinuation;
+
   const originStop = resolvedLegs[0]
     ? schedule?.stops[resolvedLegs[0].fromStopIdx] ?? null
     : null;
@@ -183,8 +194,8 @@ export function JourneyPage() {
   // Fetch per-train live telemetry fallback for any leg not yet present in shared /api/live cache
   const legNumbersKey = resolvedLegs.map((l) => l.spec.trainNumber).join(',');
   useEffect(() => {
+    setLiveFallbackByTrain({});
     if (!isToday || !legNumbersKey) {
-      setLiveFallbackByTrain({});
       return;
     }
     let active = true;
@@ -210,9 +221,9 @@ export function JourneyPage() {
   // Smooth 1-second live motion & transfer pickup countdown ticker whenever today's journey hasn't finished yet
   const needsLiveTicker = useMemo(() => {
     if (!isToday || resolvedLegs.length === 0) return false;
-    const latestLegArr = Math.max(...resolvedLegs.map((l) => l.trip.a[l.alightPos]));
-    return clock.minutesOfDay <= latestLegArr + 180;
-  }, [isToday, resolvedLegs, clock.minutesOfDay]);
+    const nowMinForCheck = isOvernightContinuation ? clock.minutesOfDay + 1440 : clock.minutesOfDay;
+    return nowMinForCheck <= latestLegArrMin + 180;
+  }, [isToday, isOvernightContinuation, resolvedLegs.length, latestLegArrMin, clock.minutesOfDay]);
 
   const [liveExactMin, setLiveExactMin] = useState<number>(() => getZagrebExactMinutes());
   useEffect(() => {
@@ -229,8 +240,9 @@ export function JourneyPage() {
     };
   }, [needsLiveTicker, clock.minutesOfDay]);
 
-  const effectiveNowMin =
-    dateStr > clock.dateStr
+  const effectiveNowMin = isOvernightContinuation
+    ? (needsLiveTicker ? liveExactMin : clock.minutesOfDay) + 1440
+    : dateStr > clock.dateStr
       ? -1
       : dateStr < clock.dateStr
         ? 9999
@@ -1006,7 +1018,9 @@ export function JourneyPage() {
               : t.delayLabel}
           </div>
           {activeTransfer ? (
-            isToday && effectiveNowMin < activeTransfer.liveDepMin ? (
+            isToday &&
+            !activeTransfer.outgoingDepartedConfirmed &&
+            effectiveNowMin < activeTransfer.liveDepMin ? (
               <>
                 <div className="mono tabular-nums text-base sm:text-lg font-bold text-[var(--fg)] leading-snug inline-flex items-center gap-1.5">
                   <Timer size={16} strokeWidth={2} className="text-[#14B8A6] shrink-0" aria-hidden="true" />
@@ -1267,7 +1281,12 @@ export function JourneyPage() {
             const legSliceEntries = snap.timeline.slice(leg.boardPos, leg.alightPos + 1);
             const scopedTrainUrl = `/vlak/${encodeURIComponent(snap.trainNumber)}?date=${encodeURIComponent(dateStr)}&from=${encodeURIComponent(leg.spec.fromStopId)}&to=${encodeURIComponent(leg.spec.toStopId)}`;
             const primaryAlert =
-              snap.alerts.find((a) => a.isReplacementBus) ?? snap.alerts[0] ?? null;
+              snap.alerts.find((a) => isAlertReplacementBusForTrain(a, snap.trainNumber)) ??
+              snap.alerts[0] ??
+              null;
+            const primaryIsBus = primaryAlert
+              ? isAlertReplacementBusForTrain(primaryAlert, snap.trainNumber)
+              : false;
 
             const delayToneColor =
               legDelayMin !== 0 || snap.isLiveConfirmed
@@ -1431,13 +1450,13 @@ export function JourneyPage() {
                       >
                         <span className="flex flex-col gap-0.5 min-w-0">
                           <span className="inline-flex items-center gap-1.5 min-w-0">
-                            {primaryAlert.isReplacementBus ? (
+                            {primaryIsBus ? (
                               <Bus size={13} strokeWidth={2} className="shrink-0" aria-hidden="true" />
                             ) : (
                               <AlertTriangle size={13} strokeWidth={2} className="shrink-0" aria-hidden="true" />
                             )}
                             <span className="font-semibold truncate">
-                              {primaryAlert.isReplacementBus
+                              {primaryIsBus
                                 ? lang === 'hr'
                                   ? `Zamjenski autobus · ${primaryAlert.title}`
                                   : `Replacement bus · ${primaryAlert.title}`
@@ -1979,7 +1998,7 @@ export function JourneyPage() {
                       )}
 
                       {/* Integrated Live Second-by-Second Pickup Countdown Strip */}
-                      {isToday && effectiveNowMin < transferAfter.liveDepMin && (() => {
+                      {isToday && !isDepartedConfirmed && effectiveNowMin < transferAfter.liveDepMin && (() => {
                         const arrivingStill = effectiveNowMin < transferAfter.livePickupArrMin;
                         const remainingMin = arrivingStill
                           ? transferAfter.livePickupArrMin - effectiveNowMin

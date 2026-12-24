@@ -1,4 +1,4 @@
-import { useId, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Check } from 'lucide-react';
 import { normalizeCroatianText } from '../../lib/transit/calendar';
 import type { StopRecord } from '../../lib/transit/types';
@@ -50,13 +50,13 @@ export function StationAutocomplete({
   const [activePos, setActivePos] = useState(0);
   const lastExternalName = useRef(selectedName);
 
-  // Sync external updates (e.g. Swap or GPS Nearest Station)
-  if (selectedName !== lastExternalName.current) {
-    lastExternalName.current = selectedName;
-    if (selectedName !== query) {
+  // Sync external updates (e.g. Swap or GPS Nearest Station) inside effect rather than during render
+  useEffect(() => {
+    if (selectedName !== lastExternalName.current) {
+      lastExternalName.current = selectedName;
       setQuery(selectedName);
     }
-  }
+  }, [selectedName]);
 
   const indexed = useMemo(
     () =>
@@ -135,10 +135,18 @@ export function StationAutocomplete({
           setOpen(true);
           setActivePos(0);
           if (!val.trim()) {
+            lastExternalName.current = '';
             onSelect(null, '');
           } else {
             const exact = indexed.find((x) => x.norm === normalizeCroatianText(val));
-            if (exact) onSelect(exact.idx, exact.name);
+            if (exact) {
+              lastExternalName.current = exact.name;
+              onSelect(exact.idx, exact.name);
+            } else if (selectedIdx !== null) {
+              // User edited text away from previously selected station -> clear stale selection
+              lastExternalName.current = '';
+              onSelect(null, '');
+            }
           }
         }}
         onKeyDown={(e) => {

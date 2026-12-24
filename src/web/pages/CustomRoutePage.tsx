@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
   ArrowLeft,
@@ -70,9 +70,16 @@ export function CustomRoutePage() {
   const [selectedCandidateKey, setSelectedCandidateKey] = useState<string | null>(null);
   const [hoveredCandidateKey, setHoveredCandidateKey] = useState<string | null>(null);
   const [targetFilterStopIdx, setTargetFilterStopIdx] = useState<number | null>(null);
-  const [firstLegMinDep, setFirstLegMinDep] = useState<number>(() =>
-    initialDate === clock.dateStr ? Math.max(0, clock.minutesOfDay - 10) : 0,
+  const [firstLegMinDepMode, setFirstLegMinDepMode] = useState<'now' | number>(() =>
+    initialDate === clock.dateStr ? 'now' : 0,
   );
+  const firstLegMinDep =
+    firstLegMinDepMode === 'now'
+      ? dateStr === clock.dateStr
+        ? Math.max(0, clock.minutesOfDay - 10)
+        : 0
+      : firstLegMinDepMode;
+  const setFirstLegMinDep = (val: 'now' | number) => setFirstLegMinDepMode(val);
   const [minLayoverMin, setMinLayoverMin] = useState<number>(3);
   const [copied, setCopied] = useState(false);
 
@@ -83,15 +90,17 @@ export function CustomRoutePage() {
   useDocumentTitle(isHr ? 'Složi rutu po karti' : 'Custom map route builder');
 
   const stops = schedule?.stops ?? [];
+  const seededFromRef = useRef<string | null>(null);
 
-  // Seed origin stop from optional ?from=<stopId>
+  // Seed origin stop ONCE per ?from=<stopId> param so Reset/Undo can cleanly pick another origin!
   useEffect(() => {
-    if (!schedule || originStopIdx !== null || !initialFromParam) return;
+    if (!schedule || !initialFromParam || seededFromRef.current === initialFromParam) return;
     const idx = schedule.stops.findIndex(
       (s) => s.id === initialFromParam || s.name === initialFromParam,
     );
+    seededFromRef.current = initialFromParam;
     if (idx >= 0) setOriginStopIdx(idx);
-  }, [schedule, originStopIdx, initialFromParam]);
+  }, [schedule, initialFromParam]);
 
   const stopIdxById = useMemo(() => {
     const map = new Map<string, number>();
@@ -883,7 +892,7 @@ export function CustomRoutePage() {
                   <div className="flex flex-wrap items-center gap-1">
                     {(isToday
                       ? ([
-                          [Math.max(0, clock.minutesOfDay - 10), isHr ? 'Od sada' : 'From now'],
+                          ['now', isHr ? 'Od sada' : 'From now'],
                           [0, isHr ? 'Cijeli dan' : 'Full day'],
                           [300, '05:00+'],
                           [720, '12:00+'],
@@ -901,7 +910,7 @@ export function CustomRoutePage() {
                         type="button"
                         onClick={() => setFirstLegMinDep(m)}
                         className={`min-h-[30px] px-2 rounded-[var(--radius-sm)] text-xs font-medium border cursor-pointer transition-colors ${
-                          firstLegMinDep === m
+                          firstLegMinDepMode === m
                             ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]'
                             : 'border-[var(--border)] bg-[var(--bg)] text-[var(--fg-muted)] hover:text-[var(--fg)]'
                         }`}

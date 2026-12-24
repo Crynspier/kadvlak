@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
   AlertTriangle,
@@ -116,20 +116,26 @@ export function StatusPage() {
 
   useDocumentTitle(lang === 'hr' ? 'Stanje u prometu' : 'Service status');
   const [selectedAlertId, setSelectedAlertId] = useState<string | null>(() => focusAlertParam);
-  const [mobileMapAlertId, setMobileMapAlertId] = useState<string | null>(() => focusAlertParam);
+  const [mobileMapAlertId, setMobileMapAlertId] = useState<string | null>(null);
+  const handledFocusRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!focusAlertParam) return;
+    if (!focusAlertParam || alerts.length === 0) return;
+    if (handledFocusRef.current === focusAlertParam) return;
+    const focused = alerts.find((a) => a.id === focusAlertParam);
+    if (!focused) return;
+    handledFocusRef.current = focusAlertParam;
     setFilter('all');
     setQuery('');
     setSelectedAlertId(focusAlertParam);
-    setMobileMapAlertId(focusAlertParam);
+    // Only open inline mobile map if this alert actually has a corridor map (>= 2 stops)
+    setMobileMapAlertId(focused.stopNames.length >= 2 ? focusAlertParam : null);
     const timer = window.setTimeout(() => {
       const el = document.getElementById(`status-alert-${focusAlertParam}`);
       el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }, 80);
     return () => window.clearTimeout(timer);
-  }, [focusAlertParam, alerts.length]);
+  }, [focusAlertParam, alerts]);
   const [isDesktop, setIsDesktop] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.matchMedia('(min-width: 1024px)').matches : true,
   );
@@ -306,12 +312,12 @@ export function StatusPage() {
         railNetwork={railNetwork}
         trains={[]}
         stops={mapOverlay.stops}
-        contextLines={mapOverlay.railLines}
+        contextLines={busLines.length > 0 ? mapOverlay.railLines : []}
         busLines={busLines}
         highlightLines={busLines.length === 0 ? mapOverlay.railLines : []}
-        hasContextLegend={mapOverlay.railLines.length > 0}
+        hasContextLegend={busLines.length > 0 && mapOverlay.railLines.length > 0}
         hasBusRouteLegend={busLines.length > 0}
-        fitKey={`alert-${alert.id}-${inlineMobile ? 'mob' : 'desk'}`}
+        fitKey={`alert-${alert.id}-${inlineMobile ? 'mob' : 'desk'}-${mapOverlay.railLines.length}-${busLines.length}`}
         heightClass={inlineMobile ? 'h-[260px]' : 'h-[340px] sm:h-[380px]'}
         lang={lang}
       />
@@ -800,7 +806,7 @@ export function StatusPage() {
                   </div>
 
                   {/* Mobile-only inline map immediately underneath the selected alert */}
-                  {!isDesktop && isSelected && activeMapAlert?.id === alert.id && (
+                  {!isDesktop && hasMap && isSelected && activeMapAlert?.id === alert.id && (
                     renderCorridorMapPanel(alert, true)
                   )}
                 </article>

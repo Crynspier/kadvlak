@@ -26,9 +26,10 @@ import {
   TrainFront,
   Wifi,
 } from 'lucide-react';
-import { getAlertSummaryForTrain } from '../../lib/alerts/alertMatcher';
+import { getAlertSummaryForTrain, isAlertReplacementBusForTrain } from '../../lib/alerts/alertMatcher';
 import { formatHumanDate, formatShortHumanDate } from '../../lib/i18n';
 import {
+  addDaysToDateStr,
   formatDuration,
   formatMinutesHHMM,
   getZagrebExactMinutes,
@@ -94,10 +95,30 @@ export function TrainPage() {
     toggleFavorite,
   } = useApp();
 
-  const dateStr = searchParams.get('date') || clock.dateStr;
+  const explicitDateParam = searchParams.get('date');
   const scopeFromId = searchParams.get('from');
   const scopeToId = searchParams.get('to');
-  const isToday = dateStr === clock.dateStr;
+  const prevDateStr = addDaysToDateStr(clock.dateStr, -1);
+
+  // Resolve whether this train is an active overnight run from yesterday still running past 00:00
+  const overnightPrevMatch = useMemo(() => {
+    if (!schedule || !trainId || clock.minutesOfDay >= 780) return null;
+    if (explicitDateParam && explicitDateParam !== prevDateStr) return null;
+    const prevM = findTripForTrainOnDate(schedule, trainId, prevDateStr);
+    if (
+      prevM &&
+      prevM.activeToday &&
+      prevM.trip.a[prevM.trip.a.length - 1] >= 1440 &&
+      clock.minutesOfDay + 1440 <= prevM.trip.a[prevM.trip.a.length - 1] + 180
+    ) {
+      return prevM;
+    }
+    return null;
+  }, [schedule, trainId, clock.minutesOfDay, explicitDateParam, prevDateStr]);
+
+  const isOvernightContinuation = Boolean(overnightPrevMatch);
+  const dateStr = explicitDateParam || (isOvernightContinuation ? prevDateStr : clock.dateStr);
+  const isToday = dateStr === clock.dateStr || (isOvernightContinuation && dateStr === prevDateStr);
 
   const [tab, setTab] = useState<'stops' | 'history'>('stops');
   const [alertsExpanded, setAlertsExpanded] = useState(false);
@@ -152,12 +173,13 @@ export function TrainPage() {
 
   // Only run the 1-second kinematic motion ticker while this train is actually active today
   // (pauses automatically in background tabs and stays 0% CPU for upcoming/finished trains!)
+  const nowMinutesForMatch = isOvernightContinuation ? clock.minutesOfDay + 1440 : clock.minutesOfDay;
   const needsLiveTicker = Boolean(
     isToday &&
       match?.activeToday &&
       (alightAlarm !== null ||
-        (clock.minutesOfDay >= match.trip.d[0] - 2 &&
-          clock.minutesOfDay <= match.trip.a[match.trip.a.length - 1] + 180)),
+        (nowMinutesForMatch >= match.trip.d[0] - 2 &&
+          nowMinutesForMatch <= match.trip.a[match.trip.a.length - 1] + 180)),
   );
   const [liveExactMin, setLiveExactMin] = useState<number>(() => getZagrebExactMinutes());
   useEffect(() => {
@@ -177,6 +199,12 @@ export function TrainPage() {
   useEffect(() => {
     if (!trainId) return;
     let active = true;
+    // Clear previous train's fallback telemetry, 30-day history/consist, and UI tabs immediately on navigation
+    setTrainLiveFallback(null);
+    setHistory(null);
+    setTab('stops');
+    setAlertsExpanded(false);
+
     // Only fetch single-train live fallback when shared /api/live cache doesn't already have it
     if (isToday && !liveByTrain[trainId]) {
       fetch(`/api/train/${encodeURIComponent(trainId)}/live`)
@@ -185,8 +213,6 @@ export function TrainPage() {
           if (active) setTrainLiveFallback(data?.telemetry ?? null);
         })
         .catch(() => {});
-    } else if (!isToday) {
-      setTrainLiveFallback(null);
     }
 
     fetch(`/api/stats/train/${encodeURIComponent(trainId)}`)
@@ -201,8 +227,9 @@ export function TrainPage() {
     };
   }, [trainId, isToday]);
 
-  const effectiveNowMin =
-    dateStr > clock.dateStr
+  const effectiveNowMin = isOvernightContinuation
+    ? (needsLiveTicker ? liveExactMin : clock.minutesOfDay) + 1440
+    : dateStr > clock.dateStr
       ? -1
       : dateStr < clock.dateStr
         ? 9999
@@ -814,7 +841,12 @@ export function TrainPage() {
   const { highlightLines, contextLines, busLines, busStopIds, busBoardingPoints } = routeOverlay;
 
   const primaryAlert =
-    snapshot.alerts.find((a) => a.isReplacementBus) ?? snapshot.alerts[0] ?? null;
+    snapshot.alerts.find((a) => isAlertReplacementBusForTrain(a, snapshot.trainNumber)) ??
+    snapshot.alerts[0] ??
+    null;
+  const primaryAlertIsBus = primaryAlert
+    ? isAlertReplacementBusForTrain(primaryAlert, snapshot.trainNumber)
+    : false;
   const extraAlertsCount = Math.max(0, snapshot.alerts.length - 1);
 
   const singleMapTrain: ActiveMapTrain[] = [];
@@ -1636,7 +1668,7 @@ export function TrainPage() {
         <section className="rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--status-warn-soft)] px-3.5 py-2.5 flex flex-col gap-2">
           <div className="flex flex-wrap items-start justify-between gap-2">
             <div className="flex items-start gap-2 min-w-0 flex-1">
-              {primaryAlert.isReplacementBus ? (
+              {primaryAlertIsBus ? (
                 <Bus size={16} strokeWidth={2} className="text-[var(--status-warn)] shrink-0 mt-0.5" aria-hidden="true" />
               ) : (
                 <AlertTriangle size={16} strokeWidth={2} className="text-[var(--status-warn)] shrink-0 mt-0.5" aria-hidden="true" />
@@ -1680,7 +1712,7 @@ export function TrainPage() {
                     ? lang === 'hr'
                       ? `Detalji i stajališta (+${extraAlertsCount})`
                       : `Details & stops (+${extraAlertsCount})`
-                    : primaryAlert.isReplacementBus
+                    : primaryAlertIsBus
                       ? lang === 'hr'
                         ? 'Detalji i stajališta busa'
                         : 'Details & bus stops'

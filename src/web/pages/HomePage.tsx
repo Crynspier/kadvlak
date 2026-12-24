@@ -668,7 +668,9 @@ export function HomePage() {
               name="date"
               type="date"
               value={dateStr}
-              onChange={(e) => setDateStr(e.target.value)}
+              onChange={(e) => {
+                if (e.target.value) setDateStr(e.target.value);
+              }}
               onClick={(e) => {
                 try {
                   e.currentTarget.showPicker?.();

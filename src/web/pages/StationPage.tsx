@@ -6,6 +6,7 @@ import {
   Bus,
   GitBranch,
   Monitor,
+  Navigation,
   Route as RouteIcon,
   Star,
   TrainFront,
@@ -133,6 +134,25 @@ export function StationPage() {
 
   const tomorrowStr = addDaysToDateStr(clock.dateStr, 1);
   const isDark = theme === 'dark';
+  const directionsUrl =
+    Number.isFinite(stop.lat) &&
+    Number.isFinite(stop.lon) &&
+    (stop.lat !== 0 || stop.lon !== 0)
+      ? `https://www.google.com/maps/dir/?api=1&destination=${stop.lat.toFixed(6)},${stop.lon.toFixed(6)}`
+      : null;
+
+  const getCountdownMinutes = (timeMin: number, estimatedTimeMin: number, hasDelta: boolean): number | null => {
+    if (!isToday) return null;
+    const targetMin = hasDelta ? estimatedTimeMin : timeMin;
+    const diff = targetMin - clock.minutesOfDay;
+    if (diff < 0 || diff > 60) return null;
+    return diff;
+  };
+
+  const formatCountdownLabel = (diff: number): string => {
+    if (diff === 0) return lang === 'hr' ? 'sad' : 'now';
+    return lang === 'hr' ? `za ${diff} min` : `in ${diff} min`;
+  };
 
   if (boardMode) {
     const boardRows = rows
@@ -225,6 +245,11 @@ export function StationPage() {
                   row.hasReplacementBus,
                 );
                 const statusColor = getPunctualityHex(tone, true);
+                const countdownMin = getCountdownMinutes(
+                  row.timeMin,
+                  row.estimatedTimeMin,
+                  hasDelta,
+                );
                 return (
                   <Link
                     key={`board-${row.trainNumber}-${row.timeMin}`}
@@ -262,20 +287,35 @@ export function StationPage() {
                       )}
                     </div>
 
-                    <div className="text-right mono text-xs sm:text-sm font-bold" style={{ color: statusColor }}>
-                      {row.hasReplacementBus
-                        ? 'BUS'
-                        : row.isLiveConfirmed && row.delayMinutes !== null
-                          ? row.delayMinutes === 0
-                            ? lang === 'hr'
-                              ? 'Na vrijeme'
-                              : 'On time'
-                            : row.delayMinutes > 0
+                    <div className="flex flex-col items-end gap-0.5 text-right">
+                      <div className="mono text-xs sm:text-sm font-bold" style={{ color: statusColor }}>
+                        {row.hasReplacementBus
+                          ? 'BUS'
+                          : row.isLiveConfirmed && row.delayMinutes !== null
+                            ? row.delayMinutes === 0
+                              ? lang === 'hr'
+                                ? 'Na vrijeme'
+                                : 'On time'
+                              : row.delayMinutes > 0
+                                ? `+${row.delayMinutes} min`
+                                : `${row.delayMinutes} min`
+                            : row.delayMinutes
                               ? `+${row.delayMinutes} min`
-                              : `${row.delayMinutes} min`
-                          : row.delayMinutes
-                            ? `+${row.delayMinutes} min`
-                            : <span className="text-[#64748B] font-normal">{t.scheduled}</span>}
+                              : <span className="text-[#64748B] font-normal">{t.scheduled}</span>}
+                      </div>
+                      {countdownMin !== null && (
+                        <span
+                          className={`mono text-[11px] font-semibold ${
+                            countdownMin <= 10
+                              ? 'text-[#F59E0B]'
+                              : countdownMin <= 30
+                                ? 'text-[#60A5FA]'
+                                : 'text-[#94A3B8]'
+                          }`}
+                        >
+                          {formatCountdownLabel(countdownMin)}
+                        </span>
+                      )}
                     </div>
                   </Link>
                 );
@@ -378,7 +418,30 @@ export function StationPage() {
       {/* Station Header */}
       <div className="flex flex-wrap items-end justify-between gap-3 pb-4 border-b border-[var(--border)]">
         <div>
-          <h1 className="text-2xl font-bold text-[var(--fg)]">{stop.name}</h1>
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-2xl font-bold text-[var(--fg)]">{stop.name}</h1>
+            {directionsUrl && (
+              <a
+                href={directionsUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                title={
+                  lang === 'hr'
+                    ? `Otvori navigaciju do kolodvora ${stop.name} u Google Maps`
+                    : `Open directions to ${stop.name} station in Google Maps`
+                }
+                aria-label={
+                  lang === 'hr'
+                    ? `Upute do kolodvora ${stop.name}`
+                    : `Directions to ${stop.name} station`
+                }
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[var(--radius-sm)] border border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-text)] text-xs font-semibold hover:bg-[var(--accent)]/15 transition-colors"
+              >
+                <Navigation size={12} strokeWidth={2} aria-hidden="true" />
+                <span>{lang === 'hr' ? 'Upute' : 'Directions'}</span>
+              </a>
+            )}
+          </div>
           <p className="text-xs text-[var(--fg-muted)] mt-0.5">
             {formatHumanDate(dateStr, lang)} ·{' '}
             <span className="mono">{board.departures.length}</span> {t.departures.toLowerCase()} ·{' '}
@@ -506,6 +569,9 @@ export function StationPage() {
               row.hasReplacementBus,
             );
             const toneColor = getPunctualityHex(tone, isDark);
+            const countdownMin = !passed
+              ? getCountdownMinutes(row.timeMin, row.estimatedTimeMin, hasDelta)
+              : null;
 
             return (
               <Link
@@ -561,32 +627,47 @@ export function StationPage() {
                   </div>
                 </div>
 
-                <div className="text-right shrink-0">
-                  {row.hasReplacementBus ? (
-                    <span className="inline-flex items-center gap-1 mono text-xs font-semibold text-[var(--status-warn)]">
-                      <Bus size={13} strokeWidth={2} aria-hidden="true" />
-                      BUS
-                    </span>
-                  ) : row.isLiveConfirmed && row.delayMinutes !== null ? (
+                <div className="flex flex-col items-end gap-1 text-right shrink-0">
+                  <div>
+                    {row.hasReplacementBus ? (
+                      <span className="inline-flex items-center gap-1 mono text-xs font-semibold text-[var(--status-warn)]">
+                        <Bus size={13} strokeWidth={2} aria-hidden="true" />
+                        BUS
+                      </span>
+                    ) : row.isLiveConfirmed && row.delayMinutes !== null ? (
+                      <span
+                        className="mono text-xs font-semibold px-1.5 py-0.5 rounded"
+                        style={{
+                          color: toneColor,
+                          backgroundColor: `${toneColor}1F`,
+                        }}
+                      >
+                        {row.delayMinutes === 0
+                          ? '✓ 0m'
+                          : row.delayMinutes > 0
+                            ? `+${row.delayMinutes}m`
+                            : `${row.delayMinutes}m`}
+                      </span>
+                    ) : row.delayMinutes ? (
+                      <span className="mono text-xs font-semibold text-[var(--status-danger)]">
+                        +{row.delayMinutes}m
+                      </span>
+                    ) : (
+                      <span className="text-xs text-[var(--fg-subtle)]">{t.scheduled}</span>
+                    )}
+                  </div>
+                  {countdownMin !== null && (
                     <span
-                      className="mono text-xs font-semibold px-1.5 py-0.5 rounded"
-                      style={{
-                        color: toneColor,
-                        backgroundColor: `${toneColor}1F`,
-                      }}
+                      className={`mono text-[11px] font-semibold leading-tight ${
+                        countdownMin <= 10
+                          ? 'px-1.5 py-0.5 rounded bg-[var(--status-warn-soft)] text-[var(--status-warn)]'
+                          : countdownMin <= 30
+                            ? 'px-1.5 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                            : 'text-[var(--fg-muted)] font-medium'
+                      }`}
                     >
-                      {row.delayMinutes === 0
-                        ? '✓ 0m'
-                        : row.delayMinutes > 0
-                          ? `+${row.delayMinutes}m`
-                          : `${row.delayMinutes}m`}
+                      {formatCountdownLabel(countdownMin)}
                     </span>
-                  ) : row.delayMinutes ? (
-                    <span className="mono text-xs font-semibold text-[var(--status-danger)]">
-                      +{row.delayMinutes}m
-                    </span>
-                  ) : (
-                    <span className="text-xs text-[var(--fg-subtle)]">{t.scheduled}</span>
                   )}
                 </div>
               </Link>

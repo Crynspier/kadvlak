@@ -1104,6 +1104,18 @@ export function RailMap({
       return;
     }
     map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
+
+    // Keep MapLibre's compact (i) attribution button collapsed on initial load (still 1-tap expandable
+    // for full OpenFreeMap / OpenStreetMap ODbL credit without covering small mobile maps).
+    const collapseAttribution = () => {
+      const attrib = containerRef.current?.querySelector('.maplibregl-ctrl-attrib');
+      if (attrib) {
+        attrib.classList.remove('maplibregl-compact-show');
+        attrib.removeAttribute('open');
+      }
+    };
+    collapseAttribution();
+
     map.on('styleimagemissing', (e) => {
       if (!map.hasImage(e.id)) {
         map.addImage(e.id, { width: 1, height: 1, data: new Uint8Array(4) });
@@ -1118,6 +1130,8 @@ export function RailMap({
       initDataLayers(map);
       fitToActiveLines(map);
       lastFitKeyRef.current = fitKey;
+      collapseAttribution();
+      window.requestAnimationFrame(collapseAttribution);
 
       const prefersReduced =
         typeof window !== 'undefined' &&

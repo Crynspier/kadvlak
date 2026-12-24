@@ -9,6 +9,7 @@ Nezavisna open-source Web + PWA aplikacija (MIT) za vozni red, pametna presjedan
 ## Mogućnosti
 
 - **Pretraga relacija (`Od → Do`) i praćenje cijelog putovanja (`/putovanje`):** Cjelodnevni višekoračni RAPTOR algoritam (0–3 presjedanja) pronalazi najbrže veze, ocjenjuje sigurnost presjedanja uz live kašnjenja oba vlaka, prikazuje odbrojavanje do dolaska vlaka za presjedanje i prati prilaznu rutu na karti.
+- **Ručni slagač rute po karti (`/planer`):** Interaktivno slaganje prilagođenih ruta s više presjedanja korak po korak izravno na karti, uz izvoz u praćenje uživo (`/putovanje`) i kalendar (`.ics`).
 - **Kašnjenja uživo, potvrđeni kolodvori i sastav vlaka:** Prikaz službenih HŽPP potvrda prolaska i kašnjenja po kolodvorima, prepoznavanje zakazanih i dinamičkih ukrižanja na jednokolosiječnim prugama, detekcija spajanja veza u čvorištima te sastav garniture uživo kad je dostupan.
 - **Karta pruga i zamjenskih autobusa (`/karta`):** Prikaz svih aktivnih vlakova na zakrivljenim OSM geometrijama pruga (MapLibre GL + OpenFreeMap), fokusirane dionice putovanja i cestovnih ruta zamjenskih autobusa (OSRM) uz prigušenu zatvorenu prugu.
 - **Stanje u prometu i 30-dnevna statistika (`/stanje`):** Automatsko praćenje službenih HŽPP obavijesti o radovima i zamjenskim autobusima te 30-dnevne statistike kašnjenja po vlaku i koridoru.
@@ -39,6 +40,8 @@ Svi `GET /api/*` endpointi imaju otvoren CORS (`Access-Control-Allow-Origin: *`)
 | `GET /api/status` | 30 s | Status servisa i broj aktivnih obavijesti |
 
 Statički podaci: [`/data/schedule.json`](https://kadvlak.pages.dev/data/schedule.json) (kompaktni GTFS vozni red) i [`/data/rail-segments.json`](https://kadvlak.pages.dev/data/rail-segments.json) (OSM geometrija pruga).
+
+[![On GitHub's Eye View](https://img.shields.io/badge/on-GitHub%27s_Eye_View-39d0ff)](https://johnnythetank.github.io/githubs-eye-view/#layers=croatia-train-stations)
 
 ## Lokalno pokretanje
 

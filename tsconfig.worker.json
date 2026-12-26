@@ -12,5 +12,5 @@
     "strict": true,
     "types": ["@cloudflare/workers-types"]
   },
-  "include": ["src/worker", "src/lib"]
+  "include": ["src/worker", "src/lib", "functions"]
 }

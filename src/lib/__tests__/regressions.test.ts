@@ -118,4 +118,34 @@ describe('regressions', () => {
     expect(resolveSpaRouteMeta(new URL('https://kadvlak.pages.dev/google1234abcd.html'))).toBeNull();
     expect(resolveSpaRouteMeta(new URL('https://kadvlak.pages.dev/nepostoji'))).toBeNull();
   });
+
+  it('rejects backtrack loops where a later train stops back at the origin station', () => {
+    // Origin S1 -> S0 at 21:53-23:07, then next-day train S0 -> S1 -> S2 at 01:32-02:36-05:07
+    const b = bundle([
+      trip('6017', [1, 0], [21 * 60 + 53, 23 * 60 + 7], [21 * 60 + 53, 23 * 60 + 7]),
+      trip('786', [0, 1, 2], [92, 156, 307], [92, 156, 307]),
+    ]);
+    const res = findJourneys(b, { fromStopIdx: 1, toStopIdx: 2, dateStr: DATE, departureMin: 0 });
+    expect(res.map((j) => j.id)).toEqual(['786@156']);
+  });
+
+  it('does not route Našice → Varaždin backwards via Osijek back through Našice', () => {
+    const real = JSON.parse(
+      fs.readFileSync(path.resolve('public/data/schedule.json'), 'utf8'),
+    ) as ScheduleBundle;
+    const fromIdx = real.stops.findIndex((s) => s.id === 'i-o680');
+    const toIdx = real.stops.findIndex((s) => s.id === 'i-o741');
+    const res = findJourneys(real, {
+      fromStopIdx: fromIdx,
+      toStopIdx: toIdx,
+      dateStr: '2026-12-30',
+      departureMin: 0,
+    });
+    expect(res.length).toBeGreaterThan(0);
+    for (const j of res) {
+      for (let i = 1; i < j.legs.length; i++) {
+        expect(j.legs[i].stopSliceIndices).not.toContain(fromIdx);
+      }
+    }
+  });
 });

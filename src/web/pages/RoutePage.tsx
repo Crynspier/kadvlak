@@ -428,6 +428,14 @@ export function RoutePage() {
                 <span className="text-[var(--fg-subtle)] text-sm">→</span>
                 <span className="text-[17px] sm:text-lg font-bold text-[var(--fg)] tracking-tight">
                   {formatMinutesHHMM(journey.arrMin)}
+                  {journey.arrMin >= 1440 && (
+                    <sup
+                      className="text-[10px] font-semibold text-[var(--fg-subtle)] ml-0.5"
+                      title={lang === 'hr' ? 'Dolazak idućeg dana' : 'Next-day arrival'}
+                    >
+                      +{Math.floor(journey.arrMin / 1440)}
+                    </sup>
+                  )}
                 </span>
               </div>
               {isActive && (
@@ -630,7 +638,10 @@ export function RoutePage() {
 
                     <div className="flex flex-wrap items-center gap-3 text-xs text-[var(--fg-muted)] mono">
                       <span>
-                        {formatMinutesHHMM(leg.depMin)} → {formatMinutesHHMM(leg.arrMin)} (
+                        {formatMinutesHHMM(leg.depMin)}
+                        {leg.depMin >= 1440 ? ` (+${Math.floor(leg.depMin / 1440)})` : ''} →{' '}
+                        {formatMinutesHHMM(leg.arrMin)}
+                        {leg.arrMin >= 1440 ? ` (+${Math.floor(leg.arrMin / 1440)})` : ''} (
                         {formatDuration(leg.durationMin, lang)})
                       </span>
                       <span className="inline-flex items-center gap-1">

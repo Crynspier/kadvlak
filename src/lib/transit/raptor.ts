@@ -248,6 +248,12 @@ export function findJourneys(
         for (let pos = startPos; pos < trip.s.length; pos++) {
           const stopIdx = trip.s[pos];
 
+          // Never ride a transfer leg back through a scheduled stop at the origin station
+          // (e.g. riding backwards to Osijek at 21:53 only to pass back through Našice at 02:36).
+          if (k >= 2 && boardedPos !== -1 && stopIdx === fromStopIdx) {
+            break;
+          }
+
           // Alight if already onboard
           if (boardedPos !== -1) {
             const arrMin = trip.a[pos] + shiftMin;
@@ -318,6 +324,23 @@ export function findJourneys(
   const isGamble = (chain: Backpointer[]): boolean =>
     chain.some((bp, i) => i > 0 && bp.depMin - chain[i - 1].arrMin < CATCHABLE_TRANSFER_MIN);
 
+  const hasBacktrackLoop = (chain: Backpointer[]): boolean => {
+    if (chain.length <= 1) return false;
+    const earlierBoardStops = new Set<number>([fromStopIdx]);
+    for (let i = 1; i < chain.length; i++) {
+      earlierBoardStops.add(chain[i - 1].prevStop);
+      const bp = chain[i];
+      const tripStops = bundle.trips[bp.tripIdx]?.s;
+      if (!tripStops) continue;
+      for (let p = bp.boardPos + 1; p <= bp.alightPos; p++) {
+        if (earlierBoardStops.has(tripStops[p])) {
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+
   const uniqueBySig = new Map<string, Backpointer[]>();
   for (const waveDep of sortedWaveDeps) {
     const chains = runSingleWave(waveDep, minTransferMin);
@@ -327,6 +350,7 @@ export function findJourneys(
       chains.push(...runSingleWave(waveDep, CATCHABLE_TRANSFER_MIN));
     }
     for (const chain of chains) {
+      if (hasBacktrackLoop(chain)) continue;
       const sig = chain
         .map((bp) => `${bp.tripIdx}:${bp.boardPos}-${bp.alightPos}`)
         .join('|');

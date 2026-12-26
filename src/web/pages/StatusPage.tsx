@@ -16,6 +16,7 @@ import {
   getAlertSummaryForTrain,
   isAlertExpiredOnDate,
   isAlertReplacementBusForTrain,
+  isAlertUpcomingOnDate,
 } from '../../lib/alerts/alertMatcher';
 import { normalizeCroatianText } from '../../lib/transit/calendar';
 import { buildTrainTrackCoords } from '../../lib/transit/geometry';
@@ -171,6 +172,12 @@ export function StatusPage() {
     () => alerts.filter((a) => !isAlertExpiredOnDate(a, clock.dateStr)),
     [alerts, clock.dateStr],
   );
+
+  const upcomingCount = useMemo(
+    () => activeAlerts.filter((a) => isAlertUpcomingOnDate(a, clock.dateStr)).length,
+    [activeAlerts, clock.dateStr],
+  );
+  const inForceCount = activeAlerts.length - upcomingCount;
 
   const tabCounts = useMemo(() => {
     let works = 0;
@@ -435,9 +442,20 @@ export function StatusPage() {
           </h1>
           <p className="text-xs text-[var(--fg-muted)] mt-0.5">
             {lang === 'hr' ? 'Izvor: službene HŽPP obavijesti' : 'Source: official HŽPP traffic notices'} ·{' '}
-            <span className="mono">{activeAlerts.length}</span>{' '}
-            {lang === 'hr' ? 'obavijesti' : 'notices'} ·{' '}
-            <span className="mono">{formatRelativeMinutes(alertsUpdatedAt, lang)}</span>
+            {upcomingCount > 0 ? (
+              <>
+                <span className="mono">{inForceCount}</span>{' '}
+                {lang === 'hr' ? 'na snazi danas' : 'in force today'},{' '}
+                <span className="mono">{upcomingCount}</span>{' '}
+                {lang === 'hr' ? 'najavljeno' : 'upcoming'}
+              </>
+            ) : (
+              <>
+                <span className="mono">{activeAlerts.length}</span>{' '}
+                {lang === 'hr' ? 'obavijesti' : 'notices'}
+              </>
+            )}{' '}
+            · <span className="mono">{formatRelativeMinutes(alertsUpdatedAt, lang)}</span>
           </p>
         </div>
 
@@ -675,6 +693,11 @@ export function StatusPage() {
                     </div>
 
                     <div className="flex flex-wrap items-center gap-1.5 text-xs shrink-0">
+                      {isAlertUpcomingOnDate(alert, clock.dateStr) && (
+                        <span className="font-semibold px-1.5 py-0.5 rounded border border-[var(--border-strong)] bg-[var(--surface-subtle)] text-[var(--fg-muted)]">
+                          {lang === 'hr' ? 'Najavljeno' : 'Upcoming'}
+                        </span>
+                      )}
                       {alert.isReplacementBus && (
                         <span className="mono font-semibold px-1.5 py-0.5 rounded bg-[var(--status-warn-soft)] text-[var(--status-warn)]">
                           {lang === 'hr' ? 'Zamjenski bus' : 'Bus replacement'}

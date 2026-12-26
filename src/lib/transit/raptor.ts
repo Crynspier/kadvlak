@@ -32,6 +32,9 @@ export interface RouteSearchOptions {
   simulatedFirstLegDelayMin?: number;
 }
 
+/** Below this scheduled wait a connection is a gamble: keep offering it, but never let it hide a catchable one. */
+export const CATCHABLE_TRANSFER_MIN = 3;
+
 const RAIL_TORTUOSITY_FACTOR = 1.18;
 
 export function haversineKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
@@ -122,7 +125,7 @@ export function findJourneys(
     departureMin,
     minTransferMin = 0,
     maxTransfers = 3,
-    maxResults = 40,
+    maxResults = Number.POSITIVE_INFINITY,
     alerts = [],
     simulatedFirstLegDelayMin = 0,
   } = options;
@@ -203,7 +206,7 @@ export function findJourneys(
   if (sortedWaveDeps.length === 0) return [];
 
   // Helper: run one RAPTOR pass starting at a specific wave departure time
-  function runSingleWave(waveDepMin: number): Backpointer[][] {
+  function runSingleWave(waveDepMin: number, slackMin: number): Backpointer[][] {
     const rounds = maxTransfers + 1;
     const bestArr: Int32Array[] = Array.from({ length: rounds + 1 }, () =>
       new Int32Array(stopCount).fill(1e9),
@@ -235,7 +238,7 @@ export function findJourneys(
       }
 
       const nextMarked = new Set<number>();
-      const transferSlack = k === 1 ? 0 : minTransferMin;
+      const transferSlack = k === 1 ? 0 : slackMin;
 
       for (const [activeIdx, startPos] of earliestBoardPos.entries()) {
         const { tripIdx, trip, shiftMin } = activeTrips[activeIdx];
@@ -312,9 +315,17 @@ export function findJourneys(
   }
 
   // 3. Collect candidates across all origin departure waves
+  const isGamble = (chain: Backpointer[]): boolean =>
+    chain.some((bp, i) => i > 0 && bp.depMin - chain[i - 1].arrMin < CATCHABLE_TRANSFER_MIN);
+
   const uniqueBySig = new Map<string, Backpointer[]>();
   for (const waveDep of sortedWaveDeps) {
-    const chains = runSingleWave(waveDep);
+    const chains = runSingleWave(waveDep, minTransferMin);
+    // Earliest-arrival search keeps one label per stop, so a 0-minute transfer can erase the next catchable train.
+    // Re-run with a catchable buffer only when that actually happened on this wave.
+    if (minTransferMin < CATCHABLE_TRANSFER_MIN && chains.some(isGamble)) {
+      chains.push(...runSingleWave(waveDep, CATCHABLE_TRANSFER_MIN));
+    }
     for (const chain of chains) {
       const sig = chain
         .map((bp) => `${bp.tripIdx}:${bp.boardPos}-${bp.alightPos}`)
@@ -337,9 +348,11 @@ export function findJourneys(
   for (const cand of rawChains) {
     const cDep = cand[0].depMin;
     const cArr = cand[cand.length - 1].arrMin;
+    const cGamble = isGamble(cand);
     let dominated = false;
     for (const other of rawChains) {
       if (other === cand) continue;
+      if (!cGamble && isGamble(other)) continue;
       const oDep = other[0].depMin;
       const oArr = other[other.length - 1].arrMin;
       // Another itinerary departs at or after us, arrives at or before us, and doesn't require more transfers

@@ -3,7 +3,7 @@ import { AlertTriangle, GitBranch, Map as MapIcon, Search } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 
 export function MobileBottomNav() {
-  const { t, alerts, lang } = useApp();
+  const { t, currentAlerts, lang } = useApp();
 
   const linkClass = ({ isActive }: { isActive: boolean }) =>
     `relative flex flex-col items-center justify-center gap-0.5 min-h-[52px] text-[12px] font-medium transition-colors ${
@@ -73,9 +73,9 @@ export function MobileBottomNav() {
               )}
               <span className="relative inline-flex items-center">
                 <AlertTriangle size={18} strokeWidth={isActive ? 2.1 : 1.75} aria-hidden="true" />
-                {alerts.length > 0 && (
+                {currentAlerts.length > 0 && (
                   <span className="mono absolute -top-1.5 -right-4 text-[10px] leading-none font-bold px-1 py-0.5 rounded bg-[var(--status-warn-soft)] text-[var(--status-warn)]">
-                    {alerts.length}
+                    {currentAlerts.length}
                   </span>
                 )}
               </span>

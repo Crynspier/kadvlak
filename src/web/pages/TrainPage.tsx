@@ -73,6 +73,7 @@ import {
 } from '../components/StationHoldBadge';
 import { TrainConsistVisual } from '../components/TrainConsistVisual';
 import { useApp } from '../context/AppContext';
+import { notify } from '../utils/notify';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import { useSmartBack } from '../hooks/useSmartBack';
 import { useWakeLock } from '../hooks/useWakeLock';
@@ -485,14 +486,10 @@ export function TrainPage() {
     setWatchNotice(msg);
 
     if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-      try {
-        new Notification(`Kadvlak · ${snapshot.category} ${snapshot.trainNumber}`, {
-          body: msg,
-          tag: `kadvlak-watch-${snapshot.trainNumber}`,
-        });
-      } catch {
-        // Ignore browsers blocking direct Notification constructor
-      }
+      void notify(`Kadvlak · ${snapshot.category} ${snapshot.trainNumber}`, {
+        body: msg,
+        tag: `kadvlak-watch-${snapshot.trainNumber}`,
+      });
     }
   }, [watching, snapshot?.delayMinutes, snapshot?.confirmedLastStopName, snapshot?.category, snapshot?.trainNumber, lang]);
 
@@ -603,7 +600,7 @@ export function TrainPage() {
             : lang === 'hr'
               ? `Manje od ${alightAlarm.value} km do silaska (${onboardDistToAlightKm} km). Pripremi se za izlazak.`
               : `Under ${alightAlarm.value} km to your stop (${onboardDistToAlightKm} km). Prepare to alight.`;
-        new Notification(
+        void notify(
           lang === 'hr'
             ? `Približavaš se: ${activeAlarmTargetStop.stopName}`
             : `Approaching: ${activeAlarmTargetStop.stopName}`,

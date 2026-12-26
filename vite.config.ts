@@ -86,6 +86,8 @@ export default defineConfig({
       },
       workbox: {
         globPatterns: ['**/*.{js,css,html,svg,woff2}'],
+        // ~1.1 MB of WebGL map code: cache on first use instead of on every first visit
+        globIgnores: ['**/maplibre-*.js', '**/RailMap-*'],
         navigateFallbackDenylist: [
           /^\/api(?:\/|$)/,
           /^\/data\//,
@@ -97,10 +99,17 @@ export default defineConfig({
         ],
         runtimeCaching: [
           {
+            urlPattern: /\/assets\/(maplibre|RailMap)-/,
+            handler: 'CacheFirst',
+            options: { cacheName: 'kadvlak-map-code', expiration: { maxEntries: 6 } },
+          },
+          {
             urlPattern: /\/data\/(schedule|rail-segments|alerts-snapshot)\.json$/,
             handler: 'StaleWhileRevalidate',
             options: {
               cacheName: 'kadvlak-schedule-cache',
+              // Tell open tabs when a newer timetable has landed (see AppContext)
+              broadcastUpdate: { channelName: 'kadvlak-data', options: {} },
               expiration: {
                 maxEntries: 6,
                 maxAgeSeconds: 60 * 60 * 24 * 7,

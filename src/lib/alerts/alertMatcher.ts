@@ -641,3 +641,12 @@ export function getAlertDelayMinutesForTrain(
   if (hits.length === 0) return null;
   return extractDelayMinutes(hits.join(' '));
 }
+
+/** True when a dated notice is announced but its first day is still ahead of `todayDateStr`. */
+export function isAlertUpcomingOnDate(alert: ServiceAlert, todayDateStr: string): boolean {
+  if (alert.category === 'daily') return false;
+  const [y, m, d] = todayDateStr.split('-').map(Number);
+  if (!y || !m || !d) return false;
+  const bounds = resolveAlertDateBounds(alert, y, m, d);
+  return Boolean(bounds && bounds.startYMD !== null && toYmdNum(y, m, d) < bounds.startYMD);
+}

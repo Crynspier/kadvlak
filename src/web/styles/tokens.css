@@ -271,11 +271,14 @@
 .collapsible-grid > .collapsible-inner {
   overflow: hidden;
   opacity: 0;
-  transition: opacity 170ms var(--ease-out-expo);
+  visibility: hidden;
+  transition: opacity 170ms var(--ease-out-expo), visibility 0s 210ms;
 }
 
 .collapsible-grid[data-open="true"] > .collapsible-inner {
   opacity: 1;
+  visibility: visible;
+  transition: opacity 170ms var(--ease-out-expo), visibility 0s;
 }
 
 .chevron-rotate {

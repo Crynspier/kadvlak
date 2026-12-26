@@ -46,6 +46,8 @@ export function HomePage() {
     scheduleLoading,
     scheduleError,
     alerts,
+    currentAlerts,
+    alertsLoading,
     alertsUpdatedAt,
     liveByTrain,
     learnedProfiles,
@@ -873,7 +875,7 @@ export function HomePage() {
         )}
       </section>
 
-      {alerts.length > 0 ? (
+      {currentAlerts.length > 0 ? (
         <Link
           to="/stanje"
           className="flex items-center justify-between gap-3 px-4 py-2.5 min-h-[44px] rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--status-warn-soft)] text-sm hover:border-[var(--border-strong)]"
@@ -886,10 +888,10 @@ export function HomePage() {
               aria-hidden="true"
             />
             <span className="font-semibold text-[var(--status-warn)] shrink-0 mono">
-              {alerts.length}
+              {currentAlerts.length}
             </span>
             <span className="text-[var(--fg)] truncate">
-              {t.activeAlertsBanner}: {alerts[0].title}
+              {t.activeAlertsBanner}: {currentAlerts[0].title}
             </span>
           </div>
           <span className="text-xs font-semibold text-[var(--fg)] shrink-0 inline-flex items-center gap-1">
@@ -897,7 +899,7 @@ export function HomePage() {
             <ArrowRight size={13} strokeWidth={2} aria-hidden="true" />
           </span>
         </Link>
-      ) : alertsUpdatedAt === null ? (
+      ) : alertsLoading ? (
         <div
           aria-hidden="true"
           className="min-h-[44px] rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface-subtle)] animate-pulse"

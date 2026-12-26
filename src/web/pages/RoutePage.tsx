@@ -129,7 +129,6 @@ export function RoutePage() {
       departureMin: 0,
       minTransferMin: 0,
       maxTransfers: 3,
-      maxResults: 40,
       alerts,
       simulatedFirstLegDelayMin: simDelayMin,
     });

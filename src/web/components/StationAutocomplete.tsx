@@ -121,6 +121,7 @@ export function StationAutocomplete({
         aria-expanded={open && suggestions.length > 0}
         aria-controls={listId}
         aria-autocomplete="list"
+        aria-activedescendant={open && suggestions[activePos] ? `${listId}-${suggestions[activePos].idx}` : undefined}
         className="field-input text-sm"
         onFocus={() => {
           setOpen(true);
@@ -176,6 +177,7 @@ export function StationAutocomplete({
           {suggestions.map((item, i) => (
             <li
               key={item.idx}
+              id={`${listId}-${item.idx}`}
               role="option"
               aria-selected={i === activePos}
               onMouseDown={(e) => {

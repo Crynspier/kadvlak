@@ -21,7 +21,7 @@ export function TopBar() {
     t,
     theme,
     toggleTheme,
-    alerts,
+    currentAlerts,
     alertsUpdatedAt,
     liveUpdatedAt,
     isOffline,
@@ -111,9 +111,9 @@ export function TopBar() {
       <NavLink to="/stanje" className={navLinkClass}>
         <AlertTriangle size={15} strokeWidth={1.75} aria-hidden="true" />
         <span>{t.navStatus}</span>
-        {alerts.length > 0 && (
+        {currentAlerts.length > 0 && (
           <span className="mono text-[11px] font-semibold px-1.5 py-0.5 rounded bg-[var(--status-warn-soft)] text-[var(--status-warn)]">
-            {alerts.length}
+            {currentAlerts.length}
           </span>
         )}
       </NavLink>

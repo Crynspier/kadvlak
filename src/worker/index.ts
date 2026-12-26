@@ -29,6 +29,7 @@ import {
   loadTrainCompositionHistoryFromD1,
   recordLiveTransitionsToD1,
 } from './learningStore';
+import { resolveSpaRouteMeta, rewriteSpaHtmlMeta } from './seoMeta';
 import { runAlertsAndRealtimeSync, type WorkerEnv } from './sync';
 
 const app = new Hono<{ Bindings: WorkerEnv }>();
@@ -118,7 +119,8 @@ const LEARNED_CACHE_TTL_MS = 10 * 60 * 1000;
 
 interface LiveSnapshotCache {
   live: Record<string, LiveTrainTelemetry>;
-  updatedAt: string;
+  /** null when upstream returned nothing: an empty answer is not a fresh one */
+  updatedAt: string | null;
   provider: string;
   fetchedAtMs: number;
 }
@@ -322,7 +324,7 @@ async function getCachedLiveTelemetry(
 
     const snap: LiveSnapshotCache = {
       live,
-      updatedAt,
+      updatedAt: Object.keys(live).length > 0 ? updatedAt : null,
       provider: providerName,
       fetchedAtMs: Date.now(),
     };
@@ -352,7 +354,7 @@ async function getCachedLiveTelemetry(
     if (cachedLiveSnapshot) return cachedLiveSnapshot;
     return {
       live: {},
-      updatedAt: new Date().toISOString(),
+      updatedAt: null,
       provider: 'hzpp',
       fetchedAtMs: Date.now(),
     };
@@ -541,7 +543,13 @@ app.get('/api/status', async (c) => {
 });
 
 app.get('/api/live', async (c) => {
-  const force = c.req.query('force') === '1';
+  let force = c.req.query('force') === '1';
+  if (force) {
+    // ?force=1 skips the edge cache and reaches HŽPP, so it gets the same limit as POST /api/refresh
+    const ip = c.req.header('cf-connecting-ip') || 'local';
+    const rl = await checkRateLimit(c.env.DB, `live:${ip}`, MAX_REFRESH_PER_WINDOW, RATE_WINDOW_SEC);
+    force = rl.allowed;
+  }
   let ctx: { waitUntil: (promise: Promise<unknown>) => void } | undefined;
   try {
     ctx = c.executionCtx;
@@ -946,9 +954,28 @@ app.get('/api/stats/train/:trainNumber', async (c) => {
   return c.json(history, 200, { 'Cache-Control': 'public, max-age=120' });
 });
 
+// Never answer an unknown API path with the app's HTML and a 200
+app.all('/api/*', (c) => c.json({ error: 'not_found', docs: '/api' }, 404));
+
 app.all('*', async (c) => {
   if (c.env.ASSETS) {
-    return c.env.ASSETS.fetch(c.req.raw);
+    const res = await c.env.ASSETS.fetch(c.req.raw);
+    const ct = res.headers.get('content-type') || '';
+    if (c.req.method === 'GET' && res.ok && ct.includes('text/html')) {
+      const reqUrl = new URL(c.req.url);
+      if (reqUrl.pathname !== '/' && resolveSpaRouteMeta(reqUrl)) {
+        const html = await res.text();
+        const rewritten = rewriteSpaHtmlMeta(html, reqUrl);
+        const headers = new Headers(res.headers);
+        headers.delete('content-length');
+        return new Response(rewritten, {
+          status: res.status,
+          statusText: res.statusText,
+          headers,
+        });
+      }
+    }
+    return res;
   }
   return c.text('Not found', 404);
 });

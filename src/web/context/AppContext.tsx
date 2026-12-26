@@ -1,6 +1,7 @@
 import React, { createContext, startTransition, useCallback, useContext, useEffect, useMemo, useState } from 'react';
-import { isAlertExpiredOnDate } from '../../lib/alerts/alertMatcher';
+import { isAlertExpiredOnDate, isAlertUpcomingOnDate } from '../../lib/alerts/alertMatcher';
 import { COPY, type Lang } from '../../lib/i18n';
+import { mergeLiveState, type LiveState } from '../../lib/realtime/liveMerge';
 import { getZagrebNow, type ZagrebClock } from '../../lib/transit/calendar';
 import { findNearestStops, type NearestStopResult } from '../../lib/transit/position';
 import type { RailSegmentsMap } from '../../lib/transit/geometry';
@@ -94,6 +95,9 @@ interface AppContextValue {
   scheduleLoading: boolean;
   scheduleError: string | null;
   alerts: ServiceAlert[];
+  /** Notices in force today (excludes works announced for a later date) */
+  currentAlerts: ServiceAlert[];
+  alertsLoading: boolean;
   alertsUpdatedAt: string | null;
   liveByTrain: Record<string, LiveTrainTelemetry>;
   liveUpdatedAt: string | null;
@@ -171,9 +175,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, [railSegments, schedule?.generatedAt]);
 
   const [alerts, setAlerts] = useState<ServiceAlert[]>([]);
+  const [alertsLoading, setAlertsLoading] = useState(true);
   const [alertsUpdatedAt, setAlertsUpdatedAt] = useState<string | null>(null);
-  const [liveByTrain, setLiveByTrain] = useState<Record<string, LiveTrainTelemetry>>({});
-  const [liveUpdatedAt, setLiveUpdatedAt] = useState<string | null>(null);
+  const [liveState, setLiveState] = useState<LiveState>({ live: {}, updatedAt: null });
+  const liveByTrain = liveState.live;
+  const liveUpdatedAt = liveState.updatedAt;
   const [learnedProfiles, setLearnedProfiles] = useState<LearnedProfilesBundle | null>(null);
   const [realtimeEnabled, setRealtimeEnabled] = useState(false);
 
@@ -289,6 +295,55 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return () => window.clearInterval(id);
   }, []);
 
+  // The service worker answers from cache first; when it then finds a newer timetable, swap it in
+  // immediately instead of leaving the visitor on the old one until their next visit.
+  // Schedule and geometry share stop indices, so they are always replaced together in a single
+  // debounced reload even when both files emit CACHE_UPDATED back-to-back.
+  useEffect(() => {
+    const sw = typeof navigator !== 'undefined' ? navigator.serviceWorker : undefined;
+    if (!sw) return;
+    let active = true;
+    let debounceTimer: number | null = null;
+    let reloadSeq = 0;
+
+    const reloadPair = async (seq: number) => {
+      try {
+        const [a, b] = await Promise.all([fetch('/data/schedule.json'), fetch('/data/rail-segments.json')]);
+        if (!active || seq !== reloadSeq || !a.ok || !b.ok) return;
+        const [nextSchedule, nextSegments] = (await Promise.all([a.json(), b.json()])) as [
+          ScheduleBundle,
+          RailSegmentsMap,
+        ];
+        if (!active || seq !== reloadSeq) return;
+        startTransition(() => {
+          setSchedule(nextSchedule);
+          setRailSegments(nextSegments);
+        });
+      } catch {
+        // Offline again: keep what is on screen
+      }
+    };
+
+    const onMessage = (event: MessageEvent) => {
+      const url: unknown = event.data?.payload?.updatedURL;
+      if (event.data?.type !== 'CACHE_UPDATED' || typeof url !== 'string') return;
+      if (!/\/data\/(schedule|rail-segments)\.json/.test(url)) return;
+      if (debounceTimer !== null) window.clearTimeout(debounceTimer);
+      const seq = ++reloadSeq;
+      debounceTimer = window.setTimeout(() => {
+        debounceTimer = null;
+        void reloadPair(seq);
+      }, 250);
+    };
+
+    sw.addEventListener('message', onMessage);
+    return () => {
+      active = false;
+      if (debounceTimer !== null) window.clearTimeout(debounceTimer);
+      sw.removeEventListener('message', onMessage);
+    };
+  }, []);
+
   // Initial load: schedule + rail network + alerts + status (no background polling!)
   useEffect(() => {
     let active = true;
@@ -301,6 +356,27 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const statusPromise = fetch('/api/status').catch(() => null);
       const livePromise = fetch('/api/live').catch(() => null);
       const learnedPromise = fetch('/api/learned').catch(() => null);
+
+      // Delays are the most time-critical data: show them the moment they arrive,
+      // never behind the slowest of the other requests.
+      void livePromise
+        .then(async (res) => {
+          if (!res?.ok || !(res.headers.get('content-type') || '').includes('json')) return;
+          const ld = (await res.json()) as Partial<LiveState> & { realtimeEnabled?: boolean };
+          if (!active) return;
+          startTransition(() => {
+            setLiveState((prev) => mergeLiveState(prev, ld));
+            if (ld.realtimeEnabled) setRealtimeEnabled(true);
+          });
+        })
+        .catch(() => {});
+      void learnedPromise
+        .then(async (res) => {
+          if (!res?.ok || !(res.headers.get('content-type') || '').includes('json')) return;
+          const lp = (await res.json()) as LearnedProfilesBundle;
+          if (active && lp?.segments && lp.trains) startTransition(() => setLearnedProfiles(lp));
+        })
+        .catch(() => {});
 
       try {
         const schedRes = await schedPromise;
@@ -319,12 +395,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
       // Resolve rail geometry + already-in-flight API calls in parallel
       try {
-        const [segRes, apiRes, statusRes, liveRes, learnedRes] = await Promise.all([
+        const [segRes, apiRes, statusRes] = await Promise.all([
           segPromise,
           apiPromise,
           statusPromise,
-          livePromise,
-          learnedPromise,
         ]);
 
         let segJson: RailSegmentsMap | null = null;
@@ -385,8 +459,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           nextAlerts = filterActiveAlerts(snapAlerts);
           nextAlertsUpdatedAt = snapUpdatedAt;
         } else {
+          // Nothing could be loaded: leave the timestamp empty rather than claiming a fresh check
           nextAlerts = [];
-          nextAlertsUpdatedAt = new Date().toISOString();
         }
 
         let nextRealtimeEnabled: boolean | null = null;
@@ -398,35 +472,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           }
         }
 
-        let nextLiveByTrain: Record<string, LiveTrainTelemetry> | null = null;
-        let nextLiveUpdatedAt: string | null = null;
-        if (active && liveRes && liveRes.ok) {
-          const ct = liveRes.headers.get('content-type') || '';
-          if (ct.includes('json')) {
-            const ld = (await liveRes.json()) as {
-              live?: Record<string, LiveTrainTelemetry>;
-              updatedAt?: string | null;
-              realtimeEnabled?: boolean;
-            };
-            if (ld.live) nextLiveByTrain = ld.live;
-            if (ld.updatedAt) nextLiveUpdatedAt = ld.updatedAt;
-            if (ld.realtimeEnabled) nextRealtimeEnabled = true;
-          }
-        }
-
-        let nextLearned: LearnedProfilesBundle | null = null;
-        if (active && learnedRes && learnedRes.ok) {
-          const ct = learnedRes.headers.get('content-type') || '';
-          if (ct.includes('json')) {
-            const lp = (await learnedRes.json()) as LearnedProfilesBundle;
-            if (lp && lp.segments && lp.trains) {
-              nextLearned = lp;
-            }
-          }
-        }
-
         // Batch all secondary telemetry & geometry hydration into a single interruptible transition
-        // so React runs one merged pass instead of 5 cascading synchronous re-renders during boot!
+        // so React runs one merged pass instead of cascading synchronous re-renders during boot!
         if (active) {
           startTransition(() => {
             if (segJson) setRailSegments(segJson);
@@ -434,10 +481,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               setAlerts(nextAlerts);
               setAlertsUpdatedAt(nextAlertsUpdatedAt);
             }
-            if (nextRealtimeEnabled !== null) setRealtimeEnabled(nextRealtimeEnabled);
-            if (nextLiveByTrain) setLiveByTrain(nextLiveByTrain);
-            if (nextLiveUpdatedAt) setLiveUpdatedAt(nextLiveUpdatedAt);
-            if (nextLearned) setLearnedProfiles(nextLearned);
+            if (nextRealtimeEnabled !== null) {
+              setRealtimeEnabled((prev) => prev || nextRealtimeEnabled);
+            }
           });
 
           if (liveAlerts.length > 0 && alertsRevalidating) {
@@ -467,6 +513,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         }
       } catch {
         // Offline or network error
+      } finally {
+        if (active) setAlertsLoading(false);
       }
     }
     boot();
@@ -497,8 +545,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         };
         if (!active) return;
         lastLiveFetchMs = Date.now();
-        if (ld.live) setLiveByTrain(ld.live);
-        if (ld.updatedAt) setLiveUpdatedAt(ld.updatedAt);
+        setLiveState((prev) => mergeLiveState(prev, ld));
         if (ld.realtimeEnabled) setRealtimeEnabled(true);
       } catch {
         // Keep previous telemetry cleanly on transient network error
@@ -579,8 +626,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             live?: Record<string, LiveTrainTelemetry>;
             updatedAt?: string | null;
           };
-          if (ld.live) setLiveByTrain(ld.live);
-          if (ld.updatedAt) setLiveUpdatedAt(ld.updatedAt);
+          setLiveState((prev) => mergeLiveState(prev, ld));
         }
       }
       if (res.status === 429) {
@@ -705,6 +751,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [favorites],
   );
 
+  const currentAlerts = useMemo(
+    () => alerts.filter((a) => !isAlertUpcomingOnDate(a, clock.dateStr)),
+    [alerts, clock.dateStr],
+  );
+
   const value: AppContextValue = {
     lang,
     setLang,
@@ -717,6 +768,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     scheduleLoading,
     scheduleError,
     alerts,
+    currentAlerts,
+    alertsLoading,
     alertsUpdatedAt,
     liveByTrain,
     liveUpdatedAt,

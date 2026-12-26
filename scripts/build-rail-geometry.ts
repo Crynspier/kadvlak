@@ -236,7 +236,9 @@ function buildSnappedSegments(
           const maxBridgeKm = degree[i] <= 1 || degree[j] <= 1 ? 0.045 : 0.022;
           const d = haversineKm(lat, lon, nodeCoords[j][1], nodeCoords[j][0]);
           if (d <= maxBridgeKm) {
-            const w = d + 0.02;
+            // Penalize proximity bridges enough that Dijkstra never jumps sideways onto parallel tracks,
+            // while remaining cheaper than an unrealistic >110° yard switchback reversal.
+            const w = d + 0.25;
             adj[i].push({ to: j, dist: d, weight: w });
             adj[j].push({ to: i, dist: d, weight: w });
             existingNeighbors.add(j);
@@ -369,7 +371,8 @@ function buildSnappedSegments(
           const l2 = Math.hypot(v2x, v2y);
           if (l1 > 1e-6 && l2 > 1e-6) {
             const cos = (v1x * v2x + v1y * v2y) / (l1 * l2);
-            if (cos < -0.42) turnPenalty = 0.35;
+            if (cos < -0.34) turnPenalty = 1.2;
+            else if (cos < 0.45) turnPenalty = 0.35;
           }
         }
         const nd = d + edge.weight + turnPenalty;

@@ -1303,6 +1303,7 @@ export function RailMap({
       const name = escapeHtml(String(feat.properties?.name ?? ''));
       const timeLabel = escapeHtml(String(feat.properties?.timeLabel ?? ''));
       const busNote = escapeHtml(String(feat.properties?.busNote ?? ''));
+      const busMode = String(feat.properties?.busMode ?? '');
       const isConfirmed = Number(feat.properties?.confirmed) === 1;
       const rawDelay = feat.properties?.delayMin;
       const delayVal =
@@ -1341,9 +1342,15 @@ export function RailMap({
             statusHtml +
             (busNote
               ? `<div style="margin-top:4px;font-size:11px;color:#92400E;"><strong>${
-                  curLang === 'hr' ? 'Autobus:' : 'Bus:'
+                  curLang === 'hr' ? 'Autobus (HŽPP):' : 'Bus (HŽPP):'
                 }</strong> ${busNote}</div>`
-              : '') +
+              : busMode === 'forecourt'
+                ? `<div style="margin-top:4px;font-size:11px;color:#92400E;">${
+                    curLang === 'hr'
+                      ? 'Autobus: procijenjeno kod kolodvora (HŽPP nije objavio točnu lokaciju).'
+                      : 'Bus: estimated at station forecourt (no exact HŽPP pickup note).'
+                  }</div>`
+                : '') +
             actionsHtml +
             `</div>`,
         )
@@ -1415,21 +1422,40 @@ export function RailMap({
       const coords = feat.geometry.coordinates as [number, number];
       const name = escapeHtml(String(feat.properties?.name ?? ''));
       const note = escapeHtml(String(feat.properties?.note ?? ''));
+      const mode = String(feat.properties?.mode ?? '');
       const curLang = latestProps.current.lang;
-      const titleLabel =
-        curLang === 'hr' ? 'Stajalište zamjenskog autobusa' : 'Replacement bus boarding';
+      const hasOfficialNote = note.length > 0;
+      const titleLabel = hasOfficialNote
+        ? curLang === 'hr'
+          ? 'Autobus · službena HŽPP lokacija'
+          : 'Bus · official HŽPP location'
+        : curLang === 'hr'
+          ? 'Autobus · procijenjena najbliža cesta'
+          : 'Bus · estimated nearest road';
       const fallbackNote =
-        curLang === 'hr'
-          ? 'Autobus staje na glavnoj cesti u blizini stajališta.'
-          : 'Bus stops on the main road near the rail halt.';
+        mode === 'forecourt'
+          ? curLang === 'hr'
+            ? 'Procijenjen prilaz kolodvoru (HŽPP nije objavio opis mjesta zaustavljanja).'
+            : 'Estimated station access point (no published HŽPP pickup note).'
+          : curLang === 'hr'
+            ? 'Procijenjena točka na najbližoj glavnoj cesti (HŽPP nije objavio opis mjesta zaustavljanja).'
+            : 'Estimated point on the nearest main road (no published HŽPP pickup note).';
+      const mapsHref = `https://www.google.com/maps/dir/?api=1&destination=${coords[1].toFixed(6)},${coords[0].toFixed(6)}`;
       if (popupRef.current) popupRef.current.remove();
       popupRef.current = new maplibregl.Popup({ closeButton: false, offset: 10, maxWidth: '280px' })
         .setLngLat(coords)
         .setHTML(
           `<div style="font-family:var(--font-sans);font-size:12px;color:#111214;padding:2px 4px;line-height:1.35;">` +
-            `<div style="font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:0.03em;color:#B45309;">${titleLabel}</div>` +
+            `<div style="font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:0.03em;color:${
+              hasOfficialNote ? '#B45309' : '#64748B'
+            };">${titleLabel}</div>` +
             `<div style="font-weight:700;margin-top:2px;">${name}</div>` +
             `<div style="margin-top:3px;font-size:11px;color:#334155;">${note || fallbackNote}</div>` +
+            `<div style="margin-top:6px;font-size:11px;font-weight:600;">` +
+            `<a href="${mapsHref}" target="_blank" rel="noopener noreferrer" style="color:#1D4ED8;text-decoration:none;">${
+              curLang === 'hr' ? 'Upute do stajališta busa ↗' : 'Directions to bus stop ↗'
+            }</a>` +
+            `</div>` +
             `</div>`,
         )
         .addTo(map);

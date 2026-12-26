@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   AlertTriangle,
   Bus,
@@ -104,6 +104,7 @@ export function StatusPage() {
   } = useApp();
 
   const [searchParams] = useSearchParams();
+  const navigate = useNavigate();
   const focusAlertParam = searchParams.get('alert');
 
   const [filter, setFilter] = useState<'all' | 'works' | 'daily'>('all');
@@ -325,9 +326,11 @@ export function StatusPage() {
         stops={mapOverlay.stops}
         contextLines={busLines.length > 0 ? mapOverlay.railLines : []}
         busLines={busLines}
+        busBoardingPoints={activeMapAlert?.busStopPoints ?? []}
         highlightLines={busLines.length === 0 ? mapOverlay.railLines : []}
         hasContextLegend={busLines.length > 0 && mapOverlay.railLines.length > 0}
         hasBusRouteLegend={busLines.length > 0}
+        onOpenStation={(sid) => navigate(`/kolodvor/${encodeURIComponent(sid)}`)}
         fitKey={`alert-${alert.id}-${inlineMobile ? 'mob' : 'desk'}-${mapOverlay.railLines.length}-${busLines.length}`}
         heightClass={inlineMobile ? 'h-[260px]' : 'h-[340px] sm:h-[380px]'}
         lang={lang}

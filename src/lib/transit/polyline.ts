@@ -1,4 +1,4 @@
-import type { BusBoardingPoint } from './types';
+import type { BusBoardingPoint, DailyBusSubRoute } from './types';
 
 /**
  * Encodes an array of [lon, lat] coordinates into a compact Google Polyline5 string (~1.1 m precision).
@@ -67,34 +67,66 @@ export function decodePolyline5(encoded: string): [number, number][] {
   return coords;
 }
 
-interface StoredBusRouteV2 {
-  v: 2;
+interface StoredDailySubRouteV2 {
+  t: string[];
+  ids: string[];
+  n?: string[];
   pl: string;
   pts?: BusBoardingPoint[];
+  km?: number;
+  min?: number;
+}
+
+interface StoredBusRouteV2 {
+  v: 2;
+  pl?: string;
+  pts?: BusBoardingPoint[];
+  subs?: StoredDailySubRouteV2[];
 }
 
 /**
- * Serializes high-resolution bus geometry + boarding anchors for compact storage in D1 TEXT columns.
+ * Serializes high-resolution bus geometry + boarding anchors (and optional daily-digest sub-routes)
+ * for compact storage in D1 TEXT columns.
  */
 export function serializeBusRouteForStorage(
-  coords: [number, number][],
+  coords?: [number, number][],
   stopPoints?: BusBoardingPoint[],
+  subRoutes?: DailyBusSubRoute[],
 ): string {
   const payload: StoredBusRouteV2 = {
     v: 2,
-    pl: encodePolyline5(coords),
+    ...(coords && coords.length >= 2 ? { pl: encodePolyline5(coords) } : {}),
     ...(stopPoints && stopPoints.length > 0 ? { pts: stopPoints } : {}),
+    ...(subRoutes && subRoutes.length > 0
+      ? {
+          subs: subRoutes
+            .filter((s) => s.busRouteCoords.length >= 2 && s.corridorStopIds.length >= 2)
+            .map((s) => ({
+              t: s.trainNumbers,
+              ids: s.corridorStopIds,
+              ...(s.corridorStopNames && s.corridorStopNames.length > 0
+                ? { n: s.corridorStopNames }
+                : {}),
+              pl: encodePolyline5(s.busRouteCoords),
+              ...(s.busStopPoints && s.busStopPoints.length > 0 ? { pts: s.busStopPoints } : {}),
+              ...(s.busDistanceKm !== undefined ? { km: s.busDistanceKm } : {}),
+              ...(s.busDurationMin !== undefined ? { min: s.busDurationMin } : {}),
+            })),
+        }
+      : {}),
   };
   return JSON.stringify(payload);
 }
 
 /**
  * Deserializes bus route storage from D1 — supports both compact v2 polyline payloads
- * and legacy v1 raw `[lon, lat][]` JSON arrays without requiring a DB migration.
+ * (including multi-corridor daily sub-routes) and legacy v1 raw `[lon, lat][]` JSON arrays
+ * without requiring a DB migration.
  */
 export function deserializeBusRouteFromStorage(raw: unknown): {
   coords?: [number, number][];
   stopPoints?: BusBoardingPoint[];
+  subRoutes?: DailyBusSubRoute[];
   version: number;
 } {
   if (!raw) return { version: 0 };
@@ -105,14 +137,37 @@ export function deserializeBusRouteFromStorage(raw: unknown): {
         ? { coords: parsed as [number, number][], version: 1 }
         : { version: 1 };
     }
-    if (parsed && typeof parsed === 'object' && parsed.v === 2 && typeof parsed.pl === 'string') {
-      const coords = decodePolyline5(parsed.pl);
+    if (parsed && typeof parsed === 'object' && parsed.v === 2) {
+      const coords =
+        typeof parsed.pl === 'string' && parsed.pl.length > 0
+          ? decodePolyline5(parsed.pl)
+          : undefined;
       const stopPoints = Array.isArray(parsed.pts)
         ? (parsed.pts as BusBoardingPoint[])
         : undefined;
+      let subRoutes: DailyBusSubRoute[] | undefined;
+      if (Array.isArray(parsed.subs)) {
+        const decoded: DailyBusSubRoute[] = [];
+        for (const item of parsed.subs as StoredDailySubRouteV2[]) {
+          if (!item || typeof item.pl !== 'string' || !Array.isArray(item.ids)) continue;
+          const sc = decodePolyline5(item.pl);
+          if (sc.length < 2 || item.ids.length < 2) continue;
+          decoded.push({
+            trainNumbers: Array.isArray(item.t) ? item.t.map(String) : [],
+            corridorStopIds: item.ids.map(String),
+            ...(Array.isArray(item.n) ? { corridorStopNames: item.n.map(String) } : {}),
+            busRouteCoords: sc,
+            ...(Array.isArray(item.pts) && item.pts.length > 0 ? { busStopPoints: item.pts } : {}),
+            ...(typeof item.km === 'number' ? { busDistanceKm: item.km } : {}),
+            ...(typeof item.min === 'number' ? { busDurationMin: item.min } : {}),
+          });
+        }
+        if (decoded.length > 0) subRoutes = decoded;
+      }
       return {
-        ...(coords.length >= 2 ? { coords } : {}),
+        ...(coords && coords.length >= 2 ? { coords } : {}),
         ...(stopPoints && stopPoints.length > 0 ? { stopPoints } : {}),
+        ...(subRoutes ? { subRoutes } : {}),
         version: 2,
       };
     }

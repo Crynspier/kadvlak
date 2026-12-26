@@ -422,6 +422,7 @@ function rowToAlert(row: Record<string, unknown>): ServiceAlert {
   const decodedBus = deserializeBusRouteFromStorage(row.bus_route_coords_json);
   const busRouteCoords = decodedBus.coords;
   const busStopPoints = decodedBus.stopPoints;
+  const dailyBusRoutes = decodedBus.subRoutes;
 
   return {
     id: String(row.id),
@@ -440,6 +441,7 @@ function rowToAlert(row: Record<string, unknown>): ServiceAlert {
     ...(busStopLocations ? { busStopLocations } : {}),
     ...(busRouteCoords ? { busRouteCoords } : {}),
     ...(busStopPoints ? { busStopPoints } : {}),
+    ...(dailyBusRoutes ? { dailyBusRoutes } : {}),
     ...(row.bus_distance_km !== null && row.bus_distance_km !== undefined
       ? { busDistanceKm: Number(row.bus_distance_km) }
       : {}),

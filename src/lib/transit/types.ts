@@ -122,11 +122,23 @@ export interface ServiceAlert {
   /** Driving distance (km) & duration (min) for replacement bus route */
   busDistanceKm?: number | null;
   busDurationMin?: number | null;
+  /** Per-corridor OSRM road routes for multi-corridor daily digests (`category === 'daily'`) */
+  dailyBusRoutes?: DailyBusSubRoute[];
   delayMinutes: number | null;
   validFrom: string | null;
   validTo: string | null;
   sourceUrl: string;
   lastSeenAt: string;
+}
+
+export interface DailyBusSubRoute {
+  trainNumbers: string[];
+  corridorStopIds: string[];
+  corridorStopNames?: string[];
+  busRouteCoords: [number, number][];
+  busStopPoints?: BusBoardingPoint[];
+  busDistanceKm?: number;
+  busDurationMin?: number;
 }
 
 export interface CorridorStat {

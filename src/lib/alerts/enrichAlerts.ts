@@ -1,5 +1,11 @@
 import { normalizeCroatianText } from '../transit/calendar';
-import type { BusBoardingPoint, ScheduleBundle, ServiceAlert, StopRecord } from '../transit/types';
+import type {
+  BusBoardingPoint,
+  DailyBusSubRoute,
+  ScheduleBundle,
+  ServiceAlert,
+  StopRecord,
+} from '../transit/types';
 
 export interface BusRouteCacheEntry {
   coords: [number, number][];
@@ -719,6 +725,15 @@ export async function fetchOsrmPavedBusRoute(
   const stopPoints: BusBoardingPoint[] = [];
   let cursorIdx = 0;
   for (const p of planned) {
+    // Do NOT emit a bus boarding pin for halts explicitly marked as NOT served / inaccessible by bus
+    // (e.g. "stajalište Bijela, AUTOBUS SE NE ZAUSTAVLJA", "stajalište Nugla – nije moguć prilaz minibusom").
+    if (
+      p.explicitMode === 'skip_detour' &&
+      /\bautobus\s+se\s+ne\s+zaustavlja\b|\bnije\s+mogu[cć]\s+prilaz\b/i.test(p.note ?? '')
+    ) {
+      continue;
+    }
+
     const targetLon = p.resolvedMode === 'forecourt' ? p.roadCoord[0] : p.stop.lon;
     const targetLat = p.resolvedMode === 'forecourt' ? p.roadCoord[1] : p.stop.lat;
 
@@ -753,8 +768,65 @@ export async function fetchOsrmPavedBusRoute(
   };
 }
 
+function reverseBusGeom(geom: BusRouteCacheEntry): BusRouteCacheEntry {
+  const len = geom.coords.length;
+  const coords = [...geom.coords].reverse();
+  const stopPoints = geom.stopPoints
+    ? [...geom.stopPoints]
+        .reverse()
+        .map((bp) => ({ ...bp, routeIdx: Math.max(0, len - 1 - bp.routeIdx) }))
+    : undefined;
+  return {
+    coords,
+    ...(stopPoints ? { stopPoints } : {}),
+    distanceKm: geom.distanceKm,
+    durationMin: geom.durationMin,
+  };
+}
+
 /**
- * Resolves full ordered corridor stops + high-res station-aware OSRM bus geometry for a list of alerts.
+ * Extracts corridor endpoint stop indices from a single daily-digest bus bullet, e.g.:
+ * - "Zamjenski autobus: između kolodvora Čakovec i Macinec umjesto vlakova 3900, 3902..."
+ * - "Zamjenski autobus: umjesto vlaka 2251 Križevci 5.15 – Koprivnica 5.51"
+ * - "U dane ... putnici vlaka 5201 Sunja 15.15- Novska 16.05 bit će prevezeni zamjenskim autobusom."
+ */
+function extractDailyBulletEndpoints(
+  bullet: string,
+  trainNumbers: string[],
+  bundle: ScheduleBundle,
+): [number, number] | null {
+  const betweenMatch = bullet.match(
+    /izme[dđ]u\s+(?:kolodvora|stajali[sš]ta)\s+([^.,:;]+?)\s+i\s+([^.,:;]+?)(?:\s+umjesto\b|\s+od\b|\s+u\b|\.|,|$)/i,
+  );
+  if (betweenMatch) {
+    const idxA = matchStopIndexByName(bundle.stops, betweenMatch[1].trim());
+    const idxB = matchStopIndexByName(bundle.stops, betweenMatch[2].trim());
+    if (idxA >= 0 && idxB >= 0 && idxA !== idxB) return [idxA, idxB];
+  }
+
+  // Match "Perković 13.26 – Šibenik 13.56", "Sunja 15.15- Novska 16.05", "Križevci 5.15 – Koprivnica 5.51"
+  const timedMatch = bullet.match(
+    /([A-ZČĆŽŠĐ][A-Za-zČĆŽŠĐčćžšđ.\- ]{1,30}?)\s+\d{1,2}[.:]\d{2}\s*[–—-]\s*([A-ZČĆŽŠĐ][A-Za-zČĆŽŠĐčćžšđ.\- ]{1,30}?)(?:\s+\d{1,2}[.:]\d{2}|[.,;]|$)/,
+  );
+  if (timedMatch) {
+    const idxA = matchStopIndexByName(bundle.stops, timedMatch[1].trim());
+    const idxB = matchStopIndexByName(bundle.stops, timedMatch[2].trim());
+    if (idxA >= 0 && idxB >= 0 && idxA !== idxB) return [idxA, idxB];
+  }
+
+  // Fallback: inspect GTFS trip endpoints for the first mentioned train number
+  for (const tn of trainNumbers) {
+    const trip = bundle.trips.find((t) => t.n === tn);
+    if (trip && trip.s.length >= 2) {
+      return [trip.s[0], trip.s[trip.s.length - 1]];
+    }
+  }
+  return null;
+}
+
+/**
+ * Resolves full ordered corridor stops + high-res station-aware OSRM bus geometry for a list of alerts,
+ * including per-corridor OSRM road routes for bus-replaced trains inside `category === 'daily'` digests.
  * Used identically by nightly GitHub Actions (`build-alerts.ts`) AND live Worker sync (`sync.ts`).
  */
 export async function enrichAlertsWithCorridorsAndRoads(
@@ -766,6 +838,11 @@ export async function enrichAlertsWithCorridorsAndRoads(
   const stopAdj = buildStopAdjacency(bundle);
   const nearestCache = new Map<string, NearestLookup>();
   const newCacheEntries = new Map<string, BusRouteCacheEntry>();
+  // Reuse already-computed works OSRM routes for identical daily-digest corridors (in either direction)
+  const byEndpointPair = new Map<
+    string,
+    { forwardFirstId: string; stopIds: string[]; geom: BusRouteCacheEntry }
+  >();
   let busRoutesResolved = 0;
   let freshCalls = 0;
 
@@ -877,6 +954,84 @@ export async function enrichAlertsWithCorridorsAndRoads(
       alert.busDistanceKm = busGeom.distanceKm;
       alert.busDurationMin = busGeom.durationMin;
       busRoutesResolved++;
+
+      const firstId = alert.corridorStopIds[0];
+      const lastId = alert.corridorStopIds[alert.corridorStopIds.length - 1];
+      const pairKey = firstId < lastId ? `${firstId}|${lastId}` : `${lastId}|${firstId}`;
+      if (!byEndpointPair.has(pairKey)) {
+        byEndpointPair.set(pairKey, {
+          forwardFirstId: firstId,
+          stopIds: alert.corridorStopIds,
+          geom: busGeom,
+        });
+      }
+    }
+  }
+
+  // Pass 2: Enrich replacement-bus bullets inside daily digests (`category === 'daily'`)
+  // so buses like 3604 (Koprivnica-Varaždin), 3900-3907 (Čakovec-Macinec), 5201, 5829, 6702/6703,
+  // 2380-2385, 2251 follow paved roads instead of falling back onto railway tracks.
+  const validTrainSet = new Set(bundle.trips.map((t) => t.n));
+  for (const alert of alerts) {
+    if (alert.category !== 'daily' || !alert.isReplacementBus) continue;
+    const items = alert.changes && alert.changes.length > 0 ? alert.changes : [alert.summary];
+    const subRoutes: DailyBusSubRoute[] = [];
+
+    for (const item of items) {
+      if (!/autobus|zamjensk|supstituir|\bbus\b/i.test(item)) continue;
+      const foundTrains = [...new Set((item.match(/\b\d{3,5}\b/g) ?? []).filter((n) => validTrainSet.has(n)))];
+      const endpoints = extractDailyBulletEndpoints(item, foundTrains, bundle);
+      if (!endpoints) continue;
+
+      const [idxA, idxB] = endpoints;
+      const stopIndices = shortestLocalStopPath(bundle.stops, stopAdj, idxA, idxB);
+      if (stopIndices.length < 2) continue;
+
+      const stopIds = stopIndices.map((idx) => bundle.stops[idx].id);
+      const stopNames = stopIndices.map((idx) => bundle.stops[idx].name);
+      const firstId = stopIds[0];
+      const lastId = stopIds[stopIds.length - 1];
+      const pairKey = firstId < lastId ? `${firstId}|${lastId}` : `${lastId}|${firstId}`;
+
+      let busGeom: BusRouteCacheEntry | null | undefined;
+      const reused = byEndpointPair.get(pairKey);
+      if (reused) {
+        busGeom = reused.forwardFirstId === firstId ? reused.geom : reverseBusGeom(reused.geom);
+      } else {
+        const cacheKey = buildBusCorridorCacheKey(stopIds);
+        busGeom = existingBusCache.get(cacheKey);
+        if (busGeom === undefined && freshCalls < maxFreshOsrmCalls) {
+          freshCalls++;
+          busGeom = await fetchOsrmPavedBusRoute(
+            stopIndices.map((idx) => bundle.stops[idx]),
+            nearestCache,
+          );
+          existingBusCache.set(cacheKey, busGeom);
+          if (busGeom) newCacheEntries.set(cacheKey, busGeom);
+        }
+        if (busGeom) {
+          byEndpointPair.set(pairKey, { forwardFirstId: firstId, stopIds, geom: busGeom });
+        }
+      }
+
+      if (busGeom && busGeom.coords.length >= 2) {
+        subRoutes.push({
+          trainNumbers: foundTrains,
+          corridorStopIds: stopIds,
+          corridorStopNames: stopNames,
+          busRouteCoords: busGeom.coords,
+          ...(busGeom.stopPoints && busGeom.stopPoints.length > 0
+            ? { busStopPoints: busGeom.stopPoints }
+            : {}),
+          busDistanceKm: busGeom.distanceKm,
+          busDurationMin: busGeom.durationMin,
+        });
+        busRoutesResolved++;
+      }
+    }
+
+    if (subRoutes.length > 0) {
+      alert.dailyBusRoutes = subRoutes;
     }
   }
 

@@ -335,11 +335,14 @@ export function splitRailAndBusForSlice(
   const sliceStopIdList = stopSlice.map((idx) => bundle.stops[idx]?.id ?? '');
   const coveredBusEdges = new Set<string>();
 
-  // Pass 1: Replacement-bus alerts with precomputed OSRM road geometry & corridorStopIds
-  for (const a of matchedAlerts) {
-    if (!isAlertReplacementBusForTrain(a, trainNumber)) continue;
-    if (!a.busRouteCoords || a.busRouteCoords.length < 2) continue;
-    const alertSet = new Set(a.corridorStopIds ?? []);
+  const cleanTrainNum = trainNumber?.trim() || '';
+
+  const applyPrecomputedBusRoute = (
+    corridorStopIds: string[],
+    busRouteCoords: [number, number][],
+    busStopPoints?: BusBoardingPoint[],
+  ) => {
+    const alertSet = new Set(corridorStopIds);
     const overlapPositions: number[] = [];
     const overlapIndices: number[] = [];
     for (let i = 0; i < stopSlice.length; i++) {
@@ -349,9 +352,9 @@ export function splitRailAndBusForSlice(
         overlapIndices.push(stopSlice[i]);
       }
     }
-    if (overlapIndices.length < 2) continue;
+    if (overlapIndices.length < 2) return;
 
-    // Collect edges inside this slice covered by THIS alert
+    // Collect edges inside this slice covered by THIS route
     const alertEdges: string[] = [];
     for (let k = 1; k < overlapPositions.length; k++) {
       const pPrev = overlapPositions[k - 1];
@@ -360,9 +363,9 @@ export function splitRailAndBusForSlice(
         alertEdges.push(`${sliceStopIdList[pPrev]}|${sliceStopIdList[pCurr]}`);
       }
     }
-    // Skip if all overlapping edges are already covered by a more specific bus alert
+    // Skip if all overlapping edges are already covered by a more specific bus route
     if (alertEdges.length > 0 && alertEdges.every((ek) => coveredBusEdges.has(ek))) {
-      continue;
+      return;
     }
     for (const ek of alertEdges) coveredBusEdges.add(ek);
 
@@ -373,8 +376,8 @@ export function splitRailAndBusForSlice(
       overlapIdSet.add(sid);
     }
 
-    if (!forceMuted && a.busStopPoints && a.busStopPoints.length > 0) {
-      for (const bp of a.busStopPoints) {
+    if (!forceMuted && busStopPoints && busStopPoints.length > 0) {
+      for (const bp of busStopPoints) {
         if (overlapIdSet.has(bp.stopId) && !seenBoardingStopIds.has(bp.stopId)) {
           seenBoardingStopIds.add(bp.stopId);
           busBoardingPoints.push(bp);
@@ -384,13 +387,37 @@ export function splitRailAndBusForSlice(
 
     const clippedBus = sliceBusRoadToStops(
       bundle,
-      a.busRouteCoords,
+      busRouteCoords,
       overlapIndices,
-      a.busStopPoints,
+      busStopPoints,
     );
     if (clippedBus.length >= 2) {
       if (forceMuted) contextLines.push(clippedBus);
       else busLines.push(clippedBus);
+    }
+  };
+
+  // Pass 1: Replacement-bus alerts with precomputed OSRM road geometry & corridorStopIds
+  // (both single-corridor works alerts AND multi-corridor dailyBusRoutes inside daily digests!)
+  for (const a of matchedAlerts) {
+    if (!isAlertReplacementBusForTrain(a, trainNumber)) continue;
+
+    if (a.busRouteCoords && a.busRouteCoords.length >= 2 && a.corridorStopIds && a.corridorStopIds.length >= 2) {
+      applyPrecomputedBusRoute(a.corridorStopIds, a.busRouteCoords, a.busStopPoints);
+    }
+
+    if (a.dailyBusRoutes && a.dailyBusRoutes.length > 0) {
+      for (const sub of a.dailyBusRoutes) {
+        if (sub.busRouteCoords.length < 2 || sub.corridorStopIds.length < 2) continue;
+        if (
+          cleanTrainNum &&
+          sub.trainNumbers.length > 0 &&
+          !sub.trainNumbers.includes(cleanTrainNum)
+        ) {
+          continue;
+        }
+        applyPrecomputedBusRoute(sub.corridorStopIds, sub.busRouteCoords, sub.busStopPoints);
+      }
     }
   }
 

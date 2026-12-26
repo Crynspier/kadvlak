@@ -4,6 +4,11 @@ import { describe, expect, it } from 'vitest';
 import { isAlertUpcomingOnDate } from '../alerts/alertMatcher';
 import { mergeLiveState } from '../realtime/liveMerge';
 import { addDaysToDateStr, parseDateStr } from '../transit/calendar';
+import { splitRailAndBusForSlice } from '../transit/geometry';
+import {
+  deserializeBusRouteFromStorage,
+  serializeBusRouteForStorage,
+} from '../transit/polyline';
 import { findJourneys } from '../transit/raptor';
 import type { CompactTrip, LiveTrainTelemetry, ScheduleBundle, ServiceAlert } from '../transit/types';
 import { resolveSpaRouteMeta, rewriteSpaHtmlMeta } from '../../worker/seoMeta';
@@ -153,5 +158,57 @@ describe('regressions', () => {
     const klostarTransfer = dep1023[0].transfers.find((t) => t.stationName === 'Kloštar');
     expect(klostarTransfer?.isTimedConnection).toBe(true);
     expect(klostarTransfer?.risk).toBe('tight');
+  });
+
+  it('serializes and renders daily-digest bus OSRM sub-routes on roads instead of rail tracks', () => {
+    const roadCoords: [number, number][] = [
+      [16.346, 46.306],
+      [16.41, 46.29],
+      [16.48, 46.27],
+    ];
+    const sub = {
+      trainNumbers: ['3604'],
+      corridorStopIds: ['s0', 's1', 's2'],
+      corridorStopNames: ['S0', 'S1', 'S2'],
+      busRouteCoords: roadCoords,
+      busStopPoints: [
+        { stopId: 's0', stopName: 'S0', lat: 46.306, lon: 16.346, mode: 'forecourt' as const, routeIdx: 0 },
+        { stopId: 's2', stopName: 'S2', lat: 46.27, lon: 16.48, mode: 'forecourt' as const, routeIdx: 2 },
+      ],
+      busDistanceKm: 12.4,
+      busDurationMin: 18,
+    };
+    const encoded = serializeBusRouteForStorage(undefined, undefined, [sub]);
+    const decoded = deserializeBusRouteFromStorage(encoded);
+    expect(decoded.subRoutes).toHaveLength(1);
+    expect(decoded.subRoutes![0].trainNumbers).toEqual(['3604']);
+    expect(decoded.subRoutes![0].busRouteCoords).toHaveLength(3);
+
+    const b = bundle([trip('3604', [0, 1, 2], [400, 415, 430], [400, 415, 430])]);
+    const dailyAlert = {
+      id: 'daily-1',
+      category: 'daily',
+      title: 'Dnevne obavijesti',
+      summary: 'Zamjenski autobus umjesto vlaka 3604',
+      changes: ['Zamjenski autobus: između kolodvora S0 i S2 umjesto vlaka 3604'],
+      corridor: null,
+      isReplacementBus: true,
+      trainNumbers: ['3604'],
+      stopNames: [],
+      dailyBusRoutes: decoded.subRoutes,
+      delayMinutes: null,
+      validFrom: null,
+      validTo: null,
+      sourceUrl: 'https://www.hzpp.hr/',
+      lastSeenAt: '2026-12-26T18:00:00.000Z',
+    } as ServiceAlert;
+
+    const split = splitRailAndBusForSlice(b, null, [0, 1, 2], [dailyAlert], false, '3604');
+    expect(split.busLines).toHaveLength(1);
+    // Must use the OSRM road polyline (lon ~16.41), NOT straight rail coordinates (lon 16.0)
+    expect(split.busLines[0][1][0]).toBeCloseTo(16.41, 2);
+    expect(split.busBoardingPoints.map((p) => p.stopId)).toEqual(['s0', 's2']);
+    expect(split.highlightLines).toHaveLength(0);
+    expect(split.contextLines).toHaveLength(1);
   });
 });

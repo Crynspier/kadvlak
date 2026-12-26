@@ -98,6 +98,17 @@ export async function runAlertsAndRealtimeSync(
                     durationMin: sa.busDurationMin ?? 0,
                   });
                 }
+                for (const sub of sa.dailyBusRoutes ?? []) {
+                  if (sub.corridorStopIds.length >= 2 && sub.busRouteCoords.length >= 2) {
+                    const key = buildBusCorridorCacheKey(sub.corridorStopIds);
+                    existingCache.set(key, {
+                      coords: sub.busRouteCoords,
+                      ...(sub.busStopPoints ? { stopPoints: sub.busStopPoints } : {}),
+                      distanceKm: sub.busDistanceKm ?? 0,
+                      durationMin: sub.busDurationMin ?? 0,
+                    });
+                  }
+                }
               }
             }
           } catch {
@@ -243,8 +254,8 @@ export async function runAlertsAndRealtimeSync(
               JSON.stringify(a.corridorStopIds ?? []),
               JSON.stringify(a.corridorStopNames ?? []),
               JSON.stringify(a.busStopLocations ?? []),
-              a.busRouteCoords
-                ? serializeBusRouteForStorage(a.busRouteCoords, a.busStopPoints)
+              a.busRouteCoords || (a.dailyBusRoutes && a.dailyBusRoutes.length > 0)
+                ? serializeBusRouteForStorage(a.busRouteCoords, a.busStopPoints, a.dailyBusRoutes)
                 : null,
               a.busDistanceKm ?? null,
               a.busDurationMin ?? null,

@@ -773,6 +773,14 @@ export function computeTrainSnapshot(
       if (a.corridorStopIds && a.corridorStopIds.length >= 2) {
         return a.corridorStopIds.includes(stopIdA) && a.corridorStopIds.includes(stopIdB);
       }
+      if (a.dailyBusRoutes && a.dailyBusRoutes.length > 0) {
+        return a.dailyBusRoutes.some(
+          (sub) =>
+            (sub.trainNumbers.length === 0 || sub.trainNumbers.includes(trip.n)) &&
+            sub.corridorStopIds.includes(stopIdA) &&
+            sub.corridorStopIds.includes(stopIdB),
+        );
+      }
       return a.trainNumbers.includes(trip.n);
     });
 
@@ -839,8 +847,8 @@ export function computeTrainSnapshot(
           isCurrentlyBus = isEdgeBusReplaced(cur.stopId, next.stopId);
           let segPolyline: [number, number][] | null = null;
           for (const a of matchedAlerts) {
+            if (!isAlertReplacementBusForTrain(a, trip.n)) continue;
             if (
-              a.isReplacementBus &&
               a.busRouteCoords &&
               a.busRouteCoords.length >= 2 &&
               a.corridorStopIds &&
@@ -857,6 +865,29 @@ export function computeTrainSnapshot(
                 next.stopId,
                 a.busStopPoints,
               );
+              if (segPolyline) break;
+            }
+            if (a.dailyBusRoutes && a.dailyBusRoutes.length > 0) {
+              for (const sub of a.dailyBusRoutes) {
+                if (
+                  (sub.trainNumbers.length === 0 || sub.trainNumbers.includes(trip.n)) &&
+                  sub.busRouteCoords.length >= 2 &&
+                  sub.corridorStopIds.includes(cur.stopId) &&
+                  sub.corridorStopIds.includes(next.stopId)
+                ) {
+                  segPolyline = sliceBusRoadBetweenStops(
+                    sub.busRouteCoords,
+                    cur.lat,
+                    cur.lon,
+                    next.lat,
+                    next.lon,
+                    cur.stopId,
+                    next.stopId,
+                    sub.busStopPoints,
+                  );
+                  if (segPolyline) break;
+                }
+              }
               if (segPolyline) break;
             }
           }

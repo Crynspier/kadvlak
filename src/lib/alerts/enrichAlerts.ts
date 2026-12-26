@@ -83,7 +83,7 @@ export function buildBusCorridorCacheKey(
     busStopLocations && busStopLocations.length > 0
       ? `|${shortHash(busStopLocations.join('\n'))}`
       : '';
-  return `v3:${corridorStopIds.join('>')}${notesSig}`;
+  return `v4:${corridorStopIds.join('>')}${notesSig}`;
 }
 
 /**
@@ -215,10 +215,12 @@ export function stripNonStationSpurs(
     changed = false;
     passes++;
     for (let i = 0; i < out.length - 2; i++) {
-      const maxLook = Math.min(out.length - 1, i + 40);
+      const maxLook = Math.min(out.length - 1, i + 60);
       for (let j = maxLook; j >= i + 2; j--) {
         const d = haversineKm(out[i][1], out[i][0], out[j][1], out[j][0]);
-        if (d < 0.14) {
+        // Only strip genuine out-and-back U-turn spurs where the road returns within 45 m of itself;
+        // never chop normal curves, intersections, or 90-degree street corners!
+        if (d < 0.045) {
           let pathLen = 0;
           let visitsForecourt = false;
           for (let k = i + 1; k <= j; k++) {
@@ -232,8 +234,10 @@ export function stripNonStationSpurs(
               }
             }
           }
-          if (pathLen < 3.5 && !visitsForecourt) {
-            out.splice(i + 1, j - i);
+          // Require pathLen >= 4x direct gap (and >= 200 m) to prove a real out-and-back spur,
+          // and keep vertex `j` (`j - i - 1` removed) so the road reconnects cleanly at the junction.
+          if (pathLen >= Math.max(0.2, d * 4.0) && pathLen < 3.5 && !visitsForecourt) {
+            out.splice(i + 1, j - i - 1);
             changed = true;
             break;
           }

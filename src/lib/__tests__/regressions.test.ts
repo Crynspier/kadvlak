@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { isAlertUpcomingOnDate } from '../alerts/alertMatcher';
+import { stripNonStationSpurs } from '../alerts/enrichAlerts';
 import { mergeLiveState } from '../realtime/liveMerge';
 import { addDaysToDateStr, parseDateStr } from '../transit/calendar';
 import { splitRailAndBusForSlice } from '../transit/geometry';
@@ -210,5 +211,33 @@ describe('regressions', () => {
     expect(split.busBoardingPoints.map((p) => p.stopId)).toEqual(['s0', 's2']);
     expect(split.highlightLines).toHaveLength(0);
     expect(split.contextLines).toHaveLength(1);
+  });
+
+  it('stripNonStationSpurs preserves 90-degree street corners while still stripping dead-end U-turn spurs', () => {
+    // Normal L-shaped 90-degree street corner (~90 m per leg, diagonal ~127 m < 140 m)
+    const corner: [number, number][] = [
+      [16.346, 46.305],
+      [16.346, 46.3046],
+      [16.346, 46.3042],
+      [16.3466, 46.3042],
+      [16.3472, 46.3042],
+    ];
+    expect(stripNonStationSpurs(corner, [])).toEqual(corner);
+
+    // Real 350 m dead-end U-turn spur off a road (goes out 175 m north and comes right back)
+    const spur: [number, number][] = [
+      [16.340, 46.300],
+      [16.341, 46.300],
+      [16.341, 46.3008],
+      [16.341, 46.3016],
+      [16.3411, 46.3008],
+      [16.3411, 46.300],
+      [16.342, 46.300],
+    ];
+    const cleaned = stripNonStationSpurs(spur, []);
+    expect(cleaned.length).toBeLessThan(spur.length);
+    // Must keep the road endpoints intact
+    expect(cleaned[0]).toEqual(spur[0]);
+    expect(cleaned[cleaned.length - 1]).toEqual(spur[spur.length - 1]);
   });
 });

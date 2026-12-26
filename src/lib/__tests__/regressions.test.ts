@@ -129,7 +129,7 @@ describe('regressions', () => {
     expect(res.map((j) => j.id)).toEqual(['786@156']);
   });
 
-  it('does not route Našice → Varaždin backwards via Osijek back through Našice', () => {
+  it('eliminates Našice → Varaždin origin backtrack and Vrbovec transfer overshoot on the 10:23 safe fallback', () => {
     const real = JSON.parse(
       fs.readFileSync(path.resolve('public/data/schedule.json'), 'utf8'),
     ) as ScheduleBundle;
@@ -147,5 +147,12 @@ describe('regressions', () => {
         expect(j.legs[i].stopSliceIndices).not.toContain(fromIdx);
       }
     }
+    const dep1023 = res.filter((j) => j.depMin === 10 * 60 + 23);
+    expect(dep1023.map((j) => j.arrMin)).toEqual([15 * 60 + 43, 17 * 60 + 47]);
+    // Slower fallback must transfer cleanly at Gradec (19m safe), never overshoot to Vrbovec (4m risky)
+    const safeBackup = dep1023[1];
+    expect(safeBackup.transfers.every((t) => t.scheduledWaitMin >= 6)).toBe(true);
+    expect(safeBackup.transfers.some((t) => t.stationName === 'Gradec')).toBe(true);
+    expect(safeBackup.transfers.some((t) => t.stationName === 'Vrbovec')).toBe(false);
   });
 });

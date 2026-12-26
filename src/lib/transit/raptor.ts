@@ -32,8 +32,10 @@ export interface RouteSearchOptions {
   simulatedFirstLegDelayMin?: number;
 }
 
-/** Below this scheduled wait a connection is a gamble: keep offering it, but never let it hide a catchable one. */
+/** Below this scheduled wait a connection is a gamble: keep offering it, but never let it hide a genuinely non-risky one. */
 export const CATCHABLE_TRANSFER_MIN = 3;
+/** Minimum transfer buffer (aligned with `evaluateTransferRisk`: > 5 min is no longer `risky`) for a slower fallback option. */
+const COMFORTABLE_FALLBACK_TRANSFER_MIN = 6;
 
 const RAIL_TORTUOSITY_FACTOR = 1.18;
 
@@ -273,7 +275,7 @@ export function findJourneys(
             }
           }
 
-          // Check if we can board (or re-board earlier) at this stop from round k-1
+          // Check if we can board (or re-board at a better transfer stop) from round k-1
           const prevRoundArr = bestArr[k - 1][stopIdx];
           if (prevRoundArr < 1e9 && pos < trip.s.length - 1) {
             const dep = trip.d[pos] + shiftMin;
@@ -281,7 +283,12 @@ export function findJourneys(
             // Avoid absurd 6h+ waits at intermediate stations
             const maxBoardTime = k === 1 ? waveDepMin + 2 : prevRoundArr + 240;
             if (dep >= minBoardTime && dep <= maxBoardTime) {
-              if (boardedPos === -1 || dep < trip.d[boardedPos] + shiftMin) {
+              // Prefer a later boarding stop along this trip when the incoming leg arrived there
+              // EARLIER than at the previous candidate stop (eliminates transfer overshoot/backtrack
+              // such as riding past Gradec to Vrbovec for a 4m sprint instead of 19m at Gradec).
+              const eliminatesOvershoot =
+                boardedStop !== -1 && prevRoundArr < bestArr[k - 1][boardedStop];
+              if (boardedPos === -1 || dep < trip.d[boardedPos] + shiftMin || eliminatesOvershoot) {
                 boardedPos = pos;
                 boardedStop = stopIdx;
               }
@@ -323,6 +330,10 @@ export function findJourneys(
   // 3. Collect candidates across all origin departure waves
   const isGamble = (chain: Backpointer[]): boolean =>
     chain.some((bp, i) => i > 0 && bp.depMin - chain[i - 1].arrMin < CATCHABLE_TRANSFER_MIN);
+  const isRiskyChain = (chain: Backpointer[]): boolean =>
+    chain.some(
+      (bp, i) => i > 0 && bp.depMin - chain[i - 1].arrMin < COMFORTABLE_FALLBACK_TRANSFER_MIN,
+    );
 
   const hasBacktrackLoop = (chain: Backpointer[]): boolean => {
     if (chain.length <= 1) return false;
@@ -344,10 +355,10 @@ export function findJourneys(
   const uniqueBySig = new Map<string, Backpointer[]>();
   for (const waveDep of sortedWaveDeps) {
     const chains = runSingleWave(waveDep, minTransferMin);
-    // Earliest-arrival search keeps one label per stop, so a 0-minute transfer can erase the next catchable train.
-    // Re-run with a catchable buffer only when that actually happened on this wave.
-    if (minTransferMin < CATCHABLE_TRANSFER_MIN && chains.some(isGamble)) {
-      chains.push(...runSingleWave(waveDep, CATCHABLE_TRANSFER_MIN));
+    // Earliest-arrival search keeps one label per stop, so a 0-2 min gamble transfer can erase a
+    // genuinely comfortable (>5 min) alternative. Re-run with a non-risky buffer only when that happens.
+    if (minTransferMin < COMFORTABLE_FALLBACK_TRANSFER_MIN && chains.some(isGamble)) {
+      chains.push(...runSingleWave(waveDep, COMFORTABLE_FALLBACK_TRANSFER_MIN));
     }
     for (const chain of chains) {
       if (hasBacktrackLoop(chain)) continue;
@@ -372,11 +383,12 @@ export function findJourneys(
   for (const cand of rawChains) {
     const cDep = cand[0].depMin;
     const cArr = cand[cand.length - 1].arrMin;
-    const cGamble = isGamble(cand);
+    const cRisky = isRiskyChain(cand);
     let dominated = false;
     for (const other of rawChains) {
       if (other === cand) continue;
-      if (!cGamble && isGamble(other)) continue;
+      // Only allow a slower fallback to survive a gamble connection when the fallback itself is NOT risky
+      if (!cRisky && isGamble(other)) continue;
       const oDep = other[0].depMin;
       const oArr = other[other.length - 1].arrMin;
       // Another itinerary departs at or after us, arrives at or before us, and doesn't require more transfers

@@ -339,6 +339,8 @@ export interface TransferInfo {
   risk: TransferRiskLevel;
   incomingDelayMin: number;
   affectedByBus: boolean;
+  /** True when the outgoing train dwells >=3m at a branch junction specifically across the incoming train's arrival */
+  isTimedConnection?: boolean;
 }
 
 export interface JourneyOption {

@@ -32,10 +32,20 @@ export interface RouteSearchOptions {
   simulatedFirstLegDelayMin?: number;
 }
 
-/** Below this scheduled wait a connection is a gamble: keep offering it, but never let it hide a genuinely non-risky one. */
-export const CATCHABLE_TRANSFER_MIN = 3;
+/** Below this scheduled wait a connection is missed/impossible (<2 min): keep offering it, but never let it hide a genuinely non-risky one. */
+export const CATCHABLE_TRANSFER_MIN = 2;
 /** Minimum transfer buffer (aligned with `evaluateTransferRisk`: > 5 min is no longer `risky`) for a slower fallback option. */
 const COMFORTABLE_FALLBACK_TRANSFER_MIN = 6;
+
+const MAJOR_HUB_EXCLUDE_TIMED = new Set([
+  'zagreb glavni kolodvor',
+  'zagreb zapadni kolodvor',
+  'sesvete',
+  'maksimir',
+  'zaprešić',
+  'dugo selo',
+  'vinkovci',
+]);
 
 const RAIL_TORTUOSITY_FACTOR = 1.18;
 
@@ -82,9 +92,13 @@ export function evaluateTransferRisk(
   scheduledWaitMin: number,
   incomingDelayMin: number,
   affectedByBus: boolean,
+  isTimedConnection = false,
 ): TransferRiskLevel {
   const effectiveWait = scheduledWaitMin - incomingDelayMin;
   if (effectiveWait < 2) return 'missed';
+  if (isTimedConnection && !affectedByBus && incomingDelayMin <= 0 && effectiveWait <= 5) {
+    return 'tight';
+  }
   if (effectiveWait <= 5 || (affectedByBus && effectiveWait < 12)) return 'risky';
   if (effectiveWait <= 14 || (affectedByBus && effectiveWait < 25)) return 'tight';
   return 'safe';
@@ -465,11 +479,41 @@ export function findJourneys(
     for (let i = 0; i < legs.length - 1; i++) {
       const prevLeg = legs[i];
       const nextLeg = legs[i + 1];
+      const prevBp = chain[i];
+      const nextBp = chain[i + 1];
+      const prevTrip = bundle.trips[prevBp.tripIdx];
+      const nextTrip = bundle.trips[nextBp.tripIdx];
       const scheduledWaitMin = nextLeg.depMin - prevLeg.arrMin;
       const incomingDelayMin = prevLeg.estimatedDelayMin;
       const effectiveWaitMin = scheduledWaitMin - incomingDelayMin;
       const affectedByBus = prevLeg.hasReplacementBus || nextLeg.hasReplacementBus;
-      const risk = evaluateTransferRisk(scheduledWaitMin, incomingDelayMin, affectedByBus);
+
+      // Detect scheduled timed junction connections (e.g. Kloštar, Perković, Zabok):
+      // outgoing train dwells >=3 min at a non-urban junction across incoming train's arrival
+      // while coming from a distinct upstream branch.
+      const nextShiftMin = nextBp.depMin - nextTrip.d[nextBp.boardPos];
+      const outArrAtStation = nextTrip.a[nextBp.boardPos] + nextShiftMin;
+      const outDwellMin = nextBp.depMin - outArrAtStation;
+      const inPrevStop = prevBp.alightPos > 0 ? prevTrip.s[prevBp.alightPos - 1] : -1;
+      const outPrevStop = nextBp.boardPos > 0 ? nextTrip.s[nextBp.boardPos - 1] : -1;
+      const isMajorHub = MAJOR_HUB_EXCLUDE_TIMED.has(
+        prevLeg.toStopName.trim().toLowerCase().replace(/\s+/g, ' '),
+      );
+      const isTimedConnection =
+        !isMajorHub &&
+        outDwellMin >= 3 &&
+        prevBp.arrMin >= outArrAtStation - 1 &&
+        prevBp.arrMin <= nextBp.depMin - 1 &&
+        inPrevStop >= 0 &&
+        outPrevStop >= 0 &&
+        inPrevStop !== outPrevStop;
+
+      const risk = evaluateTransferRisk(
+        scheduledWaitMin,
+        incomingDelayMin,
+        affectedByBus,
+        isTimedConnection,
+      );
       if (worstRisk === null || RISK_ORDER[risk] > RISK_ORDER[worstRisk]) {
         worstRisk = risk;
       }
@@ -481,6 +525,7 @@ export function findJourneys(
         risk,
         incomingDelayMin,
         affectedByBus,
+        ...(isTimedConnection ? { isTimedConnection: true } : {}),
       });
     }
 

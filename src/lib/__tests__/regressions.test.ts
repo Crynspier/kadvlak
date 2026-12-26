@@ -129,7 +129,7 @@ describe('regressions', () => {
     expect(res.map((j) => j.id)).toEqual(['786@156']);
   });
 
-  it('eliminates Našice → Varaždin origin backtrack and Vrbovec transfer overshoot on the 10:23 safe fallback', () => {
+  it('eliminates Našice → Varaždin origin backtrack and treats Kloštar 13:55→13:57 as a timed junction connection without a 2h duplicate', () => {
     const real = JSON.parse(
       fs.readFileSync(path.resolve('public/data/schedule.json'), 'utf8'),
     ) as ScheduleBundle;
@@ -148,11 +148,10 @@ describe('regressions', () => {
       }
     }
     const dep1023 = res.filter((j) => j.depMin === 10 * 60 + 23);
-    expect(dep1023.map((j) => j.arrMin)).toEqual([15 * 60 + 43, 17 * 60 + 47]);
-    // Slower fallback must transfer cleanly at Gradec (19m safe), never overshoot to Vrbovec (4m risky)
-    const safeBackup = dep1023[1];
-    expect(safeBackup.transfers.every((t) => t.scheduledWaitMin >= 6)).toBe(true);
-    expect(safeBackup.transfers.some((t) => t.stationName === 'Gradec')).toBe(true);
-    expect(safeBackup.transfers.some((t) => t.stationName === 'Vrbovec')).toBe(false);
+    expect(dep1023).toHaveLength(1);
+    expect(dep1023[0].arrMin).toBe(15 * 60 + 43);
+    const klostarTransfer = dep1023[0].transfers.find((t) => t.stationName === 'Kloštar');
+    expect(klostarTransfer?.isTimedConnection).toBe(true);
+    expect(klostarTransfer?.risk).toBe('tight');
   });
 });

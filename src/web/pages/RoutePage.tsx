@@ -392,7 +392,7 @@ export function RoutePage() {
         ...tr,
         incomingDelayMin: Math.max(0, netDelay),
         effectiveWaitMin: liveEffWait,
-        risk: evaluateTransferRisk(tr.scheduledWaitMin, netDelay, tr.affectedByBus),
+        risk: evaluateTransferRisk(tr.scheduledWaitMin, netDelay, tr.affectedByBus, tr.isTimedConnection),
       };
     });
 

@@ -35,7 +35,7 @@ export function TransferGauge({
   transfer: TransferInfo;
   compact?: boolean;
 }) {
-  const { t } = useApp();
+  const { t, lang } = useApp();
   const cfg = RISK_STYLE[transfer.risk];
   const Icon = cfg.icon;
 
@@ -82,6 +82,18 @@ export function TransferGauge({
         <Icon size={14} strokeWidth={2} className="shrink-0" aria-hidden="true" />
         <span className="font-semibold">{riskLabel}</span>
         <span className="text-[var(--fg)] truncate">· {transfer.stationName}</span>
+        {transfer.isTimedConnection && (
+          <span
+            className="text-[11px] font-medium px-1.5 py-0.5 rounded bg-[var(--bg)]/60 text-[var(--fg-muted)] shrink-0"
+            title={
+              lang === 'hr'
+                ? 'Vlak u polasku po voznom redu stoji u ovom čvorištu za dolazak priključnog vlaka'
+                : 'Outgoing train dwells at this junction across the arriving train’s scheduled arrival'
+            }
+          >
+            {lang === 'hr' ? 'čvorišna veza' : 'timed junction'}
+          </span>
+        )}
       </div>
 
       <div className="flex items-center gap-2.5 shrink-0">

@@ -98,6 +98,9 @@ describe('regressions', () => {
     expect(mapHtml).toContain('<link rel="canonical" href="https://kadvlak.pages.dev/karta" />');
     expect(mapHtml).toContain('<meta property="og:url" content="https://kadvlak.pages.dev/karta" />');
     expect(mapHtml).toContain('<title>Karta vlakova uživo · Kadvlak</title>');
+    expect(mapHtml).not.toContain('id="ld-website"');
+    expect(shell).toContain('id="ld-website"');
+    expect(shell).not.toContain('"kadvlak.pages.dev"');
 
     const routeHtml = rewriteSpaHtmlMeta(
       shell,

@@ -394,6 +394,11 @@ export function HomePage() {
 
   return (
     <main className="container-shell py-5 sm:py-6 flex flex-col gap-5">
+      <h1 className="sr-only">
+        {lang === 'hr'
+          ? 'Kadvlak: HŽPP vozni red i vlakovi uživo'
+          : 'Kadvlak: HŽPP timetable and live trains'}
+      </h1>
       {/* Pinned Commuter Favorites Bar (1-tap access with live departures & instant return swap) */}
       {favorites.length > 0 && (
         <section
@@ -917,7 +922,7 @@ export function HomePage() {
         <div className="flex flex-col gap-2.5">
           <div className="flex items-baseline justify-between gap-2">
             <div className="flex items-baseline gap-2 min-w-0">
-              <h1 className="text-base font-bold text-[var(--fg)] shrink-0">{t.nearbyMapTitle}</h1>
+              <h2 className="text-base font-bold text-[var(--fg)] shrink-0">{t.nearbyMapTitle}</h2>
               <span className="mono text-xs text-[var(--fg-muted)] truncate">
                 {activeTrains.length} {lang === 'hr' ? 'aktivnih' : 'active'}
               </span>

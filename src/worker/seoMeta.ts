@@ -193,5 +193,10 @@ export function rewriteSpaHtmlMeta(html: string, requestUrl: URL): string {
     );
   }
 
+  // Per Google Site Names guidance, WebSite JSON-LD belongs strictly on the homepage (`/`).
+  if (meta.canonical !== `${CANONICAL_ORIGIN}/`) {
+    out = out.replace(/\s*<script\s+id="ld-website"[^>]*>[\s\S]*?<\/script>/i, '');
+  }
+
   return out;
 }

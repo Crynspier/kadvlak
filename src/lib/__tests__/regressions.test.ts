@@ -3,6 +3,8 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { isAlertUpcomingOnDate } from '../alerts/alertMatcher';
 import { stripNonStationSpurs } from '../alerts/enrichAlerts';
+import { decodeHzppComposition } from '../realtime/composition';
+import { resolveGtfsRtEntitiesToTelemetry } from '../realtime/gtfsRtProtobuf';
 import { mergeLiveState } from '../realtime/liveMerge';
 import { addDaysToDateStr, describeTrainAmenities, parseDateStr } from '../transit/calendar';
 import { splitRailAndBusForSlice } from '../transit/geometry';
@@ -366,5 +368,39 @@ describe('regressions', () => {
         }
       }
     }
+  });
+
+  it('prefers Baguette GTFS-RT vehicleId with 12-digit UIC EVN numbers over bare vehicleLabel', () => {
+    const b = bundle([trip('210', [0, 1], [500, 560], [500, 560])]);
+    b.trips[0].id = 'i-tr163';
+    const telemetry = resolveGtfsRtEntitiesToTelemetry(
+      [
+        {
+          id: '20261228_08:17_hzpp_i-tr163_4',
+          tripId: 'i-tr163_4',
+          startDate: '20261228',
+          delaySec: 120,
+          stopUpdates: [],
+          vehicleId:
+            '917811420095,1142-009;617939900040,ABeelmt;517920700773,Bl;617820700756,Bee',
+          vehicleLabel: '1142-009, ABeelmt, Bl, Bee',
+          lat: null,
+          lon: null,
+          vehicleStopId: null,
+        },
+      ],
+      b,
+    );
+    const comp = telemetry['210']?.composition;
+    expect(comp?.unitCode).toBe('1142-009');
+    expect(comp?.coachCount).toBe(3);
+    expect(comp?.units?.map((u) => u.uicCode)).toEqual([
+      '9178 1142 009-5',
+      '6179 3990 004-0',
+      '5179 2070 077-3',
+      '6178 2070 075-6',
+    ]);
+    // Direct decoder check too
+    expect(decodeHzppComposition(comp?.rawLabel)?.units?.[0]?.uicCode).toBe('9178 1142 009-5');
   });
 });

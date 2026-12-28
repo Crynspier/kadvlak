@@ -420,7 +420,13 @@ export function resolveGtfsRtEntitiesToTelemetry(
       });
     }
 
-    const composition = decodeHzppComposition(ent.vehicleLabel || ent.vehicleId);
+    // Prefer `vehicleId` when it carries full 12-digit UIC EVN codes alongside coach labels
+    // (e.g. "917811420095,1142-009;617939900040,ABeelmt;..."), falling back to `vehicleLabel`.
+    const rawCompLabel =
+      ent.vehicleId && /\b\d{12}\b/.test(ent.vehicleId)
+        ? ent.vehicleId
+        : ent.vehicleLabel || ent.vehicleId;
+    const composition = decodeHzppComposition(rawCompLabel);
     const hasGps =
       typeof ent.lat === 'number' &&
       typeof ent.lon === 'number' &&

@@ -374,7 +374,7 @@ export function MapPage() {
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs py-1.5 border-y border-[var(--border)]">
           <span className="inline-flex items-center gap-1.5 font-medium text-[var(--fg)]">
             <span
-              className={`w-1.5 h-1.5 rounded-full bg-[var(--status-ok)] ${
+              className={`w-1.5 h-1.5 rounded-full bg-[var(--status-ok)] text-[var(--status-ok)] ${
                 filterCounts.confirmed > 0 ? 'live-dot-pulse' : ''
               }`}
               aria-hidden="true"

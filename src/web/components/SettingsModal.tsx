@@ -3,12 +3,15 @@ import { createPortal } from 'react-dom';
 import { Link } from 'react-router-dom';
 import {
   Check,
+  Contrast,
+  Eye,
   Globe,
   Monitor,
   Moon,
   SlidersHorizontal,
   Sparkles,
   Sun,
+  Type,
   Vibrate,
   Wind,
   X,
@@ -88,6 +91,12 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
     setReducedMotion,
     glassEnabled,
     setGlassEnabled,
+    colorblindMode,
+    setColorblindMode,
+    highContrast,
+    setHighContrast,
+    largeText,
+    setLargeText,
   } = useApp();
 
   useEffect(() => {
@@ -329,7 +338,57 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
             </div>
           </section>
 
-          {/* 4. Tactile & Visual Preferences */}
+          {/* 4. Accessibility (Colorblind, High Contrast, Large Text) */}
+          <section className="flex flex-col gap-2">
+            <span className="text-xs font-semibold text-[var(--fg-muted)]">
+              {isHr ? 'Pristupačnost i čitljivost' : 'Accessibility & readability'}
+            </span>
+            <div className="flex flex-col gap-2">
+              {renderToggleRow({
+                id: 'colorblind',
+                icon: Eye,
+                title: isHr ? 'Prilagođene boje (daltonizam)' : 'Colorblind-safe palette',
+                desc: isHr
+                  ? 'Okabe-Ito skala (plava / zlatna / magenta) na karti, kašnjenjima i presjedanjima.'
+                  : 'Okabe-Ito scale (blue / gold / magenta) for map pins, delays, and transfer gauges.',
+                checked: colorblindMode,
+                onToggle: () => {
+                  triggerHaptic(6);
+                  setColorblindMode(!colorblindMode);
+                },
+              })}
+
+              {renderToggleRow({
+                id: 'high-contrast',
+                icon: Contrast,
+                title: isHr ? 'Visoki kontrast' : 'High contrast',
+                desc: isHr
+                  ? 'Jači rubovi i maksimalan kontrast za slabovidnost i čitanje na suncu.'
+                  : 'Stronger borders and AAA contrast for low vision and bright sunlight.',
+                checked: highContrast,
+                onToggle: () => {
+                  triggerHaptic(6);
+                  setHighContrast(!highContrast);
+                },
+              })}
+
+              {renderToggleRow({
+                id: 'large-text',
+                icon: Type,
+                title: isHr ? 'Veći tekst' : 'Larger text',
+                desc: isHr
+                  ? 'Povećava osnovnu veličinu slova radi lakšeg čitanja u vožnji.'
+                  : 'Increases base font scale for easier reading on the move.',
+                checked: largeText,
+                onToggle: () => {
+                  triggerHaptic(6);
+                  setLargeText(!largeText);
+                },
+              })}
+            </div>
+          </section>
+
+          {/* 5. Tactile & Visual Preferences */}
           <section className="flex flex-col gap-2">
             <span className="text-xs font-semibold text-[var(--fg-muted)]">
               {isHr ? 'Osjećaj i efekti' : 'Feel & visual effects'}

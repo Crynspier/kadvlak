@@ -46,6 +46,13 @@
     />
     <link
       rel="preload"
+      href="/fonts/hanken-grotesk-latin-ext.woff2"
+      as="font"
+      type="font/woff2"
+      crossorigin
+    />
+    <link
+      rel="preload"
       href="/fonts/chivo-mono-latin.woff2"
       as="font"
       type="font/woff2"
@@ -103,10 +110,16 @@
           var palette = localStorage.getItem('kadvlak-palette') || 'default';
           var glass = localStorage.getItem('kadvlak-glass') || 'on';
           var motion = localStorage.getItem('kadvlak-motion') || 'auto';
+          var cvd = localStorage.getItem('kadvlak-cvd') || 'off';
+          var contrast = localStorage.getItem('kadvlak-contrast') || 'normal';
+          var textSize = localStorage.getItem('kadvlak-text-size') || 'normal';
           document.documentElement.setAttribute('data-theme', resolved);
           if (palette !== 'default') document.documentElement.setAttribute('data-palette', palette);
           if (glass === 'off') document.documentElement.setAttribute('data-glass', 'off');
           if (motion === 'reduced') document.documentElement.setAttribute('data-motion', 'reduced');
+          if (cvd === 'safe') document.documentElement.setAttribute('data-cvd', 'safe');
+          if (contrast === 'high') document.documentElement.setAttribute('data-contrast', 'high');
+          if (textSize === 'large') document.documentElement.setAttribute('data-text-size', 'large');
           var colors = {
             dark: { default: '#111214', oled: '#000000', amber: '#13110e', emerald: '#0f1415' },
             light: { default: '#F6F5F0', oled: '#FFFFFF', amber: '#F8F4EC', emerald: '#F3F7F5' }

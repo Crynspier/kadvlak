@@ -157,9 +157,15 @@ export function AboutPage() {
               </li>
               <li>
                 <strong className="text-[var(--fg)]">Stanje u prometu i zamjenski autobusi:</strong>{' '}
-                službene HŽPP obavijesti parsiraju se automatski, a cestovne dionice zamjenskih
-                autobusa crtaju se po javnim cestama (OSRM / OpenStreetMap) uz izdvojena mjesta
-                ukrcaja.
+                službene HŽPP radove i dnevne obavijesti sustav automatski raščlanjuje na izostale
+                i zamjenske vlakove, presjedanja te cestovne rute zamjenskih autobusa (OSRM /
+                OpenStreetMap) uz izdvojena mjesta ukrcaja.
+              </li>
+              <li>
+                <strong className="text-[var(--fg)]">Pristupačnost i lokalne postavke:</strong>{' '}
+                u izborniku Postavki dostupne su teme boja, prilagođena paleta za daltonizam
+                (Okabe-Ito), visoki kontrast, veći tekst te isključivanje animacija, blur efekta i
+                vibracije — sve spremljeno isključivo lokalno bez korisničkog računa.
               </li>
             </>
           ) : (
@@ -191,8 +197,14 @@ export function AboutPage() {
               </li>
               <li>
                 <strong className="text-[var(--fg)]">Disruptions &amp; replacement buses:</strong>{' '}
-                official HŽPP notices are structured automatically with OSRM road routes and
-                extracted bus pickup points.
+                official HŽPP works and daily notices are automatically parsed into cancelled and
+                replacement trains, bus transfers, OSRM road routes, and extracted pickup points.
+              </li>
+              <li>
+                <strong className="text-[var(--fg)]">Accessibility &amp; local preferences:</strong>{' '}
+                Settings includes theme palettes, an Okabe-Ito colorblind-safe mode, high contrast,
+                larger text, and toggles for animations, glass blur, and haptics — all stored
+                locally with no account required.
               </li>
             </>
           )}

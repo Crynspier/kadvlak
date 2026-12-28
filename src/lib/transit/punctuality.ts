@@ -48,7 +48,47 @@ export interface PunctualityPalette {
   unconfirmedPassed: string;
 }
 
-export function getPunctualityPalette(isDark: boolean): PunctualityPalette {
+export function isColorblindModeActive(): boolean {
+  const doc = (
+    globalThis as {
+      document?: { documentElement?: { getAttribute?: (name: string) => string | null } };
+    }
+  ).document;
+  return doc?.documentElement?.getAttribute?.('data-cvd') === 'safe';
+}
+
+/**
+ * Returns semantic punctuality colors.
+ * When `colorblind` is active (or `<html data-cvd="safe">`), uses the scientifically validated
+ * Okabe-Ito blue/gold/vermilion/magenta scale so on-time vs delayed vs bus remain clearly
+ * distinguishable across deuteranopia, protanopia, and tritanopia.
+ */
+export function getPunctualityPalette(isDark: boolean, colorblind?: boolean): PunctualityPalette {
+  const useCvd = colorblind ?? isColorblindModeActive();
+  if (useCvd) {
+    return isDark
+      ? {
+          bus: '#F0E442',
+          early: '#56B4E9',
+          on_time: '#009E73',
+          minor_delay: '#E69F00',
+          moderate_delay: '#D55E00',
+          severe_delay: '#CC79A7',
+          estimated: '#56B4E9',
+          unconfirmedPassed: '#64748B',
+        }
+      : {
+          bus: '#B45309',
+          early: '#0072B2',
+          on_time: '#0072B2',
+          minor_delay: '#C27803',
+          moderate_delay: '#C84B00',
+          severe_delay: '#9B2C78',
+          estimated: '#1D4ED8',
+          unconfirmedPassed: '#94A3B8',
+        };
+  }
+
   return isDark
     ? {
         bus: '#E5A00D',
@@ -72,8 +112,12 @@ export function getPunctualityPalette(isDark: boolean): PunctualityPalette {
       };
 }
 
-export function getPunctualityHex(tone: PunctualityTone, isDark: boolean): string {
-  return getPunctualityPalette(isDark)[tone];
+export function getPunctualityHex(
+  tone: PunctualityTone,
+  isDark: boolean,
+  colorblind?: boolean,
+): string {
+  return getPunctualityPalette(isDark, colorblind)[tone];
 }
 
 export function formatPunctualityText(

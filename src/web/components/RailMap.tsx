@@ -1139,6 +1139,17 @@ export function RailMap({
   };
 
   const [webglFailed, setWebglFailed] = useState(false);
+  const [cvdSafe, setCvdSafe] = useState<boolean>(() =>
+    typeof document !== 'undefined' && document.documentElement.getAttribute('data-cvd') === 'safe',
+  );
+  useEffect(() => {
+    if (typeof document === 'undefined' || typeof MutationObserver === 'undefined') return;
+    const obs = new MutationObserver(() => {
+      setCvdSafe(document.documentElement.getAttribute('data-cvd') === 'safe');
+    });
+    obs.observe(document.documentElement, { attributes: true, attributeFilter: ['data-cvd'] });
+    return () => obs.disconnect();
+  }, []);
 
   // Track whether the map container is visible in the viewport so off-screen maps burn 0% GPU
   useEffect(() => {
@@ -1499,7 +1510,7 @@ export function RailMap({
       mapRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [theme]);
+  }, [theme, cvdSafe]);
 
   // Granular per-source GeoJSON updates: 1-second train motion ONLY touches `active-trains`
   // instead of re-uploading and re-tiling the 22,000-vertex rail network every second!

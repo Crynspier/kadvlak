@@ -24,11 +24,22 @@ export function PrivacyPage() {
 
   const handleClearLocalData = () => {
     try {
-      localStorage.removeItem('kadvlak-recent-v1');
-      localStorage.removeItem('kadvlak-favorites-v1');
-      localStorage.removeItem('kadvlak-triplog-v1');
-      localStorage.removeItem('kadvlak-theme');
-      localStorage.removeItem('kadvlak-lang');
+      const keys = [
+        'kadvlak-recent-v1',
+        'kadvlak-favorites-v1',
+        'kadvlak-triplog-v1',
+        'kadvlak-theme',
+        'kadvlak-theme-mode',
+        'kadvlak-palette',
+        'kadvlak-glass',
+        'kadvlak-motion',
+        'kadvlak-haptics-v1',
+        'kadvlak-cvd',
+        'kadvlak-contrast',
+        'kadvlak-text-size',
+        'kadvlak-lang',
+      ];
+      for (const k of keys) localStorage.removeItem(k);
       setCleared(true);
       window.setTimeout(() => {
         window.location.reload();
@@ -127,8 +138,22 @@ export function PrivacyPage() {
         </p>
         <ul className="m-0 pl-5 flex flex-col gap-1.5 text-xs sm:text-sm text-[var(--fg-muted)] leading-relaxed">
           <li>
-            <code className="mono text-[var(--fg)]">kadvlak-theme</code>:{' '}
-            {isHr ? 'odabir tamnog ili svijetlog prikaza.' : 'dark or light theme preference.'}
+            <code className="mono text-[var(--fg)]">kadvlak-theme-mode</code>,{' '}
+            <code className="mono text-[var(--fg)]">kadvlak-palette</code>:{' '}
+            {isHr
+              ? 'odabir tamnog/svijetlog/sustavskog prikaza i varijacije teme boja.'
+              : 'dark/light/system mode and color theme palette preference.'}
+          </li>
+          <li>
+            <code className="mono text-[var(--fg)]">kadvlak-cvd</code>,{' '}
+            <code className="mono text-[var(--fg)]">kadvlak-contrast</code>,{' '}
+            <code className="mono text-[var(--fg)]">kadvlak-text-size</code>,{' '}
+            <code className="mono text-[var(--fg)]">kadvlak-motion</code>,{' '}
+            <code className="mono text-[var(--fg)]">kadvlak-glass</code>,{' '}
+            <code className="mono text-[var(--fg)]">kadvlak-haptics-v1</code>:{' '}
+            {isHr
+              ? 'lokalne postavke pristupačnosti (daltonizam, visoki kontrast, veći tekst, smanjene animacije), staklenog efekta i vibracije.'
+              : 'local accessibility preferences (colorblind palette, high contrast, larger text, reduced motion), glass blur, and haptics.'}
           </li>
           <li>
             <code className="mono text-[var(--fg)]">kadvlak-lang</code>:{' '}

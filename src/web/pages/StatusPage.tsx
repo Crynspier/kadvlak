@@ -1011,17 +1011,28 @@ export function StatusPage() {
                     const allowedTrainSet = new Set(alert.trainNumbers);
                     const renderLinkedBullet = (rawText: string) => {
                       const text = formatNoticeText(rawText);
-                      if (allowedTrainSet.size === 0) return text;
-                      const roles = classifyBulletTrainRoles(text, alert.trainNumbers);
-                      const tokenRe = /(?<![\d.:])\b(\d{3,5})\b(?![\d:]|\.\d)/g;
-                      const parts: Array<string | { tn: string; key: number }> = [];
+                      const roles =
+                        allowedTrainSet.size > 0
+                          ? classifyBulletTrainRoles(text, alert.trainNumbers)
+                          : new Map<string, InlineTrainRole>();
+                      const tokenRe =
+                        /\b([01]?\d|2[0-3]):([0-5]\d)\b|(?<![\d.:])\b(\d{3,5})\b(?![\d:]|\.\d)/g;
+                      const parts: Array<
+                        string | { kind: 'train'; value: string; key: number } | { kind: 'time'; value: string; key: number }
+                      > = [];
                       let lastIdx = 0;
                       let m: RegExpExecArray | null;
                       while ((m = tokenRe.exec(text)) !== null) {
-                        const tn = m[1];
-                        if (!allowedTrainSet.has(tn)) continue;
+                        if (m[1] !== undefined && m[2] !== undefined) {
+                          if (m.index > lastIdx) parts.push(text.slice(lastIdx, m.index));
+                          parts.push({ kind: 'time', value: m[0], key: m.index });
+                          lastIdx = m.index + m[0].length;
+                          continue;
+                        }
+                        const tn = m[3];
+                        if (!tn || !allowedTrainSet.has(tn)) continue;
                         if (m.index > lastIdx) parts.push(text.slice(lastIdx, m.index));
-                        parts.push({ tn, key: m.index });
+                        parts.push({ kind: 'train', value: tn, key: m.index });
                         lastIdx = m.index + tn.length;
                       }
                       if (parts.length === 0) return text;
@@ -1043,13 +1054,20 @@ export function StatusPage() {
                       return parts.map((p, i) =>
                         typeof p === 'string' ? (
                           <span key={i}>{p}</span>
+                        ) : p.kind === 'time' ? (
+                          <span
+                            key={`t-${p.key}`}
+                            className="mono font-medium text-[var(--fg)]"
+                          >
+                            {p.value}
+                          </span>
                         ) : (
                           <Link
-                            key={`${p.tn}-${p.key}`}
-                            to={`/vlak/${encodeURIComponent(p.tn)}`}
-                            className={`mono font-semibold hover:underline ${roleClass(roles.get(p.tn))}`}
+                            key={`${p.value}-${p.key}`}
+                            to={`/vlak/${encodeURIComponent(p.value)}`}
+                            className={`mono font-semibold hover:underline ${roleClass(roles.get(p.value))}`}
                           >
-                            {p.tn}
+                            {p.value}
                           </Link>
                         ),
                       );

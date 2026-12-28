@@ -179,7 +179,7 @@ export function TopBar() {
               className={`w-1.5 h-1.5 rounded-full shrink-0 ${
                 !isOffline && !isLiveStale && liveUpdatedAt ? 'live-dot-pulse' : ''
               }`}
-              style={{ backgroundColor: freshnessDotColor }}
+              style={{ backgroundColor: freshnessDotColor, color: freshnessDotColor }}
               aria-hidden="true"
             />
             <RefreshCw

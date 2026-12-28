@@ -103,6 +103,12 @@ interface AppContextValue {
   setReducedMotion: (reduced: boolean) => void;
   glassEnabled: boolean;
   setGlassEnabled: (enabled: boolean) => void;
+  colorblindMode: boolean;
+  setColorblindMode: (enabled: boolean) => void;
+  highContrast: boolean;
+  setHighContrast: (enabled: boolean) => void;
+  largeText: boolean;
+  setLargeText: (enabled: boolean) => void;
   schedule: ScheduleBundle | null;
   railNetwork: RailNetworkGeoJSON | null;
   railSegments: RailSegmentsMap | null;
@@ -147,6 +153,9 @@ const THEME_MODE_KEY = 'kadvlak-theme-mode';
 const PALETTE_KEY = 'kadvlak-palette';
 const GLASS_KEY = 'kadvlak-glass';
 const MOTION_KEY = 'kadvlak-motion';
+const CVD_KEY = 'kadvlak-cvd';
+const CONTRAST_KEY = 'kadvlak-contrast';
+const TEXT_SIZE_KEY = 'kadvlak-text-size';
 const LANG_KEY = 'kadvlak-lang';
 const REFRESH_COOLDOWN_SEC = 15;
 
@@ -211,6 +220,27 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       return localStorage.getItem(GLASS_KEY) !== 'off';
     } catch {
       return true;
+    }
+  });
+  const [colorblindMode, setColorblindModeState] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(CVD_KEY) === 'safe';
+    } catch {
+      return false;
+    }
+  });
+  const [highContrast, setHighContrastState] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(CONTRAST_KEY) === 'high';
+    } catch {
+      return false;
+    }
+  });
+  const [largeText, setLargeTextState] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(TEXT_SIZE_KEY) === 'large';
+    } catch {
+      return false;
     }
   });
 
@@ -354,6 +384,33 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  const setColorblindMode = useCallback((enabled: boolean) => {
+    setColorblindModeState(enabled);
+    try {
+      localStorage.setItem(CVD_KEY, enabled ? 'safe' : 'off');
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const setHighContrast = useCallback((enabled: boolean) => {
+    setHighContrastState(enabled);
+    try {
+      localStorage.setItem(CONTRAST_KEY, enabled ? 'high' : 'normal');
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const setLargeText = useCallback((enabled: boolean) => {
+    setLargeTextState(enabled);
+    try {
+      localStorage.setItem(TEXT_SIZE_KEY, enabled ? 'large' : 'normal');
+    } catch {
+      // ignore
+    }
+  }, []);
+
   useEffect(() => {
     if (typeof window === 'undefined' || !window.matchMedia) return;
     const mq = window.matchMedia('(prefers-color-scheme: light)');
@@ -371,10 +428,25 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     else root.setAttribute('data-glass', 'off');
     if (reducedMotion) root.setAttribute('data-motion', 'reduced');
     else root.removeAttribute('data-motion');
+    if (colorblindMode) root.setAttribute('data-cvd', 'safe');
+    else root.removeAttribute('data-cvd');
+    if (highContrast) root.setAttribute('data-contrast', 'high');
+    else root.removeAttribute('data-contrast');
+    if (largeText) root.setAttribute('data-text-size', 'large');
+    else root.removeAttribute('data-text-size');
     root.lang = lang;
     const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute('content', THEME_META_COLORS[theme][palette]);
-  }, [theme, palette, glassEnabled, reducedMotion, lang]);
+    if (meta) {
+      meta.setAttribute(
+        'content',
+        highContrast
+          ? theme === 'light'
+            ? '#FFFFFF'
+            : '#000000'
+          : THEME_META_COLORS[theme][palette],
+      );
+    }
+  }, [theme, palette, glassEnabled, reducedMotion, colorblindMode, highContrast, largeText, lang]);
 
   // Online/offline listeners
   useEffect(() => {
@@ -904,6 +976,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setReducedMotion,
     glassEnabled,
     setGlassEnabled,
+    colorblindMode,
+    setColorblindMode,
+    highContrast,
+    setHighContrast,
+    largeText,
+    setLargeText,
     schedule,
     railNetwork,
     railSegments,

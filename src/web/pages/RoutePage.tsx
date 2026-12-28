@@ -655,7 +655,7 @@ export function RoutePage() {
                   </div>
 
                   <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-[var(--fg-muted)] pl-6">
-                    {leg.lowFloor && (
+                    {leg.lowFloor ? (
                       <span
                         title={
                           lang === 'hr'
@@ -667,13 +667,23 @@ export function RoutePage() {
                         <TrainFront size={13} strokeWidth={1.75} aria-hidden="true" />
                         {t.lowFloorYes}
                       </span>
-                    )}
-                    {leg.bikesAllowed && (
+                    ) : leg.lowFloorStatus === 2 ? (
+                      <span className="inline-flex items-center gap-1 text-[var(--fg-subtle)]">
+                        <TrainFront size={13} strokeWidth={1.75} aria-hidden="true" />
+                        {t.lowFloorNo}
+                      </span>
+                    ) : null}
+                    {leg.bikesAllowed ? (
                       <span className="inline-flex items-center gap-1 text-[var(--fg)]">
                         <Bike size={13} strokeWidth={1.75} aria-hidden="true" />
                         {t.bikesYes}
                       </span>
-                    )}
+                    ) : leg.bikesStatus === 2 ? (
+                      <span className="inline-flex items-center gap-1 text-[var(--fg-subtle)]">
+                        <Bike size={13} strokeWidth={1.75} aria-hidden="true" />
+                        {t.bikesNo}
+                      </span>
+                    ) : null}
                     <Link
                       to={isSubSegment ? scopedTrainUrl : fullTrainUrl}
                       className="text-[var(--accent-text)] hover:underline font-medium"

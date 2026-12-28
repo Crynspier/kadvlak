@@ -1,4 +1,4 @@
-import type { CompactTrip, ScheduleBundle, TrainCategory } from './types';
+import type { CompactTrip, GtfsTriState, ScheduleBundle, TrainCategory } from './types';
 
 export interface ZagrebClock {
   dateStr: string;      // YYYY-MM-DD
@@ -189,6 +189,10 @@ export function classifyTrainCategory(trainNumber: string): TrainCategory {
 export interface TrainAmenitiesSummary {
   lowFloorConfirmed: boolean;
   bikesConfirmed: boolean;
+  /** GTFS 3-state flag: 0 = unknown, 1 = accessible/low-floor, 2 = explicitly not accessible */
+  lowFloorStatus: GtfsTriState;
+  /** GTFS 3-state flag: 0 = unknown, 1 = bicycles allowed, 2 = explicitly no bicycles */
+  bikesStatus: GtfsTriState;
   wifiStatus: 'typical_low_floor' | 'varies_fast' | 'unknown';
   outletsStatus: 'typical_low_floor' | 'select_compartments' | 'unknown';
 }
@@ -197,13 +201,17 @@ export function describeTrainAmenities(
   trip: CompactTrip,
   category: TrainCategory,
 ): TrainAmenitiesSummary {
-  const lowFloorConfirmed = trip.w === 1;
-  const bikesConfirmed = trip.b === 1;
+  const lowFloorStatus: GtfsTriState = trip.w === 1 ? 1 : trip.w === 2 ? 2 : 0;
+  const bikesStatus: GtfsTriState = trip.b === 1 ? 1 : trip.b === 2 ? 2 : 0;
+  const lowFloorConfirmed = lowFloorStatus === 1;
+  const bikesConfirmed = bikesStatus === 1;
 
   if (lowFloorConfirmed) {
     return {
       lowFloorConfirmed,
       bikesConfirmed,
+      lowFloorStatus,
+      bikesStatus,
       wifiStatus: 'typical_low_floor',
       outletsStatus: 'typical_low_floor',
     };
@@ -213,6 +221,8 @@ export function describeTrainAmenities(
     return {
       lowFloorConfirmed,
       bikesConfirmed,
+      lowFloorStatus,
+      bikesStatus,
       wifiStatus: 'varies_fast',
       outletsStatus: 'select_compartments',
     };
@@ -221,6 +231,8 @@ export function describeTrainAmenities(
   return {
     lowFloorConfirmed,
     bikesConfirmed,
+    lowFloorStatus,
+    bikesStatus,
     wifiStatus: 'unknown',
     outletsStatus: 'unknown',
   };

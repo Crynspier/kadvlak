@@ -4,6 +4,7 @@ import { unzipSync, strFromU8 } from 'fflate';
 import type {
   CalendarWindow,
   CompactTrip,
+  GtfsTriState,
   RouteRecord,
   ScheduleBundle,
   StopRecord,
@@ -74,6 +75,63 @@ function dateNumToEpochDays(yyyymmdd: number): number {
   const m = Math.floor((yyyymmdd % 10000) / 100) - 1;
   const d = yyyymmdd % 100;
   return Math.floor(Date.UTC(y, m, d) / 86400000);
+}
+
+function parseGtfsTriState(raw: string | undefined): GtfsTriState {
+  const v = raw?.trim();
+  if (v === '1') return 1;
+  if (v === '2') return 2;
+  return 0;
+}
+
+/**
+ * Checks whether shorter trip `sub` is a true ordered, time-compatible partial-corridor duplicate
+ * of longer trip `sup` (strictly increasing stop positions + matching stop times within ±10 min).
+ */
+function isOrderedTimeCompatibleSubTrip(sub: CompactTrip, sup: CompactTrip): boolean {
+  let cursor = 0;
+  for (let i = 0; i < sub.s.length; i++) {
+    const targetStop = sub.s[i];
+    let found = -1;
+    for (let j = cursor; j < sup.s.length; j++) {
+      if (sup.s[j] === targetStop) {
+        found = j;
+        break;
+      }
+    }
+    if (found < 0) return false;
+    if (Math.abs(sub.a[i] - sup.a[found]) > 10 || Math.abs(sub.d[i] - sup.d[found]) > 10) {
+      return false;
+    }
+    cursor = found + 1;
+  }
+  return true;
+}
+
+function validateScheduleBundle(bundle: ScheduleBundle): void {
+  if (bundle.stops.length < 300) {
+    throw new Error(`[gtfs] Refusing to overwrite schedule: too few stops (${bundle.stops.length} < 300)`);
+  }
+  if (bundle.routes.length < 20) {
+    throw new Error(`[gtfs] Refusing to overwrite schedule: too few routes (${bundle.routes.length} < 20)`);
+  }
+  if (bundle.trips.length < 500) {
+    throw new Error(`[gtfs] Refusing to overwrite schedule: too few trips (${bundle.trips.length} < 500)`);
+  }
+  const maxStop = bundle.stops.length;
+  for (const t of bundle.trips) {
+    if (t.s.length < 2 || t.s.length !== t.a.length || t.s.length !== t.d.length) {
+      throw new Error(`[gtfs] Invalid stop/time array lengths on train ${t.n}`);
+    }
+    for (let i = 0; i < t.s.length; i++) {
+      if (t.s[i] < 0 || t.s[i] >= maxStop) {
+        throw new Error(`[gtfs] Out-of-range stop index ${t.s[i]} on train ${t.n}`);
+      }
+      if (t.d[i] < t.a[i] || (i > 0 && t.a[i] < t.d[i - 1])) {
+        throw new Error(`[gtfs] Non-monotonic times on train ${t.n} at stop pos ${i}`);
+      }
+    }
+  }
 }
 
 function mergeCalendarWindows(windows: CalendarWindow[]): CalendarWindow[] {
@@ -191,8 +249,8 @@ async function main() {
   interface RawTripMeta {
     routeIdx: number;
     trainNum: string;
-    bikes: 0 | 1;
-    wheelchair: 0 | 1;
+    bikes: GtfsTriState;
+    wheelchair: GtfsTriState;
     cal: CalendarWindow;
   }
   const rawTrips = new Map<string, RawTripMeta>();
@@ -203,8 +261,8 @@ async function main() {
     const cal = serviceCal.get(svcId ?? '');
     if (!tripId || routeIdx === undefined || !cal) continue;
     const trainNum = (row[tIdxShort] || tripId).trim();
-    const bikes: 0 | 1 = row[tIdxBikes]?.trim() === '1' ? 1 : 0;
-    const wheelchair: 0 | 1 = row[tIdxWc]?.trim() === '1' ? 1 : 0;
+    const bikes = parseGtfsTriState(row[tIdxBikes]);
+    const wheelchair = parseGtfsTriState(row[tIdxWc]);
     rawTrips.set(tripId, { routeIdx, trainNum, bikes, wheelchair, cal });
   }
 
@@ -321,12 +379,8 @@ async function main() {
     const peers = byTrainNum.get(t.n) ?? [];
     const dominated = peers.some((other) => {
       if (other === t || other.s.length <= t.s.length) return false;
-      const timeOverlaps =
-        t.d[0] <= other.a[other.a.length - 1] && other.d[0] <= t.a[t.a.length - 1];
-      if (!timeOverlaps) return false;
       if (!calendarSubsetOf(t.c, other.c)) return false;
-      const otherStopSet = new Set(other.s);
-      return t.s.every((sid) => otherStopSet.has(sid));
+      return isOrderedTimeCompatibleSubTrip(t, other);
     });
     if (dominated) {
       prunedPartialDups++;
@@ -347,6 +401,8 @@ async function main() {
     routes,
     trips,
   };
+
+  validateScheduleBundle(bundle);
 
   await fs.mkdir(path.dirname(OUT_PATH), { recursive: true });
   const json = JSON.stringify(bundle);

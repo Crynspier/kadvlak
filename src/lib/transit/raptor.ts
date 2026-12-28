@@ -467,6 +467,8 @@ export function findJourneys(
         avgSpeedKmh,
         bikesAllowed: trip.b === 1,
         lowFloor: trip.w === 1,
+        bikesStatus: trip.b,
+        lowFloorStatus: trip.w,
         stopSliceIndices,
         matchedAlerts,
         hasReplacementBus,

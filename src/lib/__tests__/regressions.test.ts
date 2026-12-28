@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { isAlertUpcomingOnDate } from '../alerts/alertMatcher';
 import { stripNonStationSpurs } from '../alerts/enrichAlerts';
 import { mergeLiveState } from '../realtime/liveMerge';
-import { addDaysToDateStr, parseDateStr } from '../transit/calendar';
+import { addDaysToDateStr, describeTrainAmenities, parseDateStr } from '../transit/calendar';
 import { splitRailAndBusForSlice } from '../transit/geometry';
 import {
   deserializeBusRouteFromStorage,
@@ -239,5 +239,132 @@ describe('regressions', () => {
     // Must keep the road endpoints intact
     expect(cleaned[0]).toEqual(spur[0]);
     expect(cleaned[cleaned.length - 1]).toEqual(spur[spur.length - 1]);
+  });
+
+  it('preserves GTFS 3-state accessibility and bicycle flags (0 unknown, 1 yes, 2 explicitly no)', () => {
+    const unknown = describeTrainAmenities({ ...trip('100', [0, 1], [400, 430], [400, 430]), w: 0, b: 0 }, 'P');
+    expect(unknown.lowFloorConfirmed).toBe(false);
+    expect(unknown.lowFloorStatus).toBe(0);
+    expect(unknown.bikesConfirmed).toBe(false);
+    expect(unknown.bikesStatus).toBe(0);
+
+    const allowed = describeTrainAmenities({ ...trip('101', [0, 1], [400, 430], [400, 430]), w: 1, b: 1 }, 'P');
+    expect(allowed.lowFloorConfirmed).toBe(true);
+    expect(allowed.lowFloorStatus).toBe(1);
+    expect(allowed.bikesConfirmed).toBe(true);
+    expect(allowed.bikesStatus).toBe(1);
+
+    const denied = describeTrainAmenities({ ...trip('102', [0, 1], [400, 430], [400, 430]), w: 2, b: 2 }, 'IC');
+    expect(denied.lowFloorConfirmed).toBe(false);
+    expect(denied.lowFloorStatus).toBe(2);
+    expect(denied.bikesConfirmed).toBe(false);
+    expect(denied.bikesStatus).toBe(2);
+  });
+
+  it('matches an exhaustive DFS reference router across a synthetic multi-branch network with loops, short turns and express skips', () => {
+    // 6-stop network:
+    // Main trunk: 0 - 1 - 2 - 3
+    // Branch from hub 2: 2 - 4 - 5
+    // Loop connector: 3 - 5
+    const net: ScheduleBundle = {
+      version: 'test',
+      generatedAt: 'x',
+      sourceLastModified: null,
+      stops: [0, 1, 2, 3, 4, 5].map((i) => ({
+        id: `s${i}`,
+        name: `Stop ${i}`,
+        lat: 45 + i * 0.1,
+        lon: 16 + (i >= 4 ? 0.15 : 0),
+      })),
+      routes: [{ id: 'r0', name: 'Main' }],
+      trips: [
+        // Morning local & express on trunk
+        trip('1001', [0, 1, 2, 3], [480, 500, 520, 550], [480, 501, 522, 550]),
+        trip('501', [0, 2, 3], [490, 515, 540], [490, 516, 540]), // Express skips 1
+        // Short turn 0 -> 2
+        trip('1003', [0, 1, 2], [540, 560, 580], [540, 561, 580]),
+        // Branch from hub 2 -> 4 -> 5 (one 0-min gamble after 501@515, one safe 12-min)
+        trip('2001', [2, 4, 5], [515, 535, 555], [515, 536, 555]),
+        trip('2003', [2, 4, 5], [527, 547, 567], [527, 548, 567]),
+        trip('2005', [2, 4, 5], [590, 610, 630], [590, 611, 630]),
+        // Loop branch 3 -> 5 and return 5 -> 3
+        trip('3001', [3, 5], [555, 585], [555, 585]),
+        trip('3002', [5, 3], [575, 605], [575, 605]),
+        // Return trunk 3 -> 2 -> 1 -> 0
+        trip('1002', [3, 2, 1, 0], [615, 645, 665, 685], [615, 646, 666, 685]),
+      ],
+    };
+
+    interface RefItin {
+      dep: number;
+      arr: number;
+      legs: number;
+    }
+
+    // Exhaustive brute-force DFS for catchable (>=6m transfer) simple paths (max 3 transfers, <=240m layover)
+    function referenceOptimal(from: number, to: number): RefItin[] {
+      const found: RefItin[] = [];
+      const dfs = (
+        curStop: number,
+        curTime: number,
+        firstDep: number,
+        legs: number,
+        visitedBoard: Set<number>,
+      ) => {
+        if (curStop === to && legs > 0) {
+          found.push({ dep: firstDep, arr: curTime, legs });
+          return;
+        }
+        if (legs >= 4) return;
+        for (const t of net.trips) {
+          const bPos = t.s.indexOf(curStop);
+          if (bPos < 0 || bPos === t.s.length - 1) continue;
+          const dep = t.d[bPos];
+          if (legs > 0 && (dep < curTime + 6 || dep > curTime + 240)) continue;
+          for (let aPos = bPos + 1; aPos < t.s.length; aPos++) {
+            const nextStop = t.s[aPos];
+            if (visitedBoard.has(nextStop)) break; // no backtrack loop through earlier boarding stop
+            const nextVisited = new Set(visitedBoard);
+            nextVisited.add(curStop);
+            dfs(nextStop, t.a[aPos], legs === 0 ? dep : firstDep, legs + 1, nextVisited);
+          }
+        }
+      };
+      dfs(from, 0, 0, 0, new Set([from]));
+
+      // Pareto frontier of (latest dep, earliest arr, fewest legs)
+      const unique = new Map<string, RefItin>();
+      for (const f of found) unique.set(`${f.dep}|${f.arr}|${f.legs}`, f);
+      const list = [...unique.values()];
+      return list.filter(
+        (c) =>
+          !list.some(
+            (o) =>
+              o !== c &&
+              (((o.dep >= c.dep && o.arr < c.arr) || (o.dep > c.dep && o.arr <= c.arr)) &&
+                o.legs <= c.legs ||
+                (o.dep === c.dep && o.arr === c.arr && o.legs < c.legs)),
+          ),
+      );
+    }
+
+    for (let from = 0; from < net.stops.length; from++) {
+      for (let to = 0; to < net.stops.length; to++) {
+        if (from === to) continue;
+        const expected = referenceOptimal(from, to);
+        const actual = findJourneys(net, {
+          fromStopIdx: from,
+          toStopIdx: to,
+          dateStr: DATE,
+          departureMin: 0,
+          minTransferMin: 6,
+          maxTransfers: 3,
+        });
+        const actualTuples = actual.map((j) => `${j.depMin}->${j.arrMin}(${j.legs.length})`);
+        for (const exp of expected) {
+          expect(actualTuples).toContain(`${exp.dep}->${exp.arr}(${exp.legs})`);
+        }
+      }
+    }
   });
 });

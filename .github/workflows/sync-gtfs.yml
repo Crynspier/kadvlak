@@ -32,6 +32,7 @@ jobs:
 
       - run: npm run data:alerts
       - run: npm test
+      - run: npm run build
 
       - name: Commit updated schedule and alerts if changed
         id: commit_data

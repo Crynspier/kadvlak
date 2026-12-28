@@ -17,6 +17,12 @@ export interface RouteRecord {
  */
 export type CalendarWindow = [number, number, number];
 
+/**
+ * GTFS three-state availability flag:
+ * 0 = no information / unknown, 1 = confirmed allowed / accessible, 2 = explicitly NOT allowed / inaccessible
+ */
+export type GtfsTriState = 0 | 1 | 2;
+
 export interface CompactTrip {
   /** Train number (GTFS trip_short_name), e.g. "4061" */
   n: string;
@@ -24,10 +30,10 @@ export interface CompactTrip {
   id?: string;
   /** Index into ScheduleBundle.routes */
   r: number;
-  /** Bikes allowed (0 | 1) */
-  b: 0 | 1;
-  /** Wheelchair accessible / low-floor indicator in HŽPP GTFS (0 | 1) */
-  w: 0 | 1;
+  /** Bikes allowed in HŽPP GTFS (0 = unknown, 1 = allowed, 2 = not allowed) */
+  b: GtfsTriState;
+  /** Wheelchair accessible / low-floor indicator in HŽPP GTFS (0 = unknown, 1 = accessible, 2 = not accessible) */
+  w: GtfsTriState;
   /** Ordered stop indices into ScheduleBundle.stops */
   s: number[];
   /** Arrival minutes since 00:00 (can exceed 1440 for overnight trips) */
@@ -337,6 +343,8 @@ export interface JourneyLeg {
   avgSpeedKmh: number;
   bikesAllowed: boolean;
   lowFloor: boolean;
+  bikesStatus?: GtfsTriState;
+  lowFloorStatus?: GtfsTriState;
   stopSliceIndices: number[];
   matchedAlerts: ServiceAlert[];
   hasReplacementBus: boolean;

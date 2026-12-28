@@ -1816,7 +1816,7 @@ export function TrainPage() {
           </span>
         ) : null}
 
-        {snapshot.amenities.lowFloorConfirmed && (
+        {snapshot.amenities.lowFloorConfirmed ? (
           <span
             title={
               snapshot.composition?.isLowFloor
@@ -1832,14 +1832,38 @@ export function TrainPage() {
             <TrainFront size={14} strokeWidth={1.75} aria-hidden="true" />
             {t.lowFloorYes}
           </span>
-        )}
+        ) : snapshot.amenities.lowFloorStatus === 2 ? (
+          <span
+            title={
+              lang === 'hr'
+                ? 'HŽPP vozni red ili sastav navodi da ulaz nije bez stepenica'
+                : 'HŽPP timetable or consist indicates step-free boarding is not available'
+            }
+            className="inline-flex items-center gap-1.5 text-[var(--fg-muted)]"
+          >
+            <TrainFront size={14} strokeWidth={1.75} aria-hidden="true" />
+            {t.lowFloorNo}
+          </span>
+        ) : null}
 
-        {snapshot.amenities.bikesConfirmed && (
+        {snapshot.amenities.bikesConfirmed ? (
           <span className="inline-flex items-center gap-1.5 text-[var(--fg)] font-medium">
             <Bike size={14} strokeWidth={1.75} aria-hidden="true" />
             {t.bikesYes}
           </span>
-        )}
+        ) : snapshot.amenities.bikesStatus === 2 ? (
+          <span
+            title={
+              lang === 'hr'
+                ? 'HŽPP vozni red navodi da prijevoz bicikala nije dopušten u ovom vlaku'
+                : 'HŽPP timetable indicates bicycles are not permitted on this train'
+            }
+            className="inline-flex items-center gap-1.5 text-[var(--fg-muted)]"
+          >
+            <Bike size={14} strokeWidth={1.75} aria-hidden="true" />
+            {t.bikesNo}
+          </span>
+        ) : null}
 
         <span className="inline-flex items-center gap-1.5">
           {snapshot.amenities.wifiStatus === 'typical_low_floor' ? (

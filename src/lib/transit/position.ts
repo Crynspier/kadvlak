@@ -1055,6 +1055,7 @@ export function computeTrainSnapshot(
       amenities = {
         ...baseAmenities,
         lowFloorConfirmed: true,
+        lowFloorStatus: 1,
         wifiStatus: 'typical_low_floor',
         outletsStatus: 'typical_low_floor',
       };
@@ -1063,6 +1064,7 @@ export function computeTrainSnapshot(
       amenities = {
         ...baseAmenities,
         lowFloorConfirmed: false,
+        lowFloorStatus: 2,
         wifiStatus: isFastCat ? 'varies_fast' : 'unknown',
         outletsStatus: isFastCat ? 'select_compartments' : 'unknown',
       };

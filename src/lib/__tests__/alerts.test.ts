@@ -19,6 +19,12 @@ import {
   formatNoticeDisplayText,
   noticeWordSimilarity,
 } from '../alerts/dailyItems';
+import {
+  applyLiveMutationsToJourneyLegs,
+  applyLiveMutationsToJourneyOptions,
+} from '../alerts/routeMutations';
+import { resolveJourneyLegSpec } from '../transit/journeyTracking';
+import { findJourneys } from '../transit/raptor';
 import { inspectAlertParseDiagnostics } from '../alerts/diagnostics';
 import {
   classifyStopAccessMode,
@@ -932,5 +938,123 @@ describe('semantic Croatian daily-notice train classification', () => {
     expect(computeDailyItemKey(v1)).not.toBe(computeDailyItemKey(v2));
     expect(computeDailyTopicKey(v1)).toBe(computeDailyTopicKey(v2));
     expect(noticeWordSimilarity(v1, v2)).toBeGreaterThan(0.75);
+  });
+
+  it('recognizes stranded-train pickup and future-tense passenger handover phrasings and morphs journeys automatically on the fly', () => {
+    // Mini synthetic GTFS network modelling Zagreb GK - Gradec stajalište - Koprivnica / Bjelovar
+    const bundle: ScheduleBundle = {
+      version: 'test',
+      generatedAt: '2026-12-28T00:00:00Z',
+      sourceLastModified: null,
+      stops: [
+        { id: 'zg', name: 'Zagreb Glavni kolodvor', lat: 45.804, lon: 15.978 },
+        { id: 'gr', name: 'Gradec stajalište', lat: 45.908, lon: 16.484 },
+        { id: 'bj', name: 'Bjelovar', lat: 45.899, lon: 16.842 },
+        { id: 'kc', name: 'Koprivnica', lat: 46.163, lon: 16.827 },
+      ],
+      routes: [{ id: 'r1', name: 'ZG-KC-BJ' }],
+      trips: [
+        // 931: Zagreb GK 14:35 -> Gradec stj. 15:17 -> Bjelovar 16:02
+        { n: '931', r: 0, b: 1, w: 1, s: [0, 1, 2], a: [875, 917, 962], d: [875, 923, 962], c: [[20261201, 20270131, 127]], km: 85 },
+        // 2207: Zagreb GK 14:45 -> Gradec stj. 15:38 -> Koprivnica 16:25
+        { n: '2207', r: 0, b: 1, w: 1, s: [0, 1, 3], a: [885, 938, 985], d: [885, 939, 985], c: [[20261201, 20270131, 127]], km: 90 },
+        // 984: Koprivnica 10:00 -> Gradec stj. 10:42 -> Zagreb GK 12:40
+        { n: '984', r: 0, b: 1, w: 1, s: [3, 1, 0], a: [600, 642, 760], d: [600, 642, 760], c: [[20261201, 20270131, 127]], km: 90 },
+        // 2208: Koprivnica 11:20 -> Gradec stj. 12:01 -> Zagreb GK 12:56
+        { n: '2208', r: 0, b: 1, w: 1, s: [3, 1, 0], a: [680, 721, 776], d: [680, 721, 776], c: [[20261201, 20270131, 127]], km: 90 },
+        // 2210: Koprivnica 13:45 -> Gradec stj. 14:27 -> Zagreb GK 15:21
+        { n: '2210', r: 0, b: 1, w: 1, s: [3, 1, 0], a: [825, 867, 921], d: [825, 867, 921], c: [[20261201, 20270131, 127]], km: 90 },
+        // 986: Koprivnica 12:30 -> Gradec stj. 13:15 -> Zagreb GK 14:10
+        { n: '986', r: 0, b: 1, w: 1, s: [3, 1, 0], a: [750, 795, 850], d: [750, 795, 850], c: [[20261201, 20270131, 127]], km: 90 },
+      ],
+    };
+
+    const b1 =
+      'Zbog izvanrednog događaja na infrastrukturi, vlaku 2208 Gradec stajalište 12:01 – Zagreb GK 12:56 nije moguće daljnje prometovanje, zbog navedenog će se vlak 2210 zaustaviti kod vlaka 2208 kako bi putnici koji to žele, mogli nastaviti putovanje vlakom 2210 Gradec Stajalište 14:27 – Zagreb GK 15:21.';
+    const b2 =
+      'Zbog izvanrednog događaja na području kolodvora Gradec moguća su kašnjenja vlakova. Putnici vlakova 984 i 2208 nastavit će putovanje vlakom 986 na relaciji Gradec – Zagreb GK.';
+    const b3 =
+      'Iz prometa izostaje vlak 931 Zagreb GK 14:35 – Gradec stj. 15:17, putnici će biti prevezeni vlakom 2207 Zagreb GK 14:45 – Gradec stj. 15:38 gdje presjedaju na zamjenski autobus.';
+    const b4 =
+      'Zbog izvanrednog događaja, putnici vlaka bit će prevezeni autobusom: 931 Gradec stj. 15:23 – Bjelovar 16:02';
+
+    const dailyAlert: ServiceAlert = {
+      id: 'hzpp-daily-20261228',
+      category: 'daily',
+      title: 'Dnevne obavijesti za 28. prosinca 2026.',
+      summary: b1,
+      changes: [b1, b2, b3, b4],
+      itemMeta: {
+        [computeDailyItemKey(b1)]: { firstSeenAt: '2026-12-28T13:30:00Z', scope: 'breaking', isNewToday: true },
+        [computeDailyItemKey(b2)]: { firstSeenAt: '2026-12-28T12:15:00Z', scope: 'breaking', isNewToday: true },
+        [computeDailyItemKey(b3)]: { firstSeenAt: '2026-12-28T11:00:00Z', scope: 'today', isNewToday: true },
+        [computeDailyItemKey(b4)]: { firstSeenAt: '2026-12-28T11:05:00Z', scope: 'breaking', isNewToday: true },
+      },
+      corridor: null,
+      isReplacementBus: true,
+      trainNumbers: ['2208', '2210', '984', '986', '931', '2207'],
+      stopNames: [],
+      delayMinutes: null,
+      validFrom: null,
+      validTo: null,
+      sourceUrl: 'https://www.hzpp.hr/hr/informacije?type=info',
+      lastSeenAt: '2026-12-28T13:35:00Z',
+    };
+
+    // 1. Parser recognizes 2208 -> 2210 AND 984/2208 -> 986
+    const insights = extractAlertTrainInsights(dailyAlert);
+    expect(
+      insights.chips.some(
+        (c) => c.kind === 'replaced_by_train' && c.trainNumber === '2208' && c.targetTrainNumber === '2210',
+      ),
+    ).toBe(true);
+    expect(
+      insights.chips.some(
+        (c) => c.kind === 'replaced_by_train' && c.trainNumber === '984' && c.targetTrainNumber === '986',
+      ),
+    ).toBe(true);
+
+    // 2. JourneyPage: Passenger watching direct 931 (Zagreb GK -> Bjelovar) automatically gets split 2207 + Bus 931!
+    const leg931 = resolveJourneyLegSpec(
+      bundle,
+      { trainNumber: '931', fromStopId: 'zg', toStopId: 'bj' },
+      '2026-12-28',
+    )!;
+    const mut931 = applyLiveMutationsToJourneyLegs(bundle, [leg931], [dailyAlert], '2026-12-28');
+    expect(mut931.mutations).toHaveLength(1);
+    expect(mut931.mutations[0].kind).toBe('split_train_then_bus');
+    expect(mut931.legs.map((l) => l.spec.trainNumber)).toEqual(['2207', '931']);
+    expect(mut931.legs[0].spec.toStopId).toBe('gr');
+    expect(mut931.legs[1].spec.fromStopId).toBe('gr');
+    expect(mut931.corridorIncidents.some((c) => c.stopId === 'gr')).toBe(true);
+
+    // 3. JourneyPage: Passenger watching Koprivnica -> Zagreb on 2208 automatically gets mid-route pickup by NEWER 2210 at Gradec!
+    const leg2208 = resolveJourneyLegSpec(
+      bundle,
+      { trainNumber: '2208', fromStopId: 'kc', toStopId: 'zg' },
+      '2026-12-28',
+    )!;
+    const mut2208 = applyLiveMutationsToJourneyLegs(bundle, [leg2208], [dailyAlert], '2026-12-28');
+    expect(mut2208.mutations).toHaveLength(1);
+    expect(mut2208.mutations[0].kind).toBe('split_midroute_pickup');
+    expect(mut2208.legs.map((l) => l.spec.trainNumber)).toEqual(['2208', '2210']);
+    expect(mut2208.legs[0].spec.toStopId).toBe('gr');
+    expect(mut2208.legs[1].spec.fromStopId).toBe('gr');
+
+    // 4. RoutePage: Searching Zagreb GK -> Bjelovar automatically morphs 931 into 2207 + Bus 931 with updated departure 14:45!
+    const rawOptions = findJourneys(bundle, {
+      fromStopIdx: 0,
+      toStopIdx: 2,
+      dateStr: '2026-12-28',
+      departureMin: 0,
+      alerts: [dailyAlert],
+    });
+    const morphed = applyLiveMutationsToJourneyOptions(bundle, rawOptions, [dailyAlert], '2026-12-28');
+    const morphed931 = morphed.journeys.find((j) => j.liveMutations && j.liveMutations.length > 0);
+    expect(morphed931).toBeDefined();
+    expect(morphed931?.legs.map((l) => l.trainNumber)).toEqual(['2207', '931']);
+    expect(morphed931?.depMin).toBe(885); // 14:45 real departure of 2207!
+    expect(morphed931?.hasReplacementBus).toBe(true);
+    expect(morphed.corridorIncidents.some((c) => c.stopId === 'gr')).toBe(true);
   });
 });

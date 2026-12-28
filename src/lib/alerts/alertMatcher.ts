@@ -637,9 +637,11 @@ export interface DailyBusSubEntry {
 
 const BUS_KEYWORD_RE = /\b(?:autobus\w*|zamjensk\w*|supstituir\w*|bus(?:om|eva|evi)?)\b/i;
 const CANCEL_CLAUSE_RE =
-  /\b(?:izostaj[eu]|ne\s+voz[ie]|ne[cć]e\s+voziti|ne\s+prometuj[eu]|otkazan\w*|ukida(?:ju)?\s+se|ne\s+saobra[cć]a\w*)\b/i;
+  /\b(?:izostaj[eu]|ne\s+voz[ie]|ne[cć]e\s+voziti|ne\s+prometuj[eu]|otkazan\w*|ukida(?:ju)?\s+se|ne\s+saobra[cć]a\w*|nije\s+mogu[cć]e\s+daljnje\s+prometovanje|prekinut\w*\s+(?:je\s+)?prometovanje|ne\s+mo[zž]e\s+nastaviti\s+(?:vo[zž]nju|prometovanje))\b/i;
 const REPLACEMENT_TRAIN_RE =
-  /(?:(?:bit[i]?\s+)?prevezen[ia]?\s+vlakom|(?:mogu\s+)?korist(?:it[i]?|[ie])\s+vlak(?:om|a|ovi)?|putuj[eu]\s+vlakom|nastavljaj[eu]\s+(?:putovanje\s+)?vlakom|preusmjeren\w*\s+(?:su\s+)?na\s+vlak(?:ove)?|umjesto\s+njega\s+(?:vozi|prometuje)\s+vlak|vozi\s+vlak)\s+((?:\d{3,5}(?:\s*(?:,|i|\/)\s*)?)+)/i;
+  /(?:(?:bit[i]?\s+)?prevezen[ia]?\s+vlakom|(?:mogu\s+)?korist(?:it[i]?|[ie])\s+vlak(?:om|a|ovi)?|putuj[eu]\s+vlakom|(?:mogli\s+)?nastavit(?:i|\s+[cć]e)?\s+(?:putovanje\s+)?vlakom|nastavljaj[eu]\s+(?:putovanje\s+)?vlakom|preusmjeren\w*\s+(?:su\s+)?na\s+vlak(?:ove)?|umjesto\s+njega\s+(?:vozi|prometuje)\s+vlak|vozi\s+vlak)\s+((?:\d{3,5}(?:\s*(?:,|i|\/)\s*)?)+)/i;
+const PASSENGER_HANDOVER_RE =
+  /\bputnici\s+vlak(?:a|ova)\s+((?:\d{3,5}(?:\s*(?:,|i|\/)\s*)?)+)[^.;]{0,70}?\b(?:nastavit\s+[cć]e|nastavljaj[eu]|nastav[ie]|prelaz[ei]|presjedaj[eu]|korist[ei]|bit\s+[cć]e\s+prevezen[ia]?)\s+(?:putovanje\s+)?(?:na\s+|u\s+)?vlak(?:om|a|u|ove)?\s+((?:\d{3,5}(?:\s*(?:,|i|\/)\s*)?)+)/i;
 const DIRECT_TRAIN_SWAP_RE =
   /\bumjesto\s+vlak(?:a|ova)\s+((?:\d{3,5}(?:\s*(?:,|i|\/)\s*)?)+)[^.;]{0,100}?\b(?:vozi|prometuje)\s+vlak(?:ovi)?\s+((?:\d{3,5}(?:\s*(?:,|i|\/)\s*)?)+)/i;
 const COUPLED_TRAIN_RE =
@@ -756,6 +758,47 @@ function parseBulletSubEntry(
     const tail = entry.slice(repMatch.index + repMatch[0].length);
     const thenBus = THEN_BUS_RE.test(tail);
 
+    if (sources.length > 0 && targets.length > 0) {
+      sources.forEach((src, i) => {
+        const tgt = targets[Math.min(i, targets.length - 1)];
+        chips.push({
+          kind: 'replaced_by_train',
+          trainNumber: src,
+          targetTrainNumber: tgt,
+          thenBus,
+          note: fullText,
+        });
+        cancelledTrains.push(src);
+        roles.set(src, 'cancelled');
+      });
+      for (const tgt of targets) {
+        replacementTrains.push(tgt);
+        roles.set(tgt, 'replacement');
+      }
+      return {
+        chips,
+        busTrains,
+        cancelledTrains,
+        replacementTrains,
+        connectingTrains,
+        roles,
+        busText: '',
+      };
+    }
+  }
+
+  // 1a. Explicit passenger handover onto another train ("Putnici vlakova 984 i 2208 nastavit će putovanje vlakom 986...")
+  const handoverMatch = entry.match(PASSENGER_HANDOVER_RE);
+  if (handoverMatch && !BUS_KEYWORD_RE.test(handoverMatch[0])) {
+    const sources = extractCandidateTrainNums(handoverMatch[1], allowed);
+    const targets = extractCandidateTrainNums(handoverMatch[2], allowed).filter(
+      (n) => !sources.includes(n),
+    );
+    const tail =
+      handoverMatch.index !== undefined
+        ? entry.slice(handoverMatch.index + handoverMatch[0].length)
+        : '';
+    const thenBus = THEN_BUS_RE.test(tail);
     if (sources.length > 0 && targets.length > 0) {
       sources.forEach((src, i) => {
         const tgt = targets[Math.min(i, targets.length - 1)];

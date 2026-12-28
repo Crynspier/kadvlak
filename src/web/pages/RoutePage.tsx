@@ -23,6 +23,10 @@ import {
   getTrainCancellationInfo,
   isAlertReplacementBusForTrain,
 } from '../../lib/alerts/alertMatcher';
+import {
+  applyLiveMutationsToJourneyOptions,
+  type LiveMutatedJourneyOption,
+} from '../../lib/alerts/routeMutations';
 import { formatHumanDate, formatTransfersCount } from '../../lib/i18n';
 import {
   addDaysToDateStr,
@@ -36,7 +40,7 @@ import { buildJourneyUrlFromOption } from '../../lib/transit/journeyTracking';
 import { computeTrainSnapshot, type ActiveMapTrain } from '../../lib/transit/position';
 import { classifyPunctuality, getPunctualityHex } from '../../lib/transit/punctuality';
 import { evaluateTransferRisk, findJourneys } from '../../lib/transit/raptor';
-import type { BusBoardingPoint, JourneyOption } from '../../lib/transit/types';
+import type { BusBoardingPoint } from '../../lib/transit/types';
 import { RailMap, type MapRouteStop, type MapTransferStop } from '../components/LazyRailMap';
 import { PageSkeleton } from '../components/PageSkeleton';
 import { StationAutocomplete } from '../components/StationAutocomplete';
@@ -126,10 +130,12 @@ export function RoutePage() {
     };
   }, [mapJourneyId, isToday]);
 
-  // Full-day RAPTOR search (00:00..23:59) with zero artificial min-transfer cutoff
-  const allJourneys = useMemo(() => {
-    if (!schedule || activeFromIdx === null || activeToIdx === null) return [];
-    return findJourneys(schedule, {
+  // Full-day RAPTOR search (00:00..23:59) + automatic on-the-fly HŽPP disruption morphing
+  const { journeys: allJourneys, corridorIncidents } = useMemo(() => {
+    if (!schedule || activeFromIdx === null || activeToIdx === null) {
+      return { journeys: [] as LiveMutatedJourneyOption[], corridorIncidents: [] };
+    }
+    const raw = findJourneys(schedule, {
       fromStopIdx: activeFromIdx,
       toStopIdx: activeToIdx,
       dateStr: dateParam,
@@ -139,6 +145,7 @@ export function RoutePage() {
       alerts,
       simulatedFirstLegDelayMin: simDelayMin,
     });
+    return applyLiveMutationsToJourneyOptions(schedule, raw, alerts, dateParam);
   }, [schedule, activeFromIdx, activeToIdx, dateParam, alerts, simDelayMin]);
 
   const hasDirectAndTransfer = useMemo(() => {
@@ -163,9 +170,9 @@ export function RoutePage() {
   );
 
   const classified = useMemo(() => {
-    const past: JourneyOption[] = [];
-    const active: JourneyOption[] = [];
-    const upcoming: JourneyOption[] = [];
+    const past: LiveMutatedJourneyOption[] = [];
+    const active: LiveMutatedJourneyOption[] = [];
+    const upcoming: LiveMutatedJourneyOption[] = [];
 
     for (const j of visibleJourneys) {
       if (dateParam < clock.dateStr) {
@@ -398,7 +405,7 @@ export function RoutePage() {
     missed: 3,
   };
 
-  const renderJourneyRow = (journey: JourneyOption, state: JourneyTemporalState) => {
+  const renderJourneyRow = (journey: LiveMutatedJourneyOption, state: JourneyTemporalState) => {
     const isOpen = expandedId === journey.id;
     const isMapOpen = mapJourneyId === journey.id;
     const isPast = state === 'past';
@@ -438,9 +445,15 @@ export function RoutePage() {
         ? { ...staticOpenMapData, liveTrains: liveOpenMapTrains }
         : null;
 
-    const legCancellations = journey.legs.map((leg) =>
-      getTrainCancellationInfo(alerts, leg.trainNumber, dateParam),
-    );
+    const legCancellations = journey.legs.map((leg) => {
+      const handledBySplit = journey.liveMutations?.some(
+        (m) =>
+          (m.kind === 'split_train_then_bus' || m.kind === 'split_midroute_pickup') &&
+          m.originalTrainNumber === leg.trainNumber,
+      );
+      if (handledBySplit) return null;
+      return getTrainCancellationInfo(alerts, leg.trainNumber, dateParam);
+    });
     const anyCancelled = legCancellations.some(Boolean);
     const firstConfirmedStop =
       isToday && !isPast
@@ -566,6 +579,19 @@ export function RoutePage() {
                   · {firstConfirmedStop}
                 </span>
               )}
+              {journey.liveMutations && journey.liveMutations.length > 0 && (
+                <span
+                  title={
+                    lang === 'hr'
+                      ? journey.liveMutations[0].summaryHr
+                      : journey.liveMutations[0].summaryEn
+                  }
+                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-semibold bg-[var(--status-warn-soft)] text-[var(--status-warn)]"
+                >
+                  <AlertTriangle size={11} strokeWidth={2} aria-hidden="true" />
+                  {lang === 'hr' ? 'Izmijenjeno danas' : 'Updated today'}
+                </span>
+              )}
               {anyCancelled && (
                 <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-semibold bg-[var(--status-danger-soft)] text-[var(--status-danger)]">
                   {lang === 'hr' ? 'Izostaje' : 'Cancelled'}
@@ -617,6 +643,21 @@ export function RoutePage() {
         <div className="collapsible-grid" data-open={isOpen}>
           <div className="collapsible-inner">
             <div className="pb-4 pt-2.5 px-2 sm:px-4 flex flex-col gap-3 bg-[var(--surface-subtle)] border-t border-[var(--border)]">
+              {journey.liveMutations && journey.liveMutations.length > 0 && (
+                <div className="rounded-[var(--radius-sm)] border border-[var(--status-warn)]/35 bg-[var(--status-warn-soft)] px-2.5 py-1.5 text-xs text-[var(--fg)] flex items-start gap-2">
+                  <AlertTriangle
+                    size={13}
+                    strokeWidth={2}
+                    className="text-[var(--status-warn)] shrink-0 mt-0.5"
+                    aria-hidden="true"
+                  />
+                  <span>
+                    {lang === 'hr'
+                      ? journey.liveMutations[0].summaryHr
+                      : journey.liveMutations[0].summaryEn}
+                  </span>
+                </div>
+              )}
               {/* Full-journey tracking & inline map action bar */}
               <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[var(--border)]">
                 <div className="flex flex-wrap items-center gap-2">
@@ -1154,6 +1195,30 @@ export function RoutePage() {
             {lang === 'hr' ? 'Pretraga ↑' : 'Edit ↑'}
           </button>
         </div>
+      )}
+
+      {/* Breaking corridor incident warning when an emergency hits stations along this route */}
+      {corridorIncidents.length > 0 && (
+        <section className="rounded-[var(--radius-md)] border border-[var(--status-danger)]/35 bg-[var(--status-danger-soft)] px-3.5 py-2.5 flex flex-col gap-1">
+          {corridorIncidents.map((inc, idx) => (
+            <div key={idx} className="flex items-start gap-2 text-xs text-[var(--fg)]">
+              <AlertTriangle
+                size={14}
+                strokeWidth={2}
+                className="text-[var(--status-danger)] shrink-0 mt-0.5"
+                aria-hidden="true"
+              />
+              <div className="min-w-0">
+                <span className="font-bold text-[var(--status-danger)] mr-1.5">
+                  {lang === 'hr'
+                    ? `Izvanredno na dionici (${inc.stopName}):`
+                    : `Breaking on corridor (${inc.stopName}):`}
+                </span>
+                <span className="text-[var(--fg-muted)]">{inc.note}</span>
+              </div>
+            </div>
+          ))}
+        </section>
       )}
 
       {/* Full-Day Results Ledger */}

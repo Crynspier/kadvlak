@@ -779,7 +779,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
     const id = window.setInterval(() => {
       fetchLive();
-      if (Date.now() - lastAlertsFetchMs > 15 * 60_000) {
+      if (Date.now() - lastAlertsFetchMs > 3 * 60_000) {
         void fetchAlertsFresh(true);
       }
     }, 60_000);
@@ -790,7 +790,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (Date.now() - lastLiveFetchMs > 45_000) {
         fetchLive();
       }
-      if (Date.now() - lastAlertsFetchMs > 10 * 60_000) {
+      if (Date.now() - lastAlertsFetchMs > 3 * 60_000) {
         void fetchAlertsFresh(true);
       }
     };

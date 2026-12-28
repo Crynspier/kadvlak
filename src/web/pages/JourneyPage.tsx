@@ -20,6 +20,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { getAlertSummaryForTrain, isAlertReplacementBusForTrain } from '../../lib/alerts/alertMatcher';
+import { applyLiveMutationsToJourneyLegs } from '../../lib/alerts/routeMutations';
 import { formatHumanDate, formatTransfersCount } from '../../lib/i18n';
 import {
   addDaysToDateStr,
@@ -145,6 +146,7 @@ export function JourneyPage() {
   const [copied, setCopied] = useState(false);
   const [selectedMapTrain, setSelectedMapTrain] = useState<string | null>(null);
   const [expandedLegs, setExpandedLegs] = useState<Record<number, boolean>>({});
+  const [showOriginalSchedule, setShowOriginalSchedule] = useState(false);
   const [liveFallbackByTrain, setLiveFallbackByTrain] = useState<
     Record<string, LiveTrainTelemetry>
   >({});
@@ -152,11 +154,12 @@ export function JourneyPage() {
   // Reset leg expansion when switching journeys
   useEffect(() => {
     setExpandedLegs({});
+    setShowOriginalSchedule(false);
   }, [legsParam, dateStr]);
 
   const legSpecs = useMemo(() => parseJourneyLegsParam(legsParam), [legsParam]);
 
-  const resolvedLegs = useMemo<ResolvedJourneyLeg[]>(() => {
+  const baseResolvedLegs = useMemo<ResolvedJourneyLeg[]>(() => {
     if (!schedule || legSpecs.length === 0) return [];
     const out: ResolvedJourneyLeg[] = [];
     for (const spec of legSpecs) {
@@ -165,6 +168,22 @@ export function JourneyPage() {
     }
     return out;
   }, [schedule, legSpecs, dateStr]);
+
+  // Automatically morph the viewed journey on the fly whenever an active HŽPP notice replaces
+  // a train or splits the route mid-way (e.g. 931 -> 2207 + Bus 931, or 2208 -> 2210 at Gradec)
+  const liveMutationResult = useMemo(() => {
+    if (!schedule || baseResolvedLegs.length === 0) {
+      return { legs: baseResolvedLegs, mutations: [], corridorIncidents: [] };
+    }
+    return applyLiveMutationsToJourneyLegs(schedule, baseResolvedLegs, alerts, dateStr);
+  }, [schedule, baseResolvedLegs, alerts, dateStr]);
+
+  const resolvedLegs =
+    showOriginalSchedule || liveMutationResult.mutations.length === 0
+      ? baseResolvedLegs
+      : liveMutationResult.legs;
+  const activeMutations = liveMutationResult.mutations;
+  const corridorIncidents = liveMutationResult.corridorIncidents;
 
   const latestLegArrMin =
     resolvedLegs.length > 0 ? Math.max(...resolvedLegs.map((l) => l.trip.a[l.alightPos])) : 0;
@@ -955,6 +974,72 @@ export function JourneyPage() {
           )}
         </p>
       </section>
+
+      {/* Live Automatic Route Update Strip (morphs route + map automatically on HŽPP disruption) */}
+      {activeMutations.length > 0 && (
+        <section className="rounded-[var(--radius-md)] border border-[var(--status-warn)]/40 bg-[var(--status-warn-soft)] px-3.5 py-2.5 flex flex-col gap-1.5">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="flex items-start gap-2 min-w-0 flex-1">
+              <AlertTriangle
+                size={15}
+                strokeWidth={2}
+                className="text-[var(--status-warn)] shrink-0 mt-0.5"
+                aria-hidden="true"
+              />
+              <div className="flex flex-col gap-1 min-w-0">
+                <span className="text-xs font-bold text-[var(--status-warn)]">
+                  {showOriginalSchedule
+                    ? lang === 'hr'
+                      ? 'Prikazuje se izvorni vozni red (ne vrijedi danas zbog izmjene)'
+                      : 'Showing original timetable (superseded today by disruption)'
+                    : lang === 'hr'
+                      ? 'Ruta automatski ažurirana prema HŽPP obavijesti'
+                      : 'Route automatically updated from HŽPP notice'}
+                </span>
+                {activeMutations.map((mut, idx) => (
+                  <p key={idx} className="text-xs text-[var(--fg)] leading-snug m-0">
+                    {lang === 'hr' ? mut.summaryHr : mut.summaryEn}
+                  </p>
+                ))}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowOriginalSchedule((v) => !v)}
+              className="text-[11px] font-semibold text-[var(--fg-muted)] hover:text-[var(--fg)] underline cursor-pointer shrink-0"
+            >
+              {showOriginalSchedule
+                ? lang === 'hr'
+                  ? 'Vrati aktualnu rutu'
+                  : 'Return to live route'
+                : lang === 'hr'
+                  ? 'Izvorni vozni red'
+                  : 'Original timetable'}
+            </button>
+          </div>
+        </section>
+      )}
+
+      {corridorIncidents.length > 0 && (
+        <section className="rounded-[var(--radius-md)] border border-[var(--status-danger)]/35 bg-[var(--status-danger-soft)] px-3.5 py-2 flex flex-col gap-1">
+          {corridorIncidents.map((inc, idx) => (
+            <div key={idx} className="flex items-start gap-2 text-xs text-[var(--fg)]">
+              <AlertTriangle
+                size={14}
+                strokeWidth={2}
+                className="text-[var(--status-danger)] shrink-0 mt-0.5"
+                aria-hidden="true"
+              />
+              <div className="min-w-0">
+                <span className="font-bold text-[var(--status-danger)] mr-1.5">
+                  {lang === 'hr' ? `Izvanredno (${inc.stopName}):` : `Breaking (${inc.stopName}):`}
+                </span>
+                <span className="text-[var(--fg-muted)]">{inc.note}</span>
+              </div>
+            </div>
+          ))}
+        </section>
+      )}
 
       {/* Live 4-KPI Summary Strip (including live transfer pickup countdown!) */}
       <section className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4 pb-4 border-b border-[var(--border)]">

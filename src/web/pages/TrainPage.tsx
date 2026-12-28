@@ -32,6 +32,8 @@ import {
   isAlertReplacementBusForTrain,
 } from '../../lib/alerts/alertMatcher';
 import { formatNoticeDisplayText } from '../../lib/alerts/dailyItems';
+import { getLiveMutationForTrain } from '../../lib/alerts/routeMutations';
+import { buildJourneyUrl } from '../../lib/transit/journeyTracking';
 import { formatHumanDate, formatShortHumanDate } from '../../lib/i18n';
 import { decodeHzppComposition } from '../../lib/realtime/composition';
 import {
@@ -697,6 +699,23 @@ export function TrainPage() {
 
     return { highlightLines, contextLines, busLines, busStopIds, busBoardingPoints };
   }, [schedule, match, railSegments, scopeRange, snapshotAlerts]);
+
+  const trainLiveMutation = useMemo(() => {
+    if (!schedule || !match) {
+      return { legs: [], mutations: [], corridorIncidents: [] };
+    }
+    return getLiveMutationForTrain(schedule, match.trip.n, match.tripIndex, alerts, dateStr);
+  }, [schedule, match, alerts, dateStr]);
+
+  const mutatedJourneyUrl = useMemo(() => {
+    if (trainLiveMutation.mutations.length === 0 || trainLiveMutation.legs.length === 0) {
+      return null;
+    }
+    return buildJourneyUrl(
+      dateStr,
+      trainLiveMutation.legs.map((l) => l.spec),
+    );
+  }, [trainLiveMutation, dateStr]);
 
   // Only rebuild stop GeoJSON when stop passed/current/upcoming/confirmed states actually change (not every second!)
   const stopStatusSignature = snapshot
@@ -1749,6 +1768,40 @@ export function TrainPage() {
       )}
 
       {/* Compact Active Notice Bar (never bombards with stacked walls of banners) */}
+      {trainLiveMutation.mutations.length > 0 && (
+        <section className="rounded-[var(--radius-md)] border border-[var(--status-danger)]/35 bg-[var(--status-danger-soft)] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex items-start gap-2 min-w-0 flex-1">
+            <AlertTriangle
+              size={16}
+              strokeWidth={2}
+              className="text-[var(--status-danger)] shrink-0 mt-0.5"
+              aria-hidden="true"
+            />
+            <div className="flex flex-col gap-0.5 min-w-0">
+              <span className="text-xs font-bold text-[var(--status-danger)]">
+                {lang === 'hr' ? 'Aktualna izmjena rute danas' : 'Live route change today'}
+              </span>
+              <p className="text-xs text-[var(--fg)] leading-snug m-0">
+                {lang === 'hr'
+                  ? trainLiveMutation.mutations[0].summaryHr
+                  : trainLiveMutation.mutations[0].summaryEn}
+              </p>
+            </div>
+          </div>
+          {mutatedJourneyUrl && (
+            <Link
+              to={mutatedJourneyUrl}
+              className="btn-primary !min-h-[34px] !px-3 text-xs shrink-0"
+            >
+              <TrainFront size={13} strokeWidth={2} aria-hidden="true" />
+              <span>
+                {lang === 'hr' ? 'Prati aktualnu rutu →' : 'Track updated route →'}
+              </span>
+            </Link>
+          )}
+        </section>
+      )}
+
       {primaryAlert && (
         <section className="rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--status-warn-soft)] px-3.5 py-2.5 flex flex-col gap-2">
           <div className="flex flex-wrap items-start justify-between gap-2">
@@ -2414,6 +2467,25 @@ export function TrainPage() {
                         >
                           {stop.stopName}
                         </Link>
+                        {trainLiveMutation.mutations.some(
+                          (m) => m.transferStopId === stop.stopId,
+                        ) && (
+                          <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-[var(--status-danger-soft)] text-[var(--status-danger)] shrink-0">
+                            {(() => {
+                              const m = trainLiveMutation.mutations.find(
+                                (x) => x.transferStopId === stop.stopId,
+                              )!;
+                              if (m.kind === 'split_train_then_bus') {
+                                return lang === 'hr'
+                                  ? `Presjedanje: ${m.replacementTrainNumber} → bus`
+                                  : `Transfer: ${m.replacementTrainNumber} → bus`;
+                              }
+                              return lang === 'hr'
+                                ? `Nastavak vlakom ${m.replacementTrainNumber}`
+                                : `Continue on train ${m.replacementTrainNumber}`;
+                            })()}
+                          </span>
+                        )}
                         {isConfirmedReached && stopToneColor ? (
                           <span
                             className="mono text-[10px] font-semibold px-1.5 py-0.5 rounded shrink-0"

@@ -336,6 +336,7 @@ export function splitRailAndBusForSlice(
   const coveredBusEdges = new Set<string>();
 
   const cleanTrainNum = trainNumber?.trim() || '';
+  const handledInPass1 = new Set<string>();
 
   const applyPrecomputedBusRoute = (
     corridorStopIds: string[],
@@ -404,6 +405,7 @@ export function splitRailAndBusForSlice(
 
     if (a.busRouteCoords && a.busRouteCoords.length >= 2 && a.corridorStopIds && a.corridorStopIds.length >= 2) {
       applyPrecomputedBusRoute(a.corridorStopIds, a.busRouteCoords, a.busStopPoints);
+      handledInPass1.add(a.id);
     }
 
     if (a.dailyBusRoutes && a.dailyBusRoutes.length > 0) {
@@ -417,6 +419,7 @@ export function splitRailAndBusForSlice(
           continue;
         }
         applyPrecomputedBusRoute(sub.corridorStopIds, sub.busRouteCoords, sub.busStopPoints);
+        handledInPass1.add(a.id);
       }
     }
   }
@@ -426,6 +429,7 @@ export function splitRailAndBusForSlice(
   // so bus-replaced services render in Amber instead of Railway Blue.
   for (const a of matchedAlerts) {
     if (!isAlertReplacementBusForTrain(a, trainNumber)) continue;
+    if (handledInPass1.has(a.id)) continue;
     if (a.busRouteCoords && a.busRouteCoords.length >= 2 && a.corridorStopIds && a.corridorStopIds.length >= 2) {
       continue;
     }

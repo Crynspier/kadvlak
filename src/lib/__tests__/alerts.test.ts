@@ -40,7 +40,7 @@ import {
   parseHzppInfoHtml,
   parseHzppInfoHtmlWithAudit,
 } from '../alerts/hzppParser';
-import { sliceBusRoadToStops } from '../transit/geometry';
+import { sliceBusRoadToStops, splitRailAndBusForSlice } from '../transit/geometry';
 import {
   decodePolyline5,
   deserializeBusRouteFromStorage,
@@ -1056,5 +1056,60 @@ describe('semantic Croatian daily-notice train classification', () => {
     expect(morphed931?.depMin).toBe(885); // 14:45 real departure of 2207!
     expect(morphed931?.hasReplacementBus).toBe(true);
     expect(morphed.corridorIncidents.some((c) => c.stopId === 'gr')).toBe(true);
+
+    // 5. Never emit a duplicate fallback rail-track busLine when Pass 1 already rendered dailyBusRoutes OSRM geometry
+    const alertWithDailyBus: ServiceAlert = {
+      ...dailyAlert,
+      dailyBusRoutes: [
+        {
+          trainNumbers: ['931'],
+          corridorStopIds: ['gr', 'bj'],
+          corridorStopNames: ['Gradec stajalište', 'Bjelovar'],
+          busRouteCoords: [
+            [16.484, 45.908],
+            [16.65, 45.9],
+            [16.842, 45.899],
+          ],
+        },
+      ],
+    };
+    const split931 = splitRailAndBusForSlice(
+      bundle,
+      null,
+      [0, 1, 2],
+      [alertWithDailyBus],
+      false,
+      '931',
+    );
+    expect(split931.busLines).toHaveLength(1);
+    expect(split931.highlightLines).toHaveLength(1);
+
+    // 6. Never mutate Leg 1 into a later train if Leg 2 already departed before the replacement arrives (no time-travel!)
+    const bundleTimeTravel: ScheduleBundle = {
+      ...bundle,
+      trips: [
+        ...bundle.trips,
+        // 985: Gradec stj. 13:59 -> Bjelovar 14:36 (departs BEFORE 2210 arrives at 14:27!)
+        { n: '985', r: 0, b: 1, w: 1, s: [1, 2], a: [839, 876], d: [839, 876], c: [[20261201, 20270131, 127]], km: 35 },
+      ],
+    };
+    const rawKcBj = findJourneys(bundleTimeTravel, {
+      fromStopIdx: 3, // Koprivnica
+      toStopIdx: 2,   // Bjelovar
+      dateStr: '2026-12-28',
+      departureMin: 0,
+      alerts: [dailyAlert],
+    });
+    const mutKcBj = applyLiveMutationsToJourneyOptions(
+      bundleTimeTravel,
+      rawKcBj,
+      [dailyAlert],
+      '2026-12-28',
+    );
+    for (const j of mutKcBj.journeys) {
+      for (let i = 0; i < j.legs.length - 1; i++) {
+        expect(j.legs[i + 1].depMin).toBeGreaterThanOrEqual(j.legs[i].arrMin);
+      }
+    }
   });
 });

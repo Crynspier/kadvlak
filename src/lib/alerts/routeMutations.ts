@@ -778,6 +778,29 @@ export function applyLiveMutationsToJourneyOptions(
       }
     }
 
+    // Verify chronological feasibility across all resulting transfers:
+    // if replacing Leg i moves its arrival PAST Leg i+1's departure (except a paired split_train_then_bus
+    // where the replacement bus holds for the incoming replacement train), never emit a time-travel route!
+    let chronologicallyValid = true;
+    for (let i = 0; i < newLegs.length - 1; i++) {
+      const inc = newLegs[i];
+      const outL = newLegs[i + 1];
+      const isPairedBusHold = applied.mutations.some(
+        (m) =>
+          m.kind === 'split_train_then_bus' &&
+          m.transferStopId === bundle.stops[inc.toStopIdx]?.id &&
+          outL.hasReplacementBus,
+      );
+      if (!isPairedBusHold && outL.depMin < inc.arrMin + 2) {
+        chronologicallyValid = false;
+        break;
+      }
+    }
+    if (!chronologicallyValid) {
+      out.push(journey);
+      continue;
+    }
+
     const newSig = newLegs
       .map((l) => `${l.trainNumber}:${l.fromStopIdx}:${l.toStopIdx}`)
       .join('|');

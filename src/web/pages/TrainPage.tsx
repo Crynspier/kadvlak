@@ -1853,6 +1853,20 @@ export function TrainPage() {
                 ? 'jedinice'
                 : 'jedinica';
 
+          const liveExtraNote = isLive
+            ? liveComp?.hasSleeper
+              ? lang === 'hr'
+                ? 'Uključuje spavaći vagon'
+                : 'Includes sleeping car'
+              : hasBikeCoach
+                ? lang === 'hr'
+                  ? 'Uključuje vagon za bicikle'
+                  : 'Includes bicycle coach'
+                : null
+            : lang === 'hr'
+              ? `Zabilježeno na ${typComp!.count} od ${typComp!.totalDays} praćenih dana`
+              : `Observed on ${typComp!.count} of ${typComp!.totalDays} tracked days`;
+
           return (
             <div className="rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface)] p-3 sm:p-3.5 flex flex-col gap-2.5">
               <div className="flex flex-wrap items-center gap-3">
@@ -1873,27 +1887,9 @@ export function TrainPage() {
                           lang === 'hr' ? typComp!.labelHr : typComp!.labelEn
                         }`}
                   </div>
-                  <div className="text-xs text-[var(--fg-muted)] mt-0.5">
-                    {isLive
-                      ? lang === 'hr'
-                        ? `Opaženo uživo${
-                            liveComp?.hasSleeper
-                              ? ' · uključuje spavaći vagon'
-                              : hasBikeCoach
-                                ? ' · uključuje vagon za bicikle'
-                                : ''
-                          }`
-                        : `Observed live${
-                            liveComp?.hasSleeper
-                              ? ' · includes sleeping car'
-                              : hasBikeCoach
-                                ? ' · includes bicycle coach'
-                                : ''
-                          }`
-                      : lang === 'hr'
-                        ? `Zabilježeno na ${typComp!.count} od ${typComp!.totalDays} praćenih dana`
-                        : `Observed on ${typComp!.count} of ${typComp!.totalDays} tracked days`}
-                  </div>
+                  {liveExtraNote && (
+                    <div className="text-xs text-[var(--fg-muted)] mt-0.5">{liveExtraNote}</div>
+                  )}
                 </div>
               </div>
 

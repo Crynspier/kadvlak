@@ -19,6 +19,28 @@ export async function onRequest(context: PagesMiddlewareContext): Promise<Respon
   }
 
   const reqUrl = new URL(context.request.url);
+
+  // Never let Cloudflare Pages SPA fallback answer missing hashed JS/CSS/data/font assets with
+  // HTTP 200 text/html (which poisons Workbox CacheFirst caches with index.html!).
+  if (
+    reqUrl.pathname.startsWith('/assets/') ||
+    reqUrl.pathname.startsWith('/data/') ||
+    reqUrl.pathname.startsWith('/fonts/')
+  ) {
+    const assetRes = await context.next();
+    const assetCt = assetRes.headers.get('content-type') || '';
+    if (assetRes.ok && assetCt.includes('text/html')) {
+      return new Response('Asset not found', {
+        status: 404,
+        headers: {
+          'Content-Type': 'text/plain; charset=utf-8',
+          'Cache-Control': 'no-store',
+        },
+      });
+    }
+    return assetRes;
+  }
+
   if (
     reqUrl.pathname === '/' ||
     reqUrl.pathname.startsWith('/api/') ||

@@ -85,12 +85,15 @@ export default defineConfig({
         ],
       },
       workbox: {
+        cleanupOutdatedCaches: true,
         globPatterns: ['**/*.{js,css,html,svg,woff2}'],
         // ~1.1 MB of WebGL map code: cache on first use instead of on every first visit
         globIgnores: ['**/maplibre-*.js', '**/RailMap-*'],
         navigateFallbackDenylist: [
           /^\/api(?:\/|$)/,
+          /^\/assets\//,
           /^\/data\//,
+          /^\/fonts\//,
           /^\/\.well-known\//,
           /^\/llms\.txt$/,
           /^\/robots\.txt$/,
@@ -101,7 +104,19 @@ export default defineConfig({
           {
             urlPattern: /\/assets\/(maplibre|RailMap)-/,
             handler: 'CacheFirst',
-            options: { cacheName: 'kadvlak-map-code', expiration: { maxEntries: 6 } },
+            options: {
+              cacheName: 'kadvlak-map-code-v2',
+              cacheableResponse: { statuses: [200] },
+              plugins: [
+                {
+                  cacheWillUpdate: async ({ response }) => {
+                    const ct = response.headers.get('content-type') || '';
+                    return /javascript|ecmascript|css/i.test(ct) ? response : null;
+                  },
+                },
+              ],
+              expiration: { maxEntries: 6 },
+            },
           },
           {
             urlPattern: /\/data\/(schedule|rail-segments|alerts-snapshot)\.json$/,

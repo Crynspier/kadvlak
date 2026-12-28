@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   AlertTriangle,
@@ -32,8 +32,9 @@ import type { BusBoardingPoint } from '../../lib/transit/types';
 import { RailMap, type MapRouteStop } from '../components/LazyRailMap';
 import { StationAutocomplete } from '../components/StationAutocomplete';
 import { useApp } from '../context/AppContext';
+import { lazyWithRetry } from '../utils/lazyWithRetry';
 
-const TicketScannerModal = lazy(() => import('../components/TicketScannerModal'));
+const TicketScannerModal = lazyWithRetry(() => import('../components/TicketScannerModal'));
 
 export function HomePage() {
   const {

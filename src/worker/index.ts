@@ -996,10 +996,25 @@ app.all('/api/*', (c) => c.json({ error: 'not_found', docs: '/api' }, 404));
 
 app.all('*', async (c) => {
   if (c.env.ASSETS) {
+    const reqUrl = new URL(c.req.url);
     const res = await c.env.ASSETS.fetch(c.req.raw);
     const ct = res.headers.get('content-type') || '';
+    if (
+      (reqUrl.pathname.startsWith('/assets/') ||
+        reqUrl.pathname.startsWith('/data/') ||
+        reqUrl.pathname.startsWith('/fonts/')) &&
+      res.ok &&
+      ct.includes('text/html')
+    ) {
+      return new Response('Asset not found', {
+        status: 404,
+        headers: {
+          'Content-Type': 'text/plain; charset=utf-8',
+          'Cache-Control': 'no-store',
+        },
+      });
+    }
     if (c.req.method === 'GET' && res.ok && ct.includes('text/html')) {
-      const reqUrl = new URL(c.req.url);
       if (reqUrl.pathname !== '/' && resolveSpaRouteMeta(reqUrl)) {
         const html = await res.text();
         const rewritten = rewriteSpaHtmlMeta(html, reqUrl);

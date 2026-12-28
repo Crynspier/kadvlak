@@ -5,7 +5,7 @@ const RELOAD_COOLDOWN_MS = 15_000;
 
 export function isChunkLoadError(err: unknown): boolean {
   const msg = err instanceof Error ? `${err.name}: ${err.message}` : String(err ?? '');
-  return /Failed to fetch dynamically imported module|Importing a module script failed|error loading dynamically imported module|ChunkLoadError|Loading chunk \d+ failed|Unable to preload CSS/i.test(
+  return /Failed to fetch dynamically imported module|Importing a module script failed|error loading dynamically imported module|ChunkLoadError|Loading chunk \d+ failed|Unable to preload CSS|Expected a JavaScript|MIME type|module script|Unexpected token ['"]?</i.test(
     msg,
   );
 }
@@ -25,7 +25,17 @@ export function tryChunkRecoveryReload(): boolean {
   } catch {
     return false;
   }
-  window.location.reload();
+  // Purge any legacy poisoned map-code runtime cache before reloading into the fresh deploy
+  const cleanup =
+    typeof caches !== 'undefined'
+      ? Promise.all([
+          caches.delete('kadvlak-map-code').catch(() => false),
+          caches.delete('kadvlak-map-code-v2').catch(() => false),
+        ])
+      : Promise.resolve();
+  cleanup.finally(() => {
+    window.location.reload();
+  });
   return true;
 }
 

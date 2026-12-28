@@ -1,11 +1,72 @@
-import { Suspense, useEffect, useRef, useState } from 'react';
-import { Map as MapIcon } from 'lucide-react';
-import { lazyWithRetry } from '../utils/lazyWithRetry';
+import { Component, Suspense, useEffect, useRef, useState, type ErrorInfo, type ReactNode } from 'react';
+import { Map as MapIcon, RefreshCw } from 'lucide-react';
+import { isChunkLoadError, lazyWithRetry, tryChunkRecoveryReload } from '../utils/lazyWithRetry';
 import type { MapRouteStop, MapTransferStop, RailMapProps } from './RailMap';
 
 export type { MapRouteStop, MapTransferStop, RailMapProps };
 
 const RailMapInner = lazyWithRetry(() => import('./RailMap'));
+
+interface MapBoundaryProps {
+  heightClass: string;
+  lang?: 'hr' | 'en';
+  children: ReactNode;
+}
+
+interface MapBoundaryState {
+  hasError: boolean;
+  detail: string | null;
+}
+
+class MapErrorBoundary extends Component<MapBoundaryProps, MapBoundaryState> {
+  state: MapBoundaryState = { hasError: false, detail: null };
+
+  static getDerivedStateFromError(error: unknown): MapBoundaryState {
+    const detail =
+      error instanceof Error ? `${error.name}: ${error.message}` : error ? String(error) : null;
+    return { hasError: true, detail };
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error('Kadvlak RailMap error:', error, info.componentStack);
+    if (isChunkLoadError(error)) {
+      tryChunkRecoveryReload();
+    }
+  }
+
+  render() {
+    if (!this.state.hasError) return this.props.children;
+    const isHr = this.props.lang !== 'en';
+    return (
+      <div
+        className={`w-full ${this.props.heightClass} rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface-subtle)] flex flex-col items-center justify-center gap-2.5 p-4 text-center`}
+      >
+        <MapIcon size={22} strokeWidth={1.6} className="text-[var(--fg-muted)]" aria-hidden="true" />
+        <span className="text-xs font-semibold text-[var(--fg)]">
+          {isHr ? 'Karta se nije mogla učitati.' : 'Map could not be loaded.'}
+        </span>
+        <button
+          type="button"
+          onClick={() => window.location.reload()}
+          className="btn-ghost !min-h-[34px] !px-3 text-xs"
+        >
+          <RefreshCw size={13} strokeWidth={2} aria-hidden="true" />
+          <span>{isHr ? 'Osvježi kartu' : 'Reload map'}</span>
+        </button>
+        {this.state.detail && (
+          <details className="text-[11px] text-[var(--fg-subtle)] max-w-full">
+            <summary className="cursor-pointer select-none">
+              {isHr ? 'Detalji' : 'Details'}
+            </summary>
+            <pre className="mt-1 p-2 rounded bg-[var(--bg)] border border-[var(--border)] mono text-[10px] whitespace-pre-wrap break-all m-0 text-left">
+              {this.state.detail}
+            </pre>
+          </details>
+        )}
+      </div>
+    );
+  }
+}
 
 export interface LazyRailMapProps extends RailMapProps {
   /**
@@ -116,16 +177,18 @@ export function RailMap({
   }
 
   return (
-    <Suspense
-      fallback={
-        <div
-          className={`w-full ${heightClass} rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface-subtle)] flex items-center justify-center text-xs text-[var(--fg-subtle)]`}
-        >
-          {props.lang === 'en' ? 'Loading map…' : 'Učitavanje karte…'}
-        </div>
-      }
-    >
-      <RailMapInner {...props} />
-    </Suspense>
+    <MapErrorBoundary heightClass={heightClass} lang={props.lang}>
+      <Suspense
+        fallback={
+          <div
+            className={`w-full ${heightClass} rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface-subtle)] flex items-center justify-center text-xs text-[var(--fg-subtle)]`}
+          >
+            {props.lang === 'en' ? 'Loading map…' : 'Učitavanje karte…'}
+          </div>
+        }
+      >
+        <RailMapInner {...props} />
+      </Suspense>
+    </MapErrorBoundary>
   );
 }

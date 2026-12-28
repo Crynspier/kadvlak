@@ -1,6 +1,10 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
 import { AlertTriangle, RefreshCw } from 'lucide-react';
-import { isChunkLoadError, tryChunkRecoveryReload } from '../utils/lazyWithRetry';
+import {
+  forceFreshChunkReload,
+  isChunkLoadError,
+  tryChunkRecoveryReload,
+} from '../utils/lazyWithRetry';
 
 interface Props {
   children: ReactNode;
@@ -56,7 +60,7 @@ export class ErrorBoundary extends Component<Props, State> {
         <div className="flex flex-wrap items-center gap-2 pt-1">
           <button
             type="button"
-            onClick={() => window.location.reload()}
+            onClick={() => forceFreshChunkReload()}
             className="btn-primary !min-h-[40px] text-xs"
           >
             <RefreshCw size={14} strokeWidth={2} aria-hidden="true" />

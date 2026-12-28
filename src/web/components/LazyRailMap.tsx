@@ -1,6 +1,11 @@
 import { Component, Suspense, useEffect, useRef, useState, type ErrorInfo, type ReactNode } from 'react';
 import { Map as MapIcon, RefreshCw } from 'lucide-react';
-import { isChunkLoadError, lazyWithRetry, tryChunkRecoveryReload } from '../utils/lazyWithRetry';
+import {
+  forceFreshChunkReload,
+  isChunkLoadError,
+  lazyWithRetry,
+  tryChunkRecoveryReload,
+} from '../utils/lazyWithRetry';
 import type { MapRouteStop, MapTransferStop, RailMapProps } from './RailMap';
 
 export type { MapRouteStop, MapTransferStop, RailMapProps };
@@ -47,7 +52,7 @@ class MapErrorBoundary extends Component<MapBoundaryProps, MapBoundaryState> {
         </span>
         <button
           type="button"
-          onClick={() => window.location.reload()}
+          onClick={() => forceFreshChunkReload()}
           className="btn-ghost !min-h-[34px] !px-3 text-xs"
         >
           <RefreshCw size={13} strokeWidth={2} aria-hidden="true" />

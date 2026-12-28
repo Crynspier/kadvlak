@@ -87,8 +87,9 @@ export default defineConfig({
       workbox: {
         cleanupOutdatedCaches: true,
         globPatterns: ['**/*.{js,css,html,svg,woff2}'],
-        // ~1.1 MB of WebGL map code: cache on first use instead of on every first visit
-        globIgnores: ['**/maplibre-*.js', '**/RailMap-*'],
+        // ~1.05 MB MapLibre WebGL vendor chunk (stable hash across app deploys): cache on first use.
+        // Keep RailMap-*.js (~9.5 kB gzip) IN precache so an old SW can never mismatch its hash against index.html!
+        globIgnores: ['**/maplibre-*.js'],
         navigateFallbackDenylist: [
           /^\/api(?:\/|$)/,
           /^\/assets\//,

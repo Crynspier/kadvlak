@@ -81,6 +81,8 @@ export function MapPage() {
   const filterCounts = useMemo(() => {
     let fast = 0;
     let delayed = 0;
+    let onTime = 0;
+    let confirmed = 0;
     let bus = 0;
     let works = 0;
     for (const tr of allActive) {
@@ -92,11 +94,15 @@ export function MapPage() {
       ) {
         fast++;
       }
+      if (tr.isLiveConfirmed) {
+        confirmed++;
+        if (typeof tr.delayMinutes === 'number' && tr.delayMinutes <= 0) onTime++;
+      }
       if (typeof tr.delayMinutes === 'number' && tr.delayMinutes > 0) delayed++;
       if (tr.isCurrentlyBus) bus++;
       if (tr.hasAlert || tr.hasReplacementBus) works++;
     }
-    return { fast, delayed, bus, works };
+    return { fast, delayed, onTime, confirmed, bus, works };
   }, [allActive]);
 
   const filtered = useMemo(() => {
@@ -362,6 +368,70 @@ export function MapPage() {
           </button>
         </div>
       </div>
+
+      {/* Compact Live Network Pulse Strip */}
+      {allActive.length > 0 && (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs py-1.5 border-y border-[var(--border)]">
+          <span className="inline-flex items-center gap-1.5 font-medium text-[var(--fg)]">
+            <span
+              className={`w-1.5 h-1.5 rounded-full bg-[var(--status-ok)] ${
+                filterCounts.confirmed > 0 ? 'live-dot-pulse' : ''
+              }`}
+              aria-hidden="true"
+            />
+            <span className="mono font-bold">{allActive.length}</span>{' '}
+            <span className="text-[var(--fg-muted)]">
+              {lang === 'hr' ? 'aktivnih' : 'active'}
+            </span>
+          </span>
+          {filterCounts.confirmed > 0 && (
+            <>
+              <span className="text-[var(--border-strong)]" aria-hidden="true">
+                ·
+              </span>
+              <span className="inline-flex items-center gap-1 text-[var(--status-ok)] font-medium">
+                <span className="mono font-bold">{filterCounts.onTime}</span>{' '}
+                <span>{lang === 'hr' ? 'na vrijeme' : 'on time'}</span>
+              </span>
+              <span className="text-[var(--border-strong)]" aria-hidden="true">
+                ·
+              </span>
+              <button
+                type="button"
+                onClick={() => toggleFilter('delayed')}
+                aria-pressed={activeFilters.has('delayed')}
+                className={`inline-flex items-center gap-1 font-medium cursor-pointer hover:underline ${
+                  activeFilters.has('delayed')
+                    ? 'text-[var(--status-danger)] underline'
+                    : filterCounts.delayed > 0
+                      ? 'text-[var(--status-warn)]'
+                      : 'text-[var(--fg-muted)]'
+                }`}
+              >
+                <span className="mono font-bold">{filterCounts.delayed}</span>{' '}
+                <span>{lang === 'hr' ? 'kasni' : 'delayed'}</span>
+              </button>
+            </>
+          )}
+          {filterCounts.bus > 0 && (
+            <>
+              <span className="text-[var(--border-strong)]" aria-hidden="true">
+                ·
+              </span>
+              <button
+                type="button"
+                onClick={() => toggleFilter('bus')}
+                aria-pressed={activeFilters.has('bus')}
+                className="inline-flex items-center gap-1 text-[var(--status-warn)] font-medium cursor-pointer hover:underline"
+              >
+                <Bus size={12} strokeWidth={2} aria-hidden="true" />
+                <span className="mono font-bold">{filterCounts.bus}</span>{' '}
+                <span>{lang === 'hr' ? 'bus' : 'bus'}</span>
+              </button>
+            </>
+          )}
+        </div>
+      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-[1fr_340px] gap-4 items-start">
         <RailMap

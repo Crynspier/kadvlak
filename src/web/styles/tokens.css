@@ -63,6 +63,10 @@
   --status-danger: #f05a48;
   --status-danger-soft: rgba(240, 90, 72, 0.16);
 
+  --glass-bg: rgba(17, 18, 20, 0.78);
+  --glass-sheet-bg: rgba(21, 23, 26, 0.9);
+  --glass-highlight: rgba(255, 255, 255, 0.07);
+
   --font-sans: "Hanken Grotesk", -apple-system, BlinkMacSystemFont, sans-serif;
   --font-mono: "Chivo Mono", ui-monospace, SFMono-Regular, monospace;
   --radius-sm: 4px;
@@ -96,6 +100,120 @@
   --status-warn-soft: rgba(148, 95, 0, 0.12);
   --status-danger: #b5291a;
   --status-danger-soft: rgba(181, 41, 26, 0.11);
+
+  --glass-bg: rgba(246, 245, 240, 0.8);
+  --glass-sheet-bg: rgba(246, 245, 240, 0.92);
+  --glass-highlight: rgba(255, 255, 255, 0.75);
+}
+
+/* Theme palette variations (dark + light pairs, zero JS overhead) */
+[data-palette="oled"][data-theme="dark"],
+:root:not([data-theme="light"])[data-palette="oled"] {
+  --bg: #000000;
+  --surface: #0b0c0f;
+  --surface-hover: #14161b;
+  --surface-subtle: #060709;
+  --border: #1e2128;
+  --border-strong: #2f3440;
+  --glass-bg: rgba(0, 0, 0, 0.8);
+  --glass-sheet-bg: rgba(10, 11, 14, 0.92);
+}
+
+[data-palette="oled"][data-theme="light"] {
+  --bg: #ffffff;
+  --surface: #f4f5f7;
+  --surface-hover: #e9ecf0;
+  --surface-subtle: #f9fafb;
+  --border: #dfe3ea;
+  --border-strong: #c2c9d4;
+  --glass-bg: rgba(255, 255, 255, 0.82);
+  --glass-sheet-bg: rgba(255, 255, 255, 0.94);
+}
+
+[data-palette="amber"][data-theme="dark"],
+:root:not([data-theme="light"])[data-palette="amber"] {
+  --bg: #13110e;
+  --surface: #1c1914;
+  --surface-hover: #26221b;
+  --surface-subtle: #171410;
+  --border: #2e2921;
+  --border-strong: #433c30;
+  --accent: #d97706;
+  --accent-hover: #b45309;
+  --accent-text: #fbbf24;
+  --accent-fg: #13110e;
+  --accent-soft: rgba(217, 119, 6, 0.17);
+  --accent-border: rgba(251, 191, 36, 0.42);
+  --glass-bg: rgba(19, 17, 14, 0.8);
+  --glass-sheet-bg: rgba(25, 22, 18, 0.92);
+}
+
+[data-palette="amber"][data-theme="light"] {
+  --bg: #f8f4ec;
+  --surface: #efe8dc;
+  --surface-hover: #e5dccb;
+  --surface-subtle: #f4efe4;
+  --border: #d9cfbe;
+  --border-strong: #bdb09a;
+  --accent: #b45309;
+  --accent-hover: #92400e;
+  --accent-text: #9a4408;
+  --accent-fg: #ffffff;
+  --accent-soft: rgba(180, 83, 9, 0.11);
+  --accent-border: rgba(180, 83, 9, 0.36);
+  --glass-bg: rgba(248, 244, 236, 0.82);
+  --glass-sheet-bg: rgba(248, 244, 236, 0.94);
+}
+
+[data-palette="emerald"][data-theme="dark"],
+:root:not([data-theme="light"])[data-palette="emerald"] {
+  --bg: #0f1415;
+  --surface: #161d1f;
+  --surface-hover: #1e282b;
+  --surface-subtle: #13191b;
+  --border: #243033;
+  --border-strong: #354549;
+  --accent: #059669;
+  --accent-hover: #047857;
+  --accent-text: #34d399;
+  --accent-fg: #071510;
+  --accent-soft: rgba(5, 150, 105, 0.17);
+  --accent-border: rgba(52, 211, 153, 0.42);
+  --glass-bg: rgba(15, 20, 21, 0.8);
+  --glass-sheet-bg: rgba(20, 27, 29, 0.92);
+}
+
+[data-palette="emerald"][data-theme="light"] {
+  --bg: #f3f7f5;
+  --surface: #e6eee9;
+  --surface-hover: #d8e4dd;
+  --surface-subtle: #ecf2ef;
+  --border: #cad8d0;
+  --border-strong: #a7bcb0;
+  --accent: #047857;
+  --accent-hover: #065f46;
+  --accent-text: #046c4e;
+  --accent-fg: #ffffff;
+  --accent-soft: rgba(4, 120, 87, 0.1);
+  --accent-border: rgba(4, 120, 87, 0.36);
+  --glass-bg: rgba(243, 247, 245, 0.82);
+  --glass-sheet-bg: rgba(243, 247, 245, 0.94);
+}
+
+[data-glass="off"] .glass-bar,
+[data-glass="off"] .glass-bottom-nav {
+  background-color: var(--bg);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  box-shadow: none;
+}
+
+[data-glass="off"] .glass-sheet,
+[data-glass="off"] .maplibregl-ctrl-group,
+[data-glass="off"] .maplibregl-popup-content {
+  background-color: var(--surface) !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
 }
 
 @layer base {
@@ -197,11 +315,15 @@
   font-size: 0.875rem;
   font-weight: 600;
   cursor: pointer;
-  transition: background-color 140ms cubic-bezier(0.16, 1, 0.3, 1);
+  transition: background-color 140ms var(--ease-out-expo), transform 110ms var(--ease-out-expo), box-shadow 140ms ease;
 }
 
 .btn-primary:hover:not(:disabled) {
   background-color: var(--accent-hover);
+}
+
+.btn-primary:active:not(:disabled) {
+  transform: scale(0.975);
 }
 
 .btn-primary:disabled {
@@ -223,12 +345,16 @@
   font-size: 0.875rem;
   font-weight: 500;
   cursor: pointer;
-  transition: background-color 140ms cubic-bezier(0.16, 1, 0.3, 1), border-color 140ms ease;
+  transition: background-color 140ms var(--ease-out-expo), border-color 140ms ease, transform 110ms var(--ease-out-expo);
 }
 
 .btn-ghost:hover:not(:disabled) {
   background-color: var(--surface);
   border-color: var(--border-strong);
+}
+
+.btn-ghost:active:not(:disabled) {
+  transform: scale(0.975);
 }
 
 .btn-ghost:disabled {
@@ -245,7 +371,7 @@
   background-color: var(--bg);
   color: var(--fg);
   font-size: 0.875rem;
-  transition: border-color 140ms ease;
+  transition: border-color 150ms ease, box-shadow 160ms var(--ease-out-expo);
 }
 
 .field-input::placeholder {
@@ -255,9 +381,90 @@
 .field-input:focus {
   outline: none;
   border-color: var(--accent-text);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+/* Tactile frosted glass ONLY on floating/sticky chrome & overlays (never behind timetable tables) */
+.glass-bar {
+  background-color: var(--glass-bg);
+  -webkit-backdrop-filter: blur(18px) saturate(160%);
+  backdrop-filter: blur(18px) saturate(160%);
+  box-shadow: inset 0 -1px 0 var(--glass-highlight);
+}
+
+.glass-bottom-nav {
+  background-color: var(--glass-bg);
+  -webkit-backdrop-filter: blur(20px) saturate(165%);
+  backdrop-filter: blur(20px) saturate(165%);
+  box-shadow: inset 0 1px 0 var(--glass-highlight);
+}
+
+.glass-sheet {
+  background-color: var(--glass-sheet-bg);
+  -webkit-backdrop-filter: blur(20px) saturate(155%);
+  backdrop-filter: blur(20px) saturate(155%);
+  box-shadow:
+    inset 0 1px 0 var(--glass-highlight),
+    0 18px 48px rgba(0, 0, 0, 0.32);
 }
 
 /* Pure-CSS physical motion primitives (0 KB JS, disabled under prefers-reduced-motion) */
+@keyframes page-enter-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.page-enter {
+  animation: page-enter-in 170ms var(--ease-out-expo) both;
+}
+
+@keyframes live-pulse-ring {
+  0% {
+    box-shadow: 0 0 0 0 rgba(47, 179, 109, 0.55);
+  }
+  70% {
+    box-shadow: 0 0 0 5px rgba(47, 179, 109, 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(47, 179, 109, 0);
+  }
+}
+
+.live-dot-pulse {
+  animation: live-pulse-ring 2.6s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+@keyframes skeleton-sweep {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+.skeleton-shimmer {
+  background: linear-gradient(
+    90deg,
+    var(--surface) 25%,
+    var(--surface-hover) 50%,
+    var(--surface) 75%
+  );
+  background-size: 200% 100%;
+  animation: skeleton-sweep 1.55s ease-in-out infinite;
+}
+
+/* Skip off-screen layout/paint on long timetable & alert lists for 60 fps mobile scrolling */
+.cv-auto {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 72px;
+}
 .collapsible-grid {
   display: grid;
   grid-template-rows: 0fr;
@@ -362,9 +569,26 @@
 }
 
 .maplibregl-ctrl-group {
-  background: var(--surface) !important;
+  background: var(--glass-sheet-bg) !important;
+  -webkit-backdrop-filter: blur(12px) saturate(140%);
+  backdrop-filter: blur(12px) saturate(140%);
   border: 1px solid var(--border-strong) !important;
   box-shadow: none !important;
+}
+
+.maplibregl-popup-content {
+  background: var(--glass-sheet-bg) !important;
+  -webkit-backdrop-filter: blur(14px) saturate(150%);
+  backdrop-filter: blur(14px) saturate(150%);
+  color: var(--fg) !important;
+  border: 1px solid var(--border-strong) !important;
+  border-radius: var(--radius-md) !important;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.28) !important;
+}
+
+.maplibregl-popup-tip {
+  border-top-color: var(--border-strong) !important;
+  border-bottom-color: var(--border-strong) !important;
 }
 
 .maplibregl-ctrl-group button + button {
@@ -383,6 +607,15 @@
 
 .maplibregl-ctrl-attrib a {
   color: var(--fg-muted) !important;
+}
+
+[data-motion="reduced"] *,
+[data-motion="reduced"] *::before,
+[data-motion="reduced"] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
 }
 
 @media (prefers-reduced-motion: reduce) {

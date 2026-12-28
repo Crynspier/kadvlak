@@ -81,6 +81,7 @@ import { notify } from '../utils/notify';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import { useSmartBack } from '../hooks/useSmartBack';
 import { useWakeLock } from '../hooks/useWakeLock';
+import { triggerHaptic } from '../utils/haptics';
 
 export function TrainPage() {
   const { trainId = '' } = useParams();
@@ -133,6 +134,7 @@ export function TrainPage() {
   const [trainLiveFallback, setTrainLiveFallback] = useState<LiveTrainTelemetry | null>(null);
   const [history, setHistory] = useState<TrainDelayHistory | null>(null);
   const [copied, setCopied] = useState(false);
+  const [statusCopied, setStatusCopied] = useState(false);
   const [compCopied, setCompCopied] = useState(false);
   const [showBeforeStops, setShowBeforeStops] = useState(false);
   const [showAfterStops, setShowAfterStops] = useState(false);
@@ -764,14 +766,60 @@ export function TrainPage() {
     ],
   );
 
+  const buildLiveStatusText = (): string => {
+    const shareUrl = window.location.href;
+    if (!snapshot) return shareUrl;
+    const fromLabel = scopeRange ? scopeRange.fromName : snapshot.originName;
+    const toLabel = scopeRange ? scopeRange.toName : snapshot.destinationName;
+    const targetArrMin = scopeRange
+      ? snapshot.timeline[scopeRange.endPos]?.estimatedArrMin ?? snapshot.arrMin
+      : snapshot.timeline[snapshot.timeline.length - 1]?.estimatedArrMin ?? snapshot.arrMin;
+    const delayPart =
+      snapshot.delayMinutes !== null && snapshot.delayMinutes > 0
+        ? lang === 'hr'
+          ? `kasni +${snapshot.delayMinutes} min`
+          : `delayed +${snapshot.delayMinutes} min`
+        : snapshot.delayMinutes !== null && snapshot.delayMinutes < 0
+          ? lang === 'hr'
+            ? `${snapshot.delayMinutes} min (ranije)`
+            : `${snapshot.delayMinutes} min (early)`
+          : snapshot.isLiveConfirmed
+            ? lang === 'hr'
+              ? 'na vrijeme'
+              : 'on time'
+            : lang === 'hr'
+              ? 'po voznom redu'
+              : 'per timetable';
+    const stopPart = snapshot.confirmedLastStopName
+      ? lang === 'hr'
+        ? `, potvrđeno: ${snapshot.confirmedLastStopName}`
+        : `, confirmed: ${snapshot.confirmedLastStopName}`
+      : '';
+    const etaPart =
+      lang === 'hr'
+        ? `, dolazak ~${formatMinutesHHMM(targetArrMin)}`
+        : `, arrival ~${formatMinutesHHMM(targetArrMin)}`;
+    return `${snapshot.category} ${snapshot.trainNumber} (${fromLabel} → ${toLabel}) — ${delayPart}${stopPart}${etaPart} · ${shareUrl}`;
+  };
+
+  const handleCopyStatus = async () => {
+    const text = buildLiveStatusText();
+    try {
+      await navigator.clipboard.writeText(text);
+      triggerHaptic(8);
+      setStatusCopied(true);
+      window.setTimeout(() => setStatusCopied(false), 2200);
+    } catch {
+      // ignore
+    }
+  };
+
   const handleShare = async () => {
     const shareUrl = window.location.href;
     const shareTitle = snapshot
       ? `Kadvlak · ${snapshot.category} ${snapshot.trainNumber}`
       : `Kadvlak · ${trainId}`;
-    const shareText = snapshot
-      ? `${snapshot.category} ${snapshot.trainNumber} · ${snapshot.originName} → ${snapshot.destinationName} (${dateStr})`
-      : undefined;
+    const shareText = snapshot ? buildLiveStatusText().replace(` · ${shareUrl}`, '') : undefined;
     if (navigator.share) {
       try {
         await navigator.share({
@@ -786,6 +834,7 @@ export function TrainPage() {
     }
     try {
       await navigator.clipboard.writeText(shareUrl);
+      triggerHaptic(8);
       setCopied(true);
       window.setTimeout(() => setCopied(false), 2000);
     } catch {
@@ -1014,14 +1063,15 @@ export function TrainPage() {
           </span>
           <button
             type="button"
-            onClick={() =>
+            onClick={() => {
+              triggerHaptic(8);
               toggleFavorite({
                 id: `train:${snapshot.trainNumber}`,
                 type: 'train',
                 label: `${snapshot.category} ${snapshot.trainNumber} · ${snapshot.originName} → ${snapshot.destinationName}`,
                 url: `/vlak/${encodeURIComponent(snapshot.trainNumber)}`,
-              })
-            }
+              });
+            }}
             aria-pressed={isFavorite(`train:${snapshot.trainNumber}`)}
             title={
               isFavorite(`train:${snapshot.trainNumber}`)
@@ -1052,6 +1102,40 @@ export function TrainPage() {
                 : lang === 'hr'
                   ? 'Spremi'
                   : 'Save'}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={handleCopyStatus}
+            aria-label={
+              statusCopied
+                ? lang === 'hr'
+                  ? 'Status kopiran'
+                  : 'Status copied'
+                : lang === 'hr'
+                  ? 'Kopiraj kratki status za poruku'
+                  : 'Copy short status message'
+            }
+            title={
+              lang === 'hr'
+                ? 'Kopiraj kratki status vlaka (kašnjenje, kolodvor, dolazak + link) za poruku'
+                : 'Copy short train status (delay, station, ETA + link) to send'
+            }
+            className="btn-ghost !min-h-[34px] !px-2.5 text-xs"
+          >
+            {statusCopied ? (
+              <Check size={14} strokeWidth={2} className="text-[var(--status-ok)]" aria-hidden="true" />
+            ) : (
+              <Copy size={14} strokeWidth={1.75} aria-hidden="true" />
+            )}
+            <span className="hidden sm:inline">
+              {statusCopied
+                ? lang === 'hr'
+                  ? 'Kopirano'
+                  : 'Copied'
+                : lang === 'hr'
+                  ? 'Status'
+                  : 'Status'}
             </span>
           </button>
           <button

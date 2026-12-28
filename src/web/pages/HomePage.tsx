@@ -32,7 +32,9 @@ import type { BusBoardingPoint } from '../../lib/transit/types';
 import { RailMap, type MapRouteStop } from '../components/LazyRailMap';
 import { StationAutocomplete } from '../components/StationAutocomplete';
 import { useApp } from '../context/AppContext';
+import { triggerHaptic } from '../utils/haptics';
 import { lazyWithRetry } from '../utils/lazyWithRetry';
+import { prefetchRoute } from '../utils/routePrefetch';
 
 const TicketScannerModal = lazyWithRetry(() => import('../components/TicketScannerModal'));
 
@@ -385,6 +387,7 @@ export function HomePage() {
   };
 
   const handleSwap = () => {
+    triggerHaptic(8);
     const prevFrom = fromIdx;
     setFromIdx(toIdx);
     setToIdx(prevFrom);
@@ -693,6 +696,8 @@ export function HomePage() {
             <button
               type="submit"
               disabled={scheduleLoading}
+              onPointerEnter={() => prefetchRoute(mode === 'route' ? '/relacija' : '/vlak')}
+              onTouchStart={() => prefetchRoute(mode === 'route' ? '/relacija' : '/vlak')}
               className="btn-primary ml-auto w-full sm:w-auto"
             >
               <Search size={16} strokeWidth={2} aria-hidden="true" />

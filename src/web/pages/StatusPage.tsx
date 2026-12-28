@@ -909,7 +909,7 @@ export function StatusPage() {
                 <article
                   key={alert.id}
                   id={`status-alert-${alert.id}`}
-                  className={`hairline-row py-3.5 px-2 flex flex-col gap-2 transition-colors ${
+                  className={`hairline-row cv-auto py-3.5 px-2 flex flex-col gap-2 transition-colors ${
                     isSelected ? 'bg-[var(--surface)]' : ''
                   } ${
                     focusAlertParam === alert.id

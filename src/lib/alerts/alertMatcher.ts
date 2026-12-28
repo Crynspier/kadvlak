@@ -1196,3 +1196,42 @@ export function isDailyBulletFinished(
   if (latestMin < 210 && nowMinutesOfDay >= 1080) return false;
   return nowMinutesOfDay - latestMin > graceMin;
 }
+
+export interface TrainCancellationInfo {
+  cancelled: boolean;
+  replacementTrain?: string;
+  thenBus?: boolean;
+  note: string;
+}
+
+/**
+ * Checks whether `trainNumber` is explicitly cancelled (or cancelled with a named replacement
+ * train) in any service/daily alert active on `dateStr`.
+ */
+export function getTrainCancellationInfo(
+  alerts: ServiceAlert[],
+  trainNumber: string,
+  dateStr: string,
+): TrainCancellationInfo | null {
+  const tn = trainNumber.trim();
+  if (!tn || alerts.length === 0) return null;
+  for (const alert of alerts) {
+    if (!alert.trainNumbers.includes(tn)) continue;
+    if (isAlertExpiredOnDate(alert, dateStr)) continue;
+    if (!isAlertActiveOnDateAndTime(alert, dateStr)) continue;
+    const insights = extractAlertTrainInsights(alert);
+    const chip = insights.chips.find(
+      (c) =>
+        c.trainNumber === tn && (c.kind === 'replaced_by_train' || c.kind === 'cancelled'),
+    );
+    if (chip) {
+      return {
+        cancelled: true,
+        ...(chip.targetTrainNumber ? { replacementTrain: chip.targetTrainNumber } : {}),
+        ...(chip.thenBus ? { thenBus: true } : {}),
+        note: chip.note,
+      };
+    }
+  }
+  return null;
+}

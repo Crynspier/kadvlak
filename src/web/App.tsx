@@ -1,5 +1,5 @@
 import { Suspense } from 'react';
-import { BrowserRouter, Route, Routes } from 'react-router-dom';
+import { BrowserRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Footer } from './components/Footer';
 import { MobileBottomNav } from './components/MobileBottomNav';
@@ -43,6 +43,30 @@ const NotFoundPage = lazyWithRetry(() =>
   import('./pages/NotFoundPage').then((m) => ({ default: m.NotFoundPage })),
 );
 
+function AnimatedRoutes() {
+  const { pathname } = useLocation();
+  return (
+    <div key={pathname} className="page-enter">
+      <Suspense fallback={<PageSkeleton />}>
+        <Routes>
+          <Route path="/" element={<HomePage />} />
+          <Route path="/relacija" element={<RoutePage />} />
+          <Route path="/planer" element={<CustomRoutePage />} />
+          <Route path="/putovanje" element={<JourneyPage />} />
+          <Route path="/vlak/:trainId" element={<TrainPage />} />
+          <Route path="/kolodvor/:stopId" element={<StationPage />} />
+          <Route path="/karta" element={<MapPage />} />
+          <Route path="/stanje" element={<StatusPage />} />
+          <Route path="/o-aplikaciji" element={<AboutPage />} />
+          <Route path="/pravna-napomena" element={<LegalPage />} />
+          <Route path="/privatnost" element={<PrivacyPage />} />
+          <Route path="*" element={<NotFoundPage />} />
+        </Routes>
+      </Suspense>
+    </div>
+  );
+}
+
 export function App() {
   return (
     <ErrorBoundary>
@@ -51,22 +75,7 @@ export function App() {
           <div className="min-h-svh flex flex-col bg-[var(--bg)] text-[var(--fg)] pb-14 sm:pb-0">
             <TopBar />
             <div className="flex-1">
-              <Suspense fallback={<PageSkeleton />}>
-                <Routes>
-                  <Route path="/" element={<HomePage />} />
-                  <Route path="/relacija" element={<RoutePage />} />
-                  <Route path="/planer" element={<CustomRoutePage />} />
-                  <Route path="/putovanje" element={<JourneyPage />} />
-                  <Route path="/vlak/:trainId" element={<TrainPage />} />
-                  <Route path="/kolodvor/:stopId" element={<StationPage />} />
-                  <Route path="/karta" element={<MapPage />} />
-                  <Route path="/stanje" element={<StatusPage />} />
-                  <Route path="/o-aplikaciji" element={<AboutPage />} />
-                  <Route path="/pravna-napomena" element={<LegalPage />} />
-                  <Route path="/privatnost" element={<PrivacyPage />} />
-                  <Route path="*" element={<NotFoundPage />} />
-                </Routes>
-              </Suspense>
+              <AnimatedRoutes />
             </div>
             <Footer />
             <MobileBottomNav />

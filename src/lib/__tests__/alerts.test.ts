@@ -5,6 +5,7 @@ import {
   extractDailyBusSubEntries,
   getAlertDelayMinutesForTrain,
   getAlertSummaryForTrain,
+  getTrainCancellationInfo,
   isAlertActiveOnDateAndTime,
   isAlertExpiredOnDate,
   isAlertReplacementBusForTrain,
@@ -663,6 +664,16 @@ describe('semantic Croatian daily-notice train classification', () => {
     expect(bullet4Roles.get('932')).toBe('bus');
     expect(bullet4Roles.get('580')).toBe('connecting');
     expect(bullet4Roles.get('931')).toBe('bus');
+
+    // Cross-page cancellation helper identifies cancelled trains + replacement numbers on active date only
+    expect(getTrainCancellationInfo([daily20261228], '2313', '2026-12-28')).toEqual(
+      expect.objectContaining({ cancelled: true, replacementTrain: '2205' }),
+    );
+    expect(getTrainCancellationInfo([daily20261228], '931', '2026-12-28')).toEqual(
+      expect.objectContaining({ cancelled: true, replacementTrain: '2207', thenBus: true }),
+    );
+    expect(getTrainCancellationInfo([daily20261228], '2205', '2026-12-28')).toBeNull();
+    expect(getTrainCancellationInfo([daily20261228], '2313', '2026-12-29')).toBeNull();
   });
 
   it('handles standalone cancellations, coupled trains, mixed delay+bus paragraphs, and shortened routes', () => {

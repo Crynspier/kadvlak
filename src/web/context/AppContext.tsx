@@ -13,7 +13,11 @@ import type {
   ServiceAlert,
 } from '../../lib/transit/types';
 
+import { getHapticsEnabled, setHapticsEnabledStorage } from '../utils/haptics';
+
 export type Theme = 'dark' | 'light';
+export type ThemeMode = 'dark' | 'light' | 'system';
+export type ThemePalette = 'default' | 'oled' | 'amber' | 'emerald';
 
 export interface RecentSearch {
   type: 'train' | 'route';
@@ -88,7 +92,17 @@ interface AppContextValue {
   setLang: (lang: Lang) => void;
   t: (typeof COPY)[Lang];
   theme: Theme;
+  themeMode: ThemeMode;
+  setThemeMode: (mode: ThemeMode) => void;
   toggleTheme: () => void;
+  palette: ThemePalette;
+  setPalette: (palette: ThemePalette) => void;
+  hapticsEnabled: boolean;
+  setHapticsEnabled: (enabled: boolean) => void;
+  reducedMotion: boolean;
+  setReducedMotion: (reduced: boolean) => void;
+  glassEnabled: boolean;
+  setGlassEnabled: (enabled: boolean) => void;
   schedule: ScheduleBundle | null;
   railNetwork: RailNetworkGeoJSON | null;
   railSegments: RailSegmentsMap | null;
@@ -129,8 +143,22 @@ const AppContext = createContext<AppContextValue | null>(null);
 const RECENT_KEY = 'kadvlak-recent-v1';
 const FAVORITES_KEY = 'kadvlak-favorites-v1';
 const THEME_KEY = 'kadvlak-theme';
+const THEME_MODE_KEY = 'kadvlak-theme-mode';
+const PALETTE_KEY = 'kadvlak-palette';
+const GLASS_KEY = 'kadvlak-glass';
+const MOTION_KEY = 'kadvlak-motion';
 const LANG_KEY = 'kadvlak-lang';
 const REFRESH_COOLDOWN_SEC = 15;
+
+const THEME_META_COLORS: Record<Theme, Record<ThemePalette, string>> = {
+  dark: { default: '#111214', oled: '#000000', amber: '#13110e', emerald: '#0f1415' },
+  light: { default: '#F6F5F0', oled: '#FFFFFF', amber: '#F8F4EC', emerald: '#F3F7F5' },
+};
+
+function getSystemTheme(): Theme {
+  if (typeof window === 'undefined' || !window.matchMedia) return 'dark';
+  return window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+}
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [lang, setLangState] = useState<Lang>(() => {
@@ -143,14 +171,47 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return 'hr';
   });
 
-  const [theme, setThemeState] = useState<Theme>(() => {
+  const [themeMode, setThemeModeState] = useState<ThemeMode>(() => {
     try {
-      const saved = localStorage.getItem(THEME_KEY);
-      if (saved === 'light' || saved === 'dark') return saved;
+      const savedMode = localStorage.getItem(THEME_MODE_KEY);
+      if (savedMode === 'light' || savedMode === 'dark' || savedMode === 'system') return savedMode;
+      const legacy = localStorage.getItem(THEME_KEY);
+      if (legacy === 'light' || legacy === 'dark') return legacy;
     } catch {
       // ignore
     }
     return 'dark';
+  });
+
+  const [systemTheme, setSystemTheme] = useState<Theme>(() => getSystemTheme());
+  const theme: Theme = themeMode === 'system' ? systemTheme : themeMode;
+
+  const [palette, setPaletteState] = useState<ThemePalette>(() => {
+    try {
+      const saved = localStorage.getItem(PALETTE_KEY);
+      if (saved === 'default' || saved === 'oled' || saved === 'amber' || saved === 'emerald') {
+        return saved;
+      }
+    } catch {
+      // ignore
+    }
+    return 'default';
+  });
+
+  const [hapticsEnabled, setHapticsEnabledState] = useState<boolean>(() => getHapticsEnabled());
+  const [reducedMotion, setReducedMotionState] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(MOTION_KEY) === 'reduced';
+    } catch {
+      return false;
+    }
+  });
+  const [glassEnabled, setGlassEnabledState] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(GLASS_KEY) !== 'off';
+    } catch {
+      return true;
+    }
   });
 
   const [schedule, setSchedule] = useState<ScheduleBundle | null>(null);
@@ -243,25 +304,77 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
-  const toggleTheme = useCallback(() => {
-    setThemeState((prev) => {
-      const next: Theme = prev === 'dark' ? 'light' : 'dark';
-      document.documentElement.setAttribute('data-theme', next);
-      const meta = document.querySelector('meta[name="theme-color"]');
-      if (meta) meta.setAttribute('content', next === 'light' ? '#F6F5F0' : '#111214');
-      try {
+  const setThemeMode = useCallback((next: ThemeMode) => {
+    setThemeModeState(next);
+    try {
+      localStorage.setItem(THEME_MODE_KEY, next);
+      if (next === 'light' || next === 'dark') {
         localStorage.setItem(THEME_KEY, next);
-      } catch {
-        // ignore
+      } else {
+        localStorage.removeItem(THEME_KEY);
       }
-      return next;
-    });
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const toggleTheme = useCallback(() => {
+    setThemeMode(theme === 'dark' ? 'light' : 'dark');
+  }, [theme, setThemeMode]);
+
+  const setPalette = useCallback((next: ThemePalette) => {
+    setPaletteState(next);
+    try {
+      localStorage.setItem(PALETTE_KEY, next);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const setHapticsEnabled = useCallback((enabled: boolean) => {
+    setHapticsEnabledState(enabled);
+    setHapticsEnabledStorage(enabled);
+  }, []);
+
+  const setReducedMotion = useCallback((reduced: boolean) => {
+    setReducedMotionState(reduced);
+    try {
+      localStorage.setItem(MOTION_KEY, reduced ? 'reduced' : 'auto');
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const setGlassEnabled = useCallback((enabled: boolean) => {
+    setGlassEnabledState(enabled);
+    try {
+      localStorage.setItem(GLASS_KEY, enabled ? 'on' : 'off');
+    } catch {
+      // ignore
+    }
   }, []);
 
   useEffect(() => {
-    document.documentElement.setAttribute('data-theme', theme);
-    document.documentElement.lang = lang;
-  }, [theme, lang]);
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(prefers-color-scheme: light)');
+    const onChange = (e: MediaQueryListEvent) => setSystemTheme(e.matches ? 'light' : 'dark');
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    root.setAttribute('data-theme', theme);
+    if (palette === 'default') root.removeAttribute('data-palette');
+    else root.setAttribute('data-palette', palette);
+    if (glassEnabled) root.removeAttribute('data-glass');
+    else root.setAttribute('data-glass', 'off');
+    if (reducedMotion) root.setAttribute('data-motion', 'reduced');
+    else root.removeAttribute('data-motion');
+    root.lang = lang;
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', THEME_META_COLORS[theme][palette]);
+  }, [theme, palette, glassEnabled, reducedMotion, lang]);
 
   // Online/offline listeners
   useEffect(() => {
@@ -349,13 +462,42 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     let active = true;
     async function boot() {
       setScheduleLoading(true);
-      // Kick off static schedule + geometry AND live API endpoints simultaneously (zero 2-stage waterfall!)
+      // Kick off static schedule AND live API endpoints simultaneously (zero 2-stage waterfall!).
+      // Rail track geometry (`rail-segments.json`) loads immediately on map-heavy routes,
+      // or yields to idle time on search-first routes so typing in station inputs stays instant.
       const schedPromise = fetch('/data/schedule.json');
-      const segPromise = fetch('/data/rail-segments.json').catch(() => null);
       const apiPromise = fetch('/api/alerts').catch(() => null);
       const statusPromise = fetch('/api/status').catch(() => null);
       const livePromise = fetch('/api/live').catch(() => null);
       const learnedPromise = fetch('/api/learned').catch(() => null);
+
+      const pathNow = typeof window !== 'undefined' ? window.location.pathname : '/';
+      const needsMapSoon =
+        pathNow.startsWith('/karta') ||
+        pathNow.startsWith('/vlak') ||
+        pathNow.startsWith('/planer') ||
+        pathNow.startsWith('/putovanje') ||
+        pathNow.startsWith('/stanje');
+
+      const loadRailSegments = () => {
+        void fetch('/data/rail-segments.json')
+          .then(async (res) => {
+            if (!active || !res.ok) return;
+            const segJson = (await res.json()) as RailSegmentsMap;
+            if (active && segJson) {
+              startTransition(() => setRailSegments(segJson));
+            }
+          })
+          .catch(() => {});
+      };
+
+      if (needsMapSoon) {
+        loadRailSegments();
+      } else if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
+        window.requestIdleCallback(loadRailSegments, { timeout: 650 });
+      } else {
+        globalThis.setTimeout(loadRailSegments, 250);
+      }
 
       // Delays are the most time-critical data: show them the moment they arrive,
       // never behind the slowest of the other requests.
@@ -393,18 +535,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         if (active) setScheduleLoading(false);
       }
 
-      // Resolve rail geometry + already-in-flight API calls in parallel
+      // Resolve already-in-flight API calls in parallel (never waiting behind rail geometry)
       try {
-        const [segRes, apiRes, statusRes] = await Promise.all([
-          segPromise,
-          apiPromise,
-          statusPromise,
-        ]);
-
-        let segJson: RailSegmentsMap | null = null;
-        if (active && segRes && segRes.ok) {
-          segJson = (await segRes.json()) as RailSegmentsMap;
-        }
+        const [apiRes, statusRes] = await Promise.all([apiPromise, statusPromise]);
 
         let apiAlertsAuthoritative = false;
         let liveAlerts: ServiceAlert[] = [];
@@ -476,7 +609,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         // so React runs one merged pass instead of cascading synchronous re-renders during boot!
         if (active) {
           startTransition(() => {
-            if (segJson) setRailSegments(segJson);
             if (nextAlerts) {
               setAlerts(nextAlerts);
               setAlertsUpdatedAt(nextAlertsUpdatedAt);
@@ -761,7 +893,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setLang,
     t: COPY[lang],
     theme,
+    themeMode,
+    setThemeMode,
     toggleTheme,
+    palette,
+    setPalette,
+    hapticsEnabled,
+    setHapticsEnabled,
+    reducedMotion,
+    setReducedMotion,
+    glassEnabled,
+    setGlassEnabled,
     schedule,
     railNetwork,
     railSegments,

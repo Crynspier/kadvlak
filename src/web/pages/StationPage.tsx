@@ -12,6 +12,7 @@ import {
   TrainFront,
   X,
 } from 'lucide-react';
+import { getTrainCancellationInfo } from '../../lib/alerts/alertMatcher';
 import { formatHumanDate } from '../../lib/i18n';
 import { addDaysToDateStr, formatMinutesHHMM } from '../../lib/transit/calendar';
 import { getStationBoard } from '../../lib/transit/position';
@@ -21,6 +22,8 @@ import { PageSkeleton } from '../components/PageSkeleton';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import { useSmartBack } from '../hooks/useSmartBack';
 import { useWakeLock } from '../hooks/useWakeLock';
+import { triggerHaptic } from '../utils/haptics';
+import { prefetchRoute } from '../utils/routePrefetch';
 
 export function StationPage() {
   const { stopId = '' } = useParams();
@@ -250,25 +253,38 @@ export function StationPage() {
                   row.estimatedTimeMin,
                   hasDelta,
                 );
+                const cancelInfo = getTrainCancellationInfo(alerts, row.trainNumber, dateStr);
                 return (
                   <Link
                     key={`board-${row.trainNumber}-${row.timeMin}`}
                     to={`/vlak/${encodeURIComponent(row.trainNumber)}?date=${encodeURIComponent(dateStr)}`}
                     onClick={() => setBoardMode(false)}
-                    className="py-3 sm:py-3.5 grid grid-cols-[72px_78px_1fr_auto] sm:grid-cols-[92px_96px_1fr_140px] gap-3 items-center hover:bg-white/5 transition-colors"
+                    className={`py-3 sm:py-3.5 grid grid-cols-[72px_78px_1fr_auto] sm:grid-cols-[92px_96px_1fr_140px] gap-3 items-center hover:bg-white/5 transition-colors ${
+                      cancelInfo ? 'opacity-75' : ''
+                    }`}
                   >
                     <div className="flex flex-col leading-tight">
-                      <span className="mono text-lg sm:text-xl font-bold text-[#F8FAFC]">
+                      <span
+                        className={`mono text-lg sm:text-xl font-bold ${
+                          cancelInfo ? 'line-through text-[#94A3B8]' : 'text-[#F8FAFC]'
+                        }`}
+                      >
                         {formatMinutesHHMM(hasDelta ? row.estimatedTimeMin : row.timeMin)}
                       </span>
-                      {hasDelta && (
+                      {hasDelta && !cancelInfo && (
                         <span className="mono text-[11px] line-through text-[#64748B]">
                           {formatMinutesHHMM(row.timeMin)}
                         </span>
                       )}
                     </div>
 
-                    <span className="mono text-xs sm:text-sm font-bold px-2 py-0.5 rounded bg-white/10 text-[#F8FAFC] text-center">
+                    <span
+                      className={`mono text-xs sm:text-sm font-bold px-2 py-0.5 rounded text-center ${
+                        cancelInfo
+                          ? 'bg-[#F05A48]/20 text-[#F05A48] line-through'
+                          : 'bg-white/10 text-[#F8FAFC]'
+                      }`}
+                    >
                       {row.category} {row.trainNumber}
                     </span>
 
@@ -288,33 +304,45 @@ export function StationPage() {
                     </div>
 
                     <div className="flex flex-col items-end gap-0.5 text-right">
-                      <div className="mono text-xs sm:text-sm font-bold" style={{ color: statusColor }}>
-                        {row.hasReplacementBus
-                          ? 'BUS'
-                          : row.isLiveConfirmed && row.delayMinutes !== null
-                            ? row.delayMinutes === 0
-                              ? lang === 'hr'
-                                ? 'Na vrijeme'
-                                : 'On time'
-                              : row.delayMinutes > 0
-                                ? `+${row.delayMinutes} min`
-                                : `${row.delayMinutes} min`
-                            : row.delayMinutes
-                              ? `+${row.delayMinutes} min`
-                              : <span className="text-[#64748B] font-normal">{t.scheduled}</span>}
-                      </div>
-                      {countdownMin !== null && (
-                        <span
-                          className={`mono text-[11px] font-semibold ${
-                            countdownMin <= 10
-                              ? 'text-[#F59E0B]'
-                              : countdownMin <= 30
-                                ? 'text-[#60A5FA]'
-                                : 'text-[#94A3B8]'
-                          }`}
-                        >
-                          {formatCountdownLabel(countdownMin)}
-                        </span>
+                      {cancelInfo ? (
+                        <div className="mono text-xs sm:text-sm font-bold text-[#F05A48]">
+                          {cancelInfo.replacementTrain
+                            ? `${lang === 'hr' ? 'Izostaje' : 'Cancelled'} → ${cancelInfo.replacementTrain}`
+                            : lang === 'hr'
+                              ? 'Izostaje'
+                              : 'Cancelled'}
+                        </div>
+                      ) : (
+                        <>
+                          <div className="mono text-xs sm:text-sm font-bold" style={{ color: statusColor }}>
+                            {row.hasReplacementBus
+                              ? 'BUS'
+                              : row.isLiveConfirmed && row.delayMinutes !== null
+                                ? row.delayMinutes === 0
+                                  ? lang === 'hr'
+                                    ? 'Na vrijeme'
+                                    : 'On time'
+                                  : row.delayMinutes > 0
+                                    ? `+${row.delayMinutes} min`
+                                    : `${row.delayMinutes} min`
+                                : row.delayMinutes
+                                  ? `+${row.delayMinutes} min`
+                                  : <span className="text-[#64748B] font-normal">{t.scheduled}</span>}
+                          </div>
+                          {countdownMin !== null && (
+                            <span
+                              className={`mono text-[11px] font-semibold ${
+                                countdownMin <= 10
+                                  ? 'text-[#F59E0B]'
+                                  : countdownMin <= 30
+                                    ? 'text-[#60A5FA]'
+                                    : 'text-[#94A3B8]'
+                              }`}
+                            >
+                              {formatCountdownLabel(countdownMin)}
+                            </span>
+                          )}
+                        </>
                       )}
                     </div>
                   </Link>
@@ -351,14 +379,15 @@ export function StationPage() {
           </button>
           <button
             type="button"
-            onClick={() =>
+            onClick={() => {
+              triggerHaptic(8);
               toggleFavorite({
                 id: `station:${stop.id}`,
                 type: 'station',
                 label: stop.name,
                 url: `/kolodvor/${encodeURIComponent(stop.id)}`,
-              })
-            }
+              });
+            }}
             aria-pressed={isFavorite(`station:${stop.id}`)}
             aria-label={
               isFavorite(`station:${stop.id}`)
@@ -572,36 +601,51 @@ export function StationPage() {
             const countdownMin = !passed
               ? getCountdownMinutes(row.timeMin, row.estimatedTimeMin, hasDelta)
               : null;
+            const cancelInfo = getTrainCancellationInfo(alerts, row.trainNumber, dateStr);
 
             return (
               <Link
                 key={`${row.trainNumber}-${row.timeMin}`}
                 to={`/vlak/${encodeURIComponent(row.trainNumber)}?date=${encodeURIComponent(dateStr)}`}
-                className="hairline-row py-3 px-1.5 grid grid-cols-[58px_72px_1fr_auto] gap-2.5 sm:gap-3 items-center hover:bg-[var(--surface-subtle)] transition-colors"
+                onPointerEnter={() => prefetchRoute('/vlak')}
+                onTouchStart={() => prefetchRoute('/vlak')}
+                className={`hairline-row cv-auto py-3 px-1.5 grid grid-cols-[58px_72px_1fr_auto] gap-2.5 sm:gap-3 items-center hover:bg-[var(--surface-subtle)] transition-colors ${
+                  cancelInfo ? 'opacity-80' : ''
+                }`}
               >
                 <div className="flex flex-col leading-tight">
                   <span
                     className={`mono text-base font-bold ${
-                      passed ? 'text-[var(--fg-subtle)]' : 'text-[var(--fg)]'
+                      cancelInfo
+                        ? 'line-through text-[var(--fg-subtle)]'
+                        : passed
+                          ? 'text-[var(--fg-subtle)]'
+                          : 'text-[var(--fg)]'
                     }`}
                   >
                     {formatMinutesHHMM(hasDelta ? row.estimatedTimeMin : row.timeMin)}
                   </span>
-                  {hasDelta && (
+                  {hasDelta && !cancelInfo && (
                     <span className="mono text-[11px] line-through text-[var(--fg-subtle)]">
                       {formatMinutesHHMM(row.timeMin)}
                     </span>
                   )}
                 </div>
 
-                <span className="mono text-xs font-semibold px-1.5 py-0.5 rounded bg-[var(--surface)] border border-[var(--border)] text-center text-[var(--fg)]">
+                <span
+                  className={`mono text-xs font-semibold px-1.5 py-0.5 rounded border text-center ${
+                    cancelInfo
+                      ? 'bg-[var(--status-danger-soft)] border-[var(--status-danger)]/40 text-[var(--status-danger)] line-through'
+                      : 'bg-[var(--surface)] border-[var(--border)] text-[var(--fg)]'
+                  }`}
+                >
                   {row.category} {row.trainNumber}
                 </span>
 
                 <div className="min-w-0">
                   <div
                     className={`text-sm font-medium truncate ${
-                      passed ? 'text-[var(--fg-subtle)]' : 'text-[var(--fg)]'
+                      passed || cancelInfo ? 'text-[var(--fg-subtle)]' : 'text-[var(--fg)]'
                     }`}
                   >
                     {tab === 'departures' ? `→ ${row.counterpartStopName}` : `← ${row.counterpartStopName}`}
@@ -628,46 +672,58 @@ export function StationPage() {
                 </div>
 
                 <div className="flex flex-col items-end gap-1 text-right shrink-0">
-                  <div>
-                    {row.hasReplacementBus ? (
-                      <span className="inline-flex items-center gap-1 mono text-xs font-semibold text-[var(--status-warn)]">
-                        <Bus size={13} strokeWidth={2} aria-hidden="true" />
-                        BUS
-                      </span>
-                    ) : row.isLiveConfirmed && row.delayMinutes !== null ? (
-                      <span
-                        className="mono text-xs font-semibold px-1.5 py-0.5 rounded"
-                        style={{
-                          color: toneColor,
-                          backgroundColor: `${toneColor}1F`,
-                        }}
-                      >
-                        {row.delayMinutes === 0
-                          ? '✓ 0m'
-                          : row.delayMinutes > 0
-                            ? `+${row.delayMinutes}m`
-                            : `${row.delayMinutes}m`}
-                      </span>
-                    ) : row.delayMinutes ? (
-                      <span className="mono text-xs font-semibold text-[var(--status-danger)]">
-                        +{row.delayMinutes}m
-                      </span>
-                    ) : (
-                      <span className="text-xs text-[var(--fg-subtle)]">{t.scheduled}</span>
-                    )}
-                  </div>
-                  {countdownMin !== null && (
-                    <span
-                      className={`mono text-[11px] font-semibold leading-tight ${
-                        countdownMin <= 10
-                          ? 'px-1.5 py-0.5 rounded bg-[var(--status-warn-soft)] text-[var(--status-warn)]'
-                          : countdownMin <= 30
-                            ? 'px-1.5 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent-text)]'
-                            : 'text-[var(--fg-muted)] font-medium'
-                      }`}
-                    >
-                      {formatCountdownLabel(countdownMin)}
+                  {cancelInfo ? (
+                    <span className="mono text-xs font-semibold px-1.5 py-0.5 rounded bg-[var(--status-danger-soft)] text-[var(--status-danger)]">
+                      {cancelInfo.replacementTrain
+                        ? `${lang === 'hr' ? 'Izostaje' : 'Cancelled'} → ${cancelInfo.replacementTrain}`
+                        : lang === 'hr'
+                          ? 'Izostaje'
+                          : 'Cancelled'}
                     </span>
+                  ) : (
+                    <>
+                      <div>
+                        {row.hasReplacementBus ? (
+                          <span className="inline-flex items-center gap-1 mono text-xs font-semibold text-[var(--status-warn)]">
+                            <Bus size={13} strokeWidth={2} aria-hidden="true" />
+                            BUS
+                          </span>
+                        ) : row.isLiveConfirmed && row.delayMinutes !== null ? (
+                          <span
+                            className="mono text-xs font-semibold px-1.5 py-0.5 rounded"
+                            style={{
+                              color: toneColor,
+                              backgroundColor: `${toneColor}1F`,
+                            }}
+                          >
+                            {row.delayMinutes === 0
+                              ? '✓ 0m'
+                              : row.delayMinutes > 0
+                                ? `+${row.delayMinutes}m`
+                                : `${row.delayMinutes}m`}
+                          </span>
+                        ) : row.delayMinutes ? (
+                          <span className="mono text-xs font-semibold text-[var(--status-danger)]">
+                            +{row.delayMinutes}m
+                          </span>
+                        ) : (
+                          <span className="text-xs text-[var(--fg-subtle)]">{t.scheduled}</span>
+                        )}
+                      </div>
+                      {countdownMin !== null && (
+                        <span
+                          className={`mono text-[11px] font-semibold leading-tight ${
+                            countdownMin <= 10
+                              ? 'px-1.5 py-0.5 rounded bg-[var(--status-warn-soft)] text-[var(--status-warn)]'
+                              : countdownMin <= 30
+                                ? 'px-1.5 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                                : 'text-[var(--fg-muted)] font-medium'
+                          }`}
+                        >
+                          {formatCountdownLabel(countdownMin)}
+                        </span>
+                      )}
+                    </>
                   )}
                 </div>
               </Link>

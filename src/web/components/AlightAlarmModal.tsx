@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { AlarmClock, Trash2, Volume2, X } from 'lucide-react';
 import type { Lang } from '../../lib/i18n';
 import { formatMinutesHHMM } from '../../lib/transit/calendar';
+import { triggerHaptic } from '../utils/haptics';
 import { haversineKm } from '../../lib/transit/raptor';
 
 export interface AlightAlarmConfig {
@@ -172,6 +173,7 @@ export function AlightAlarmModal({
       mode,
       value: safeValue,
     });
+    triggerHaptic(10);
     onClose();
   };
 
@@ -180,14 +182,14 @@ export function AlightAlarmModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="alight-alarm-title"
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-[2px] p-0 sm:p-4"
+      className="sheet-backdrop fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-xs p-0 sm:p-4"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
       <form
         onSubmit={handleSubmit}
-        className="w-full sm:max-w-md rounded-t-[var(--radius-lg)] sm:rounded-[var(--radius-lg)] border border-[var(--border-strong)] bg-[var(--surface)] text-[var(--fg)] shadow-2xl overflow-hidden flex flex-col"
+        className="sheet-panel glass-sheet w-full sm:max-w-md rounded-t-[var(--radius-lg)] sm:rounded-[var(--radius-lg)] border border-[var(--border-strong)] text-[var(--fg)] overflow-hidden flex flex-col"
       >
         {/* Header */}
         <div className="px-4 py-3 border-b border-[var(--border)] flex items-center justify-between gap-2">

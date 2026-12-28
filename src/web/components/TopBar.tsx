@@ -5,22 +5,21 @@ import {
   GitBranch,
   Info,
   Map as MapIcon,
-  Moon,
   RefreshCw,
   Search,
-  Sun,
+  SlidersHorizontal,
   WifiOff,
 } from 'lucide-react';
 import { formatRelativeAge, formatRelativeMinutes } from '../../lib/i18n';
 import { useApp } from '../context/AppContext';
+import { prefetchRoute } from '../utils/routePrefetch';
+import { SettingsModal } from './SettingsModal';
 
 export function TopBar() {
   const {
     lang,
     setLang,
     t,
-    theme,
-    toggleTheme,
     currentAlerts,
     alertsUpdatedAt,
     liveUpdatedAt,
@@ -32,6 +31,7 @@ export function TopBar() {
   } = useApp();
 
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [settingsOpen, setSettingsOpen] = useState(false);
 
   useEffect(() => {
     const tick = () => setNowMs(Date.now());
@@ -100,15 +100,30 @@ export function TopBar() {
         <Search size={15} strokeWidth={1.75} aria-hidden="true" />
         <span>{t.navSearch}</span>
       </NavLink>
-      <NavLink to="/planer" className={navLinkClass}>
+      <NavLink
+        to="/planer"
+        className={navLinkClass}
+        onPointerEnter={() => prefetchRoute('/planer')}
+        onTouchStart={() => prefetchRoute('/planer')}
+      >
         <GitBranch size={15} strokeWidth={1.75} aria-hidden="true" />
         <span>{lang === 'hr' ? 'Planer' : 'Builder'}</span>
       </NavLink>
-      <NavLink to="/karta" className={navLinkClass}>
+      <NavLink
+        to="/karta"
+        className={navLinkClass}
+        onPointerEnter={() => prefetchRoute('/karta')}
+        onTouchStart={() => prefetchRoute('/karta')}
+      >
         <MapIcon size={15} strokeWidth={1.75} aria-hidden="true" />
         <span>{t.navMap}</span>
       </NavLink>
-      <NavLink to="/stanje" className={navLinkClass}>
+      <NavLink
+        to="/stanje"
+        className={navLinkClass}
+        onPointerEnter={() => prefetchRoute('/stanje')}
+        onTouchStart={() => prefetchRoute('/stanje')}
+      >
         <AlertTriangle size={15} strokeWidth={1.75} aria-hidden="true" />
         <span>{t.navStatus}</span>
         {currentAlerts.length > 0 && (
@@ -121,7 +136,7 @@ export function TopBar() {
   );
 
   return (
-    <header data-nosnippet className="sticky top-0 z-30 border-b border-[var(--border)] bg-[var(--bg)]">
+    <header data-nosnippet className="sticky top-0 z-30 border-b border-[var(--border)] glass-bar">
       <div className="container-shell flex items-center justify-between gap-2 h-14">
         <div className="flex items-center gap-6 min-w-0">
           <Link
@@ -161,7 +176,9 @@ export function TopBar() {
             className="btn-ghost !min-h-[36px] !px-2 sm:!px-2.5 text-xs"
           >
             <span
-              className="w-1.5 h-1.5 rounded-full shrink-0"
+              className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                !isOffline && !isLiveStale && liveUpdatedAt ? 'live-dot-pulse' : ''
+              }`}
               style={{ backgroundColor: freshnessDotColor }}
               aria-hidden="true"
             />
@@ -184,7 +201,7 @@ export function TopBar() {
           <button
             type="button"
             onClick={() => setLang(lang === 'hr' ? 'en' : 'hr')}
-            className="btn-ghost !min-h-[36px] !px-2.5 mono text-xs font-semibold"
+            className="hidden sm:inline-flex btn-ghost !min-h-[36px] !px-2.5 mono text-xs font-semibold"
             aria-label={lang === 'hr' ? 'Switch to English' : 'Prebaci na hrvatski'}
           >
             {lang === 'hr' ? 'EN' : 'HR'}
@@ -192,6 +209,7 @@ export function TopBar() {
 
           <Link
             to="/o-aplikaciji"
+            onPointerEnter={() => prefetchRoute('/o-aplikaciji')}
             className="btn-ghost !min-h-[36px] !px-2.5"
             aria-label={lang === 'hr' ? 'O aplikaciji i pravna napomena' : 'About & legal disclaimer'}
             title={lang === 'hr' ? 'O aplikaciji i pravna napomena' : 'About & legal disclaimer'}
@@ -201,19 +219,17 @@ export function TopBar() {
 
           <button
             type="button"
-            onClick={toggleTheme}
+            onClick={() => setSettingsOpen(true)}
             className="btn-ghost !min-h-[36px] !px-2.5"
-            aria-label={theme === 'dark' ? t.lightMode : t.darkMode}
-            title={theme === 'dark' ? t.lightMode : t.darkMode}
+            aria-label={lang === 'hr' ? 'Postavke i izgled' : 'Settings & appearance'}
+            title={lang === 'hr' ? 'Postavke i izgled' : 'Settings & appearance'}
           >
-            {theme === 'dark' ? (
-              <Sun size={15} strokeWidth={1.75} aria-hidden="true" />
-            ) : (
-              <Moon size={15} strokeWidth={1.75} aria-hidden="true" />
-            )}
+            <SlidersHorizontal size={15} strokeWidth={1.75} aria-hidden="true" />
           </button>
         </div>
       </div>
+
+      <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
 
       {isOffline && (
         <div className="border-t border-[var(--border)] bg-[var(--status-warn-soft)] text-[var(--status-warn)]">

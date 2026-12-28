@@ -18,7 +18,11 @@ import {
   Ticket,
   TrainFront,
 } from 'lucide-react';
-import { getAlertSummaryForTrain, isAlertReplacementBusForTrain } from '../../lib/alerts/alertMatcher';
+import {
+  getAlertSummaryForTrain,
+  getTrainCancellationInfo,
+  isAlertReplacementBusForTrain,
+} from '../../lib/alerts/alertMatcher';
 import { formatHumanDate, formatTransfersCount } from '../../lib/i18n';
 import {
   addDaysToDateStr,
@@ -39,6 +43,8 @@ import { StationAutocomplete } from '../components/StationAutocomplete';
 import { TransferGauge } from '../components/TransferGauge';
 import { useApp } from '../context/AppContext';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
+import { triggerHaptic } from '../utils/haptics';
+import { prefetchRoute } from '../utils/routePrefetch';
 
 type JourneyTemporalState = 'past' | 'active' | 'upcoming';
 
@@ -90,11 +96,13 @@ export function RoutePage() {
     setExpandedId(null);
     setMapJourneyId(null);
     setShowPast(false);
+    setDirectOnly(false);
   }, [initialFromIdx, initialToIdx, dateParam]);
   const [simDelayMin, setSimDelayMin] = useState(0);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [mapJourneyId, setMapJourneyId] = useState<string | null>(null);
   const [showPast, setShowPast] = useState(false);
+  const [directOnly, setDirectOnly] = useState(false);
   const [routeCopied, setRouteCopied] = useState(false);
   const [swapTurns, setSwapTurns] = useState(0);
   const [liveExactMin, setLiveExactMin] = useState<number>(() => getZagrebExactMinutes());
@@ -134,12 +142,33 @@ export function RoutePage() {
     });
   }, [schedule, activeFromIdx, activeToIdx, dateParam, alerts, simDelayMin]);
 
+  const hasDirectAndTransfer = useMemo(() => {
+    let hasDirect = false;
+    let hasTransfer = false;
+    for (const j of allJourneys) {
+      if (j.transfers.length === 0) hasDirect = true;
+      else hasTransfer = true;
+      if (hasDirect && hasTransfer) return true;
+    }
+    return false;
+  }, [allJourneys]);
+
+  const directCount = useMemo(
+    () => allJourneys.filter((j) => j.transfers.length === 0).length,
+    [allJourneys],
+  );
+
+  const visibleJourneys = useMemo(
+    () => (directOnly && hasDirectAndTransfer ? allJourneys.filter((j) => j.transfers.length === 0) : allJourneys),
+    [allJourneys, directOnly, hasDirectAndTransfer],
+  );
+
   const classified = useMemo(() => {
     const past: JourneyOption[] = [];
     const active: JourneyOption[] = [];
     const upcoming: JourneyOption[] = [];
 
-    for (const j of allJourneys) {
+    for (const j of visibleJourneys) {
       if (dateParam < clock.dateStr) {
         past.push(j);
       } else if (!isToday) {
@@ -161,7 +190,7 @@ export function RoutePage() {
       }
     }
     return { past, active, upcoming };
-  }, [allJourneys, dateParam, isToday, clock.dateStr, clock.minutesOfDay, liveByTrain]);
+  }, [visibleJourneys, dateParam, isToday, clock.dateStr, clock.minutesOfDay, liveByTrain]);
 
   const fromStop = activeFromIdx !== null ? stops[activeFromIdx] : null;
   const toStop = activeToIdx !== null ? stops[activeToIdx] : null;
@@ -410,8 +439,22 @@ export function RoutePage() {
         ? { ...staticOpenMapData, liveTrains: liveOpenMapTrains }
         : null;
 
+    const legCancellations = journey.legs.map((leg) =>
+      getTrainCancellationInfo(alerts, leg.trainNumber, dateParam),
+    );
+    const anyCancelled = legCancellations.some(Boolean);
+    const firstConfirmedStop =
+      isToday && !isPast
+        ? journey.legs
+            .map((leg) => liveByTrain[leg.trainNumber]?.confirmedStopName ?? null)
+            .find((s): s is string => Boolean(s)) ?? null
+        : null;
+
     return (
-      <div key={journey.id} className={`hairline-row ${isPast ? 'opacity-65' : ''}`}>
+      <div
+        key={journey.id}
+        className={`hairline-row cv-auto ${isPast ? 'opacity-65' : ''}`}
+      >
         <button
           type="button"
           onClick={() => setExpandedId(isOpen ? null : journey.id)}
@@ -473,14 +516,26 @@ export function RoutePage() {
               {journey.legs.map((leg, i) => {
                 const liveDelay =
                   isToday && !isPast ? liveByTrain[leg.trainNumber]?.delayMinutes ?? null : null;
+                const cancelInfo = legCancellations[i];
                 return (
                   <span key={`${leg.trainNumber}-${i}`} className="inline-flex items-center gap-1 text-xs">
                     {i > 0 && <span className="text-[var(--fg-subtle)]">→</span>}
-                    <span className="mono font-semibold px-1.5 py-0.5 rounded bg-[var(--surface)] border border-[var(--border)] text-[var(--fg)] inline-flex items-center gap-1">
-                      <span>
+                    <span
+                      className={`mono font-semibold px-1.5 py-0.5 rounded border inline-flex items-center gap-1 ${
+                        cancelInfo
+                          ? 'bg-[var(--status-danger-soft)] border-[var(--status-danger)]/40 text-[var(--status-danger)]'
+                          : 'bg-[var(--surface)] border-[var(--border)] text-[var(--fg)]'
+                      }`}
+                    >
+                      <span className={cancelInfo ? 'line-through' : undefined}>
                         {leg.category} {leg.trainNumber}
                       </span>
-                      {liveDelay !== null && liveDelay !== 0 && (
+                      {cancelInfo?.replacementTrain && (
+                        <span className="text-[11px] font-bold text-[var(--accent-text)]">
+                          → {cancelInfo.replacementTrain}
+                        </span>
+                      )}
+                      {!cancelInfo && liveDelay !== null && liveDelay !== 0 && (
                         <span
                           className="text-[11px] font-bold"
                           style={{
@@ -500,6 +555,23 @@ export function RoutePage() {
               <span className="text-xs text-[var(--fg-muted)]">
                 · {formatTransfersCount(journey.transfers.length, lang)}
               </span>
+              {firstConfirmedStop && !anyCancelled && (
+                <span
+                  title={
+                    lang === 'hr'
+                      ? `Zadnji potvrđeni kolodvor: ${firstConfirmedStop}`
+                      : `Last confirmed station: ${firstConfirmedStop}`
+                  }
+                  className="text-[11px] text-[var(--status-ok)] font-medium truncate max-w-[140px]"
+                >
+                  · {firstConfirmedStop}
+                </span>
+              )}
+              {anyCancelled && (
+                <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-semibold bg-[var(--status-danger-soft)] text-[var(--status-danger)]">
+                  {lang === 'hr' ? 'Izostaje' : 'Cancelled'}
+                </span>
+              )}
               {journey.hasReplacementBus && (
                 <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-semibold bg-[var(--status-warn-soft)] text-[var(--status-warn)]">
                   <Bus size={12} strokeWidth={2} aria-hidden="true" />
@@ -627,10 +699,25 @@ export function RoutePage() {
                       />
                       <Link
                         to={scopedTrainUrl}
-                        className="mono text-sm font-bold text-[var(--accent-text)] hover:underline"
+                        onPointerEnter={() => prefetchRoute('/vlak')}
+                        onTouchStart={() => prefetchRoute('/vlak')}
+                        className={`mono text-sm font-bold hover:underline ${
+                          legCancellations[legIdx]
+                            ? 'line-through text-[var(--status-danger)]'
+                            : 'text-[var(--accent-text)]'
+                        }`}
                       >
                         {leg.category} {leg.trainNumber}
                       </Link>
+                      {legCancellations[legIdx]?.replacementTrain && (
+                        <Link
+                          to={`/vlak/${encodeURIComponent(legCancellations[legIdx]!.replacementTrain!)}?date=${encodeURIComponent(dateParam)}`}
+                          onPointerEnter={() => prefetchRoute('/vlak')}
+                          className="mono text-xs font-bold px-1.5 py-0.5 rounded bg-[var(--accent-soft)] border border-[var(--accent-border)] text-[var(--accent-text)] hover:underline shrink-0"
+                        >
+                          {lang === 'hr' ? 'Zamjena:' : 'Replacement:'} {legCancellations[legIdx]!.replacementTrain}
+                        </Link>
+                      )}
                       <span className="text-sm font-medium text-[var(--fg)] truncate">
                         {leg.fromStopName} → {leg.toStopName}
                       </span>
@@ -808,6 +895,7 @@ export function RoutePage() {
           <button
             type="button"
             onClick={() => {
+              triggerHaptic(8);
               setDraftFromIdx(draftToIdx);
               setDraftToIdx(draftFromIdx);
               setSwapTurns((n) => n + 1);
@@ -898,14 +986,15 @@ export function RoutePage() {
             <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
-                onClick={() =>
+                onClick={() => {
+                  triggerHaptic(8);
                   toggleFavorite({
                     id: `route:${fromStop.id}->${toStop.id}`,
                     type: 'route',
                     label: `${fromStop.name} → ${toStop.name}`,
                     url: `/relacija?from=${encodeURIComponent(fromStop.id)}&to=${encodeURIComponent(toStop.id)}`,
-                  })
-                }
+                  });
+                }}
                 aria-pressed={isFavorite(`route:${fromStop.id}->${toStop.id}`)}
                 aria-label={
                   isFavorite(`route:${fromStop.id}->${toStop.id}`)
@@ -1006,33 +1095,53 @@ export function RoutePage() {
             </p>
           </div>
 
-          {allJourneys.some((j) => j.transfers.length > 0) && (
-            <div className="flex items-center gap-2 text-xs">
-              <span className="text-[var(--fg-muted)]">{t.simulateDelay}:</span>
-              <div className="inline-flex rounded-[var(--radius-sm)] border border-[var(--border)] overflow-hidden">
-                {[0, 5, 10, 15, 20].map((m) => (
-                  <button
-                    key={m}
-                    type="button"
-                    onClick={() => setSimDelayMin(m)}
-                    className={`px-2 py-1 mono text-xs cursor-pointer transition-colors ${
-                      simDelayMin === m
-                        ? 'bg-[var(--accent)] text-[var(--accent-fg)] font-semibold'
-                        : 'bg-[var(--surface)] text-[var(--fg-muted)] hover:text-[var(--fg)]'
-                    }`}
-                  >
-                    {m === 0 ? '0' : `+${m}m`}
-                  </button>
-                ))}
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            {hasDirectAndTransfer && (
+              <button
+                type="button"
+                aria-pressed={directOnly}
+                onClick={() => {
+                  triggerHaptic(6);
+                  setDirectOnly((v) => !v);
+                }}
+                className={`min-h-[32px] px-2.5 rounded-[var(--radius-sm)] font-semibold border cursor-pointer transition-colors ${
+                  directOnly
+                    ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]'
+                    : 'border-[var(--border)] bg-[var(--surface)] text-[var(--fg-muted)] hover:text-[var(--fg)]'
+                }`}
+              >
+                {lang === 'hr' ? 'Samo izravni' : 'Direct only'}{' '}
+                <span className="mono opacity-80">({directCount})</span>
+              </button>
+            )}
+            {allJourneys.some((j) => j.transfers.length > 0) && !directOnly && (
+              <div className="flex items-center gap-2">
+                <span className="text-[var(--fg-muted)]">{t.simulateDelay}:</span>
+                <div className="inline-flex rounded-[var(--radius-sm)] border border-[var(--border)] overflow-hidden">
+                  {[0, 5, 10, 15, 20].map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      onClick={() => setSimDelayMin(m)}
+                      className={`px-2 py-1 mono text-xs cursor-pointer transition-colors ${
+                        simDelayMin === m
+                          ? 'bg-[var(--accent)] text-[var(--accent-fg)] font-semibold'
+                          : 'bg-[var(--surface)] text-[var(--fg-muted)] hover:text-[var(--fg)]'
+                      }`}
+                    >
+                      {m === 0 ? '0' : `+${m}m`}
+                    </button>
+                  ))}
+                </div>
               </div>
-            </div>
-          )}
+            )}
+          </div>
         </div>
       )}
 
       {/* Sticky Mobile Route Summary Strip */}
       {fromStop && toStop && allJourneys.length > 0 && (
-        <div className="sm:hidden sticky top-14 z-20 -mx-4 px-4 py-2 border-y border-[var(--border)] bg-[var(--bg)]/95 backdrop-blur-sm flex items-center justify-between gap-2 text-xs">
+        <div className="sm:hidden sticky top-14 z-20 -mx-4 px-4 py-2 border-y border-[var(--border)] glass-bar flex items-center justify-between gap-2 text-xs">
           <div className="min-w-0 flex items-center gap-1.5">
             <span className="font-bold text-[var(--fg)] truncate">
               {fromStop.name} → {toStop.name}
@@ -1238,6 +1347,29 @@ export function RoutePage() {
               classified.upcoming.map((j) => renderJourneyRow(j, 'upcoming'))
             )}
           </section>
+
+          {fromStop && toStop && (
+            <div className="flex justify-end pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  const nextDay = addDaysToDateStr(dateParam, 1);
+                  setDraftDate(nextDay);
+                  setSearchParams(
+                    new URLSearchParams({ from: fromStop.id, to: toStop.id, date: nextDay }),
+                  );
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+                className="btn-ghost !min-h-[36px] text-xs"
+              >
+                <span>
+                  {lang === 'hr'
+                    ? `Pogledaj vlakove za sljedeći dan (${addDaysToDateStr(dateParam, 1).slice(8, 10)}.${addDaysToDateStr(dateParam, 1).slice(5, 7)}.) →`
+                    : `View trains for next day (${addDaysToDateStr(dateParam, 1)}) →`}
+                </span>
+              </button>
+            </div>
+          )}
         </div>
       )}
     </main>

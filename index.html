@@ -91,12 +91,28 @@
     <script>
       (function () {
         try {
-          var t = localStorage.getItem('kadvlak-theme');
-          if (t === 'light' || t === 'dark') {
-            document.documentElement.setAttribute('data-theme', t);
-            var m = document.querySelector('meta[name="theme-color"]');
-            if (m) m.setAttribute('content', t === 'light' ? '#F6F5F0' : '#111214');
-          }
+          var mode = localStorage.getItem('kadvlak-theme-mode') || localStorage.getItem('kadvlak-theme') || 'dark';
+          var resolved =
+            mode === 'system'
+              ? window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches
+                ? 'light'
+                : 'dark'
+              : mode === 'light'
+                ? 'light'
+                : 'dark';
+          var palette = localStorage.getItem('kadvlak-palette') || 'default';
+          var glass = localStorage.getItem('kadvlak-glass') || 'on';
+          var motion = localStorage.getItem('kadvlak-motion') || 'auto';
+          document.documentElement.setAttribute('data-theme', resolved);
+          if (palette !== 'default') document.documentElement.setAttribute('data-palette', palette);
+          if (glass === 'off') document.documentElement.setAttribute('data-glass', 'off');
+          if (motion === 'reduced') document.documentElement.setAttribute('data-motion', 'reduced');
+          var colors = {
+            dark: { default: '#111214', oled: '#000000', amber: '#13110e', emerald: '#0f1415' },
+            light: { default: '#F6F5F0', oled: '#FFFFFF', amber: '#F8F4EC', emerald: '#F3F7F5' }
+          };
+          var m = document.querySelector('meta[name="theme-color"]');
+          if (m) m.setAttribute('content', (colors[resolved] && colors[resolved][palette]) || (resolved === 'light' ? '#F6F5F0' : '#111214'));
         } catch (e) {}
       })();
     </script>

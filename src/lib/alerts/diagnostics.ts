@@ -1,4 +1,5 @@
 import { extractAlertTrainInsights, formatNoticeText } from './alertMatcher';
+import type { HzppAlertParseAudit } from './hzppParser';
 import type { ScheduleBundle, ServiceAlert } from '../transit/types';
 
 export type NoticeDiagnosticKind =
@@ -11,6 +12,7 @@ export type NoticeDiagnosticKind =
   | 'missing_bus_route'
   | 'residual_dot_time'
   | 'footer_leak'
+  | 'dropped_content'
   | 'daily_snapshot';
 
 export interface NoticeDiagnosticRecord {
@@ -57,6 +59,7 @@ export function inspectAlertParseDiagnostics(
   alerts: ServiceAlert[],
   bundle: ScheduleBundle | null,
   meta?: NoticeFetchDiagMeta,
+  audits?: HzppAlertParseAudit[],
 ): NoticeDiagnosticRecord[] {
   const records: NoticeDiagnosticRecord[] = [];
   const seenFp = new Set<string>();
@@ -101,12 +104,17 @@ export function inspectAlertParseDiagnostics(
   }
 
   const validGtfsTrains = bundle ? new Set(bundle.trips.map((t) => t.n)) : null;
+  const auditByAlertId = new Map<string, HzppAlertParseAudit>();
+  for (const a of audits ?? []) {
+    auditByAlertId.set(a.alertId, a);
+  }
 
   for (const alert of alerts) {
     const insights = extractAlertTrainInsights(alert);
     const changes = alert.changes && alert.changes.length > 0 ? alert.changes : [alert.summary];
+    const audit = auditByAlertId.get(alert.id);
 
-    // 1. Archive one compact deduplicated snapshot per unique daily notice so edge cases can be audited later
+    // 1. Archive one compact deduplicated snapshot per unique daily notice (including raw vs displayed diff)
     if (alert.category === 'daily') {
       const contentKey = `${alert.title}|${changes.join('\n')}`;
       push({
@@ -137,8 +145,44 @@ export function inspectAlertParseDiagnostics(
               pointsCount: r.busRouteCoords.length,
             };
           }),
+          ...(audit
+            ? {
+                rawVsDisplayed: {
+                  rawParagraphCount: audit.rawParagraphs.length,
+                  displayedCount: audit.displayedChanges.length,
+                  droppedCount: audit.droppedParagraphs.length,
+                  rawParagraphs: audit.rawParagraphs,
+                  droppedParagraphs: audit.droppedParagraphs,
+                },
+              }
+            : {}),
         },
       });
+    }
+
+    // 1b. Flag suspicious dropped non-footer paragraphs that actually contained disruption text or train numbers
+    if (audit && audit.droppedParagraphs.length > 0) {
+      for (const drop of audit.droppedParagraphs) {
+        if (drop.reason === 'footer' || drop.reason === 'section_header') continue;
+        const hasDisruptionWord = DISRUPTION_HINT_RE.test(drop.text);
+        const hasTrainNum = /(?<![\d.:])\b\d{3,5}\b(?![\d:]|\.\d)/.test(
+          drop.text.replace(/\b20\d{2}\b/g, ''),
+        );
+        if (hasDisruptionWord || hasTrainNum || drop.reason === 'truncated_limit') {
+          push({
+            kind: 'dropped_content',
+            fingerprint: makeFingerprint('dropped_content', `${drop.reason}|${drop.text.slice(0, 140)}`),
+            alertId: alert.id,
+            alertCategory: alert.category,
+            alertTitle: alert.title,
+            summary: `Dropped (${drop.reason}) paragraph with potential transit info`,
+            payload: {
+              reason: drop.reason,
+              droppedText: drop.text,
+            },
+          });
+        }
+      }
     }
 
     // 2. Flag generic fallback 'affected' chips (Croatian phrasing our classifier didn't specifically recognize)

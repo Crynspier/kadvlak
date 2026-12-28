@@ -205,8 +205,26 @@ function cleanNoticeLine(raw: string): string {
   return formatNoticeText(stripped);
 }
 
-function buildStructuredChanges(paragraphs: string[], isDaily: boolean): string[] {
+export interface HzppDroppedParagraph {
+  text: string;
+  reason: 'footer' | 'boilerplate' | 'too_short' | 'truncated_limit' | 'section_header';
+}
+
+export interface HzppAlertParseAudit {
+  alertId: string;
+  category: ServiceAlert['category'];
+  title: string;
+  rawParagraphs: string[];
+  displayedChanges: string[];
+  droppedParagraphs: HzppDroppedParagraph[];
+}
+
+function buildStructuredChangesWithAudit(
+  paragraphs: string[],
+  isDaily: boolean,
+): { items: string[]; dropped: HzppDroppedParagraph[] } {
   const items: string[] = [];
+  const dropped: HzppDroppedParagraph[] = [];
   const maxItems = isDaily ? 24 : 10;
 
   if (!isDaily) {
@@ -227,7 +245,8 @@ function buildStructuredChanges(paragraphs: string[], isDaily: boolean): string[
       groupedTrainLines = [];
     };
 
-    for (const p of paragraphs) {
+    for (let pi = 0; pi < paragraphs.length; pi++) {
+      const p = paragraphs[pi];
       if (
         /^(?:mjesta\s+zaustavljanja\s+autobusa|hž\s+putnički|o\s+nama|pravila\s+privatnosti|međunarodni\s+promet)/i.test(
           p,
@@ -235,17 +254,29 @@ function buildStructuredChanges(paragraphs: string[], isDaily: boolean): string[
         /060\s*333\s*444|informacije@hzpp\.hr/i.test(p)
       ) {
         flushWorksGroup();
+        dropped.push({ text: p.slice(0, 260), reason: 'footer' });
         if (/^mjesta\s+zaustavljanja\s+autobusa/i.test(p)) continue;
+        for (let k = pi + 1; k < paragraphs.length; k++) {
+          dropped.push({ text: paragraphs[k].slice(0, 260), reason: 'footer' });
+        }
         break;
       }
       const cleaned = cleanNoticeLine(p);
-      if (cleaned.length < 15) continue;
+      if (cleaned.length < 15) {
+        dropped.push({ text: p.slice(0, 260), reason: cleaned.length === 0 ? 'boilerplate' : 'too_short' });
+        continue;
+      }
 
       if (/:\s*$/.test(cleaned)) {
         if (/^(?:kolodvor|stajalište|stajaliste)\b/i.test(cleaned)) {
           flushWorksGroup();
           items.push(cleaned);
-          if (items.length >= maxItems) break;
+          if (items.length >= maxItems) {
+            for (let k = pi + 1; k < paragraphs.length; k++) {
+              dropped.push({ text: paragraphs[k].slice(0, 260), reason: 'truncated_limit' });
+            }
+            break;
+          }
           continue;
         }
         flushWorksGroup();
@@ -262,10 +293,15 @@ function buildStructuredChanges(paragraphs: string[], isDaily: boolean): string[
 
       flushWorksGroup();
       items.push(cleaned.length > 420 ? `${cleaned.slice(0, 417).trimEnd()}…` : cleaned);
-      if (items.length >= maxItems) break;
+      if (items.length >= maxItems) {
+        for (let k = pi + 1; k < paragraphs.length; k++) {
+          dropped.push({ text: paragraphs[k].slice(0, 260), reason: 'truncated_limit' });
+        }
+        break;
+      }
     }
     flushWorksGroup();
-    return items.slice(0, maxItems);
+    return { items: items.slice(0, maxItems), dropped };
   }
 
   let activeColonIntro: string | null = null;
@@ -291,23 +327,31 @@ function buildStructuredChanges(paragraphs: string[], isDaily: boolean): string[
     groupedTrainLines = [];
   };
 
-  for (const p of paragraphs) {
+  for (let pi = 0; pi < paragraphs.length; pi++) {
+    const p = paragraphs[pi];
     // Stop before HŽPP contact/international boilerplate footer inside daily notice
     if (
       /^(?:međunarodni\s+promet|hž\s+putnički|o\s+nama|pravila\s+privatnosti)$/i.test(p) ||
       /informacije\s+možete\s+dobiti|060\s*333\s*444|informacije@hzpp\.hr/i.test(p)
     ) {
       flushGrouped();
+      for (let k = pi; k < paragraphs.length; k++) {
+        dropped.push({ text: paragraphs[k].slice(0, 260), reason: 'footer' });
+      }
       break;
     }
 
     const cleaned = cleanNoticeLine(p);
-    if (cleaned.length < 12) continue;
+    if (cleaned.length < 12) {
+      dropped.push({ text: p.slice(0, 260), reason: cleaned.length === 0 ? 'boilerplate' : 'too_short' });
+      continue;
+    }
 
     // Sub-heading like "Obavijest o zamjenskom prijevozu autobusom"
     if (/^obavijest\s+o\s+zamjenskom\s+prijevozu\s+autobusom$/i.test(cleaned)) {
       flushGrouped();
       activeSectionPrefix = 'Zamjenski autobus:';
+      dropped.push({ text: cleaned, reason: 'section_header' });
       continue;
     }
 
@@ -333,7 +377,12 @@ function buildStructuredChanges(paragraphs: string[], isDaily: boolean): string[
     if (activeSectionPrefix && /^[a-zčćžšđ]/.test(cleaned)) {
       const prefixed = `${activeSectionPrefix} ${cleaned}`;
       items.push(prefixed.length > 380 ? `${prefixed.slice(0, 377).trimEnd()}…` : prefixed);
-      if (items.length >= maxItems) break;
+      if (items.length >= maxItems) {
+        for (let k = pi + 1; k < paragraphs.length; k++) {
+          dropped.push({ text: paragraphs[k].slice(0, 260), reason: 'truncated_limit' });
+        }
+        break;
+      }
       continue;
     }
 
@@ -348,11 +397,16 @@ function buildStructuredChanges(paragraphs: string[], isDaily: boolean): string[
       items.push(part.length > 380 ? `${part.slice(0, 377).trimEnd()}…` : part);
       if (items.length >= maxItems) break;
     }
-    if (items.length >= maxItems) break;
+    if (items.length >= maxItems) {
+      for (let k = pi + 1; k < paragraphs.length; k++) {
+        dropped.push({ text: paragraphs[k].slice(0, 260), reason: 'truncated_limit' });
+      }
+      break;
+    }
   }
 
   flushGrouped();
-  return items.slice(0, maxItems);
+  return { items: items.slice(0, maxItems), dropped };
 }
 
 function extractBusStopLocations(htmlBlock: string): string[] {
@@ -396,14 +450,16 @@ function extractBusStopLocations(htmlBlock: string): string[] {
 
 /**
  * Pure TypeScript parser for https://www.hzpp.hr/hr/informacije?type=info
- * Extracts structured change bullets, time windows, impact types, corridors, and replacement buses.
+ * Returns both parsed `ServiceAlert[]` and per-alert raw vs displayed audit metadata
+ * for hidden backend parser diagnostics.
  */
-export function parseHzppInfoHtml(
+export function parseHzppInfoHtmlWithAudit(
   html: string,
   sourceUrl = 'https://www.hzpp.hr/hr/informacije?type=info',
   nowIso = new Date().toISOString(),
-): ServiceAlert[] {
+): { alerts: ServiceAlert[]; audits: HzppAlertParseAudit[] } {
   const alerts: ServiceAlert[] = [];
+  const audits: HzppAlertParseAudit[] = [];
   const seenIds = new Set<string>();
 
   const headingRegex = /<(h[2-4])[^>]*>([\s\S]*?)<\/\1>/gi;
@@ -466,7 +522,6 @@ export function parseHzppInfoHtml(
     }
     const paragraphs = stripTagsToParagraphs(rawBody);
     const bodyText = paragraphs.join(' ');
-    const combined = `${h.title} ${bodyText}`;
     const category: ServiceAlert['category'] =
       currentSection === 'works'
         ? 'works'
@@ -474,16 +529,24 @@ export function parseHzppInfoHtml(
           ? 'daily'
           : 'disruption';
 
+    const { items: changes, dropped } = buildStructuredChangesWithAudit(paragraphs, isDailyHeading);
+    const cleanBodyForMeta = changes.length > 0 ? changes.join(' ') : bodyText;
+    const combinedClean = `${h.title} ${cleanBodyForMeta}`;
+    const droppedFooterSet = new Set(
+      dropped.filter((d) => d.reason === 'footer').map((d) => d.text),
+    );
+    const nonFooterParagraphs = paragraphs.filter((p) => !droppedFooterSet.has(p.slice(0, 260)));
+
     const { corridor, stopNames, validFrom, validTo } = extractCorridorAndStops(h.title);
-    const trainNumbers = extractTrainNumbers(combined, paragraphs);
-    const delayMinutes = extractDelayMinutes(combined);
-    const timeWindow = extractTimeWindow(combined);
+    const trainNumbers = extractTrainNumbers(combinedClean, nonFooterParagraphs);
+    const delayMinutes = extractDelayMinutes(combinedClean);
+    // Daily digests contain many independent trains across the day; never attach call-center hours (05:00-23:00)
+    const timeWindow = isDailyHeading ? null : extractTimeWindow(combinedClean);
     const busStopLocations = isDailyHeading ? [] : extractBusStopLocations(rawBody);
-    const rawPlain = decodeHtmlEntities(rawBody.replace(/<[^>]+>/g, ' '));
     const isReplacementBus =
-      /autobus|zamjensk|bus\b/i.test(`${combined} ${rawPlain}`) || busStopLocations.length >= 2;
-    const isSingleTrack = /jednim kolosijekom/i.test(combined);
-    const isClosure = /zatvorena za promet/i.test(combined);
+      /autobus|zamjensk|bus\b/i.test(combinedClean) || busStopLocations.length >= 2;
+    const isSingleTrack = /jednim kolosijekom/i.test(combinedClean);
+    const isClosure = /zatvorena za promet/i.test(combinedClean);
 
     const impactType: ServiceAlert['impactType'] = isReplacementBus
       ? 'bus_replacement'
@@ -493,7 +556,6 @@ export function parseHzppInfoHtml(
           ? 'closure'
           : 'schedule_change';
 
-    const changes = buildStructuredChanges(paragraphs, isDailyHeading);
     const cleanSummary =
       changes[0] ||
       (bodyText.length > 260 ? `${bodyText.slice(0, 257).trimEnd()}…` : bodyText || h.title);
@@ -521,7 +583,28 @@ export function parseHzppInfoHtml(
       sourceUrl,
       lastSeenAt: nowIso,
     });
+
+    audits.push({
+      alertId: id,
+      category,
+      title: h.title,
+      rawParagraphs: paragraphs.slice(0, 60),
+      displayedChanges: changes,
+      droppedParagraphs: dropped.slice(0, 40),
+    });
   }
 
-  return alerts;
+  return { alerts, audits };
+}
+
+/**
+ * Pure TypeScript parser for https://www.hzpp.hr/hr/informacije?type=info
+ * Extracts structured change bullets, time windows, impact types, corridors, and replacement buses.
+ */
+export function parseHzppInfoHtml(
+  html: string,
+  sourceUrl = 'https://www.hzpp.hr/hr/informacije?type=info',
+  nowIso = new Date().toISOString(),
+): ServiceAlert[] {
+  return parseHzppInfoHtmlWithAudit(html, sourceUrl, nowIso).alerts;
 }

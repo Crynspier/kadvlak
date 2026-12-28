@@ -9,7 +9,7 @@ import {
   enrichAlertsWithCorridorsAndRoads,
   type BusRouteCacheEntry,
 } from '../lib/alerts/enrichAlerts';
-import { parseHzppInfoHtml } from '../lib/alerts/hzppParser';
+import { parseHzppInfoHtmlWithAudit, type HzppAlertParseAudit } from '../lib/alerts/hzppParser';
 import {
   buildActiveHzppTrainQuery,
   fetchHzppLiveDelays,
@@ -27,6 +27,7 @@ import {
 } from '../lib/alerts/diagnostics';
 import { recordLiveTransitionsToD1 } from './learningStore';
 import { recordNoticeDiagnosticsToD1 } from './noticeDiagnosticsStore';
+import { syncNoticeItemsAndChangeLog } from './noticeItemStore';
 
 export interface WorkerEnv {
   ASSETS: Fetcher;
@@ -54,6 +55,7 @@ export async function runAlertsAndRealtimeSync(
   let loadedScheduleBundle: ScheduleBundle | null = null;
 
   let alerts: ServiceAlert[] = [];
+  let parseAudits: HzppAlertParseAudit[] = [];
   const fetchDiagMeta: NoticeFetchDiagMeta = {};
   try {
     const res = await fetch(alertsUrl, {
@@ -63,7 +65,9 @@ export async function runAlertsAndRealtimeSync(
     if (res.ok) {
       const html = await res.text();
       fetchDiagMeta.htmlSnippet = html.slice(0, 2000);
-      alerts = parseHzppInfoHtml(html, alertsUrl, nowIso);
+      const parsed = parseHzppInfoHtmlWithAudit(html, alertsUrl, nowIso);
+      alerts = parsed.alerts;
+      parseAudits = parsed.audits;
     } else {
       fetchDiagMeta.fetchError = `HTTP ${res.status} ${res.statusText}`.trim();
     }
@@ -446,9 +450,17 @@ export async function runAlertsAndRealtimeSync(
     await recordLiveTransitionsToD1(env.DB, loadedScheduleBundle, liveMap, serviceDate, nowIso);
   }
 
-  // Silently record parser anomalies + deduplicated daily-notice archive in D1 for offline review
+  // Silently track per-bullet freshness + hidden HŽPP diff log + parser diagnostics in D1
   if (env.DB) {
-    const diagRecords = inspectAlertParseDiagnostics(alerts, loadedScheduleBundle, fetchDiagMeta);
+    if (alerts.length > 0) {
+      await syncNoticeItemsAndChangeLog(env.DB, alerts, serviceDate, nowIso);
+    }
+    const diagRecords = inspectAlertParseDiagnostics(
+      alerts,
+      loadedScheduleBundle,
+      fetchDiagMeta,
+      parseAudits,
+    );
     await recordNoticeDiagnosticsToD1(env.DB, diagRecords, serviceDate, nowIso);
   }
 

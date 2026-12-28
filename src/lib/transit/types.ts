@@ -101,6 +101,17 @@ export interface BusBoardingPoint {
   note?: string;
 }
 
+export type DailyNoticeScope = 'breaking' | 'today' | 'recurring' | 'station_info';
+
+export interface DailyNoticeItemMeta {
+  /** UTC ISO timestamp when this notice item was first observed on the current service date */
+  firstSeenAt: string;
+  /** Semantic scope for grouping daily notice items */
+  scope: DailyNoticeScope;
+  /** True ONLY when this item appeared after the initial morning sync (not a silent HŽPP copy-edit) */
+  isNewToday?: boolean;
+}
+
 export interface ServiceAlert {
   id: string;
   category: 'daily' | 'works' | 'disruption';
@@ -108,6 +119,8 @@ export interface ServiceAlert {
   summary: string;
   /** Structured key change items extracted from HŽPP notice text */
   changes?: string[];
+  /** Per-item backend freshness & scope metadata keyed by `computeDailyItemKey(bullet)` */
+  itemMeta?: Record<string, DailyNoticeItemMeta>;
   /** Operational time window if stated, e.g. "09:15 – 15:55" */
   timeWindow?: string | null;
   /** Closure/impact type */

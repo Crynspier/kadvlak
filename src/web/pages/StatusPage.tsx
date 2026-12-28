@@ -3,6 +3,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   AlertTriangle,
   Bus,
+  ChevronDown,
   ChevronUp,
   Clock,
   ExternalLink,
@@ -16,7 +17,6 @@ import { formatRelativeMinutes } from '../../lib/i18n';
 import {
   classifyBulletTrainRoles,
   extractAlertTrainInsights,
-  formatNoticeText,
   isAlertExpiredOnDate,
   isAlertUpcomingOnDate,
   isDailyBulletFinished,
@@ -24,6 +24,13 @@ import {
   type AlertTrainChipKind,
   type InlineTrainRole,
 } from '../../lib/alerts/alertMatcher';
+import {
+  classifyDailyNoticeScope,
+  computeDailyItemKey,
+  formatNoticeDisplayText,
+  formatZagrebTimeHHMM,
+  isRecentlyAddedToday,
+} from '../../lib/alerts/dailyItems';
 import { normalizeCroatianText } from '../../lib/transit/calendar';
 import { buildTrainTrackCoords } from '../../lib/transit/geometry';
 import { getAllActiveTrains } from '../../lib/transit/position';
@@ -973,7 +980,7 @@ export function StatusPage() {
                           +{alert.delayMinutes} min
                         </span>
                       ) : null}
-                      {alert.timeWindow && (
+                      {alert.category !== 'daily' && alert.timeWindow && (
                         <span className="mono inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[var(--bg)] border border-[var(--border)] text-[var(--fg-muted)]">
                           <Clock size={11} strokeWidth={1.75} aria-hidden="true" />
                           {alert.timeWindow}
@@ -982,48 +989,28 @@ export function StatusPage() {
                     </div>
                   </div>
 
-                  {/* Structured change items (instead of wall of raw text) */}
+                  {/* Structured change items (clean Place → Place (HH:MM–HH:MM) + daily scope separation) */}
                   {(() => {
                     const isExpanded = expandedAlertIds.has(alert.id);
-                    const defaultChangesLimit = alert.category === 'daily' ? 5 : 2;
-                    const annotatedChanges = changes.map((raw, origIdx) => ({
-                      raw,
-                      origIdx,
-                      isPast:
-                        alert.category === 'daily' &&
-                        isDailyBulletFinished(raw, clock.minutesOfDay),
-                    }));
-                    const pastCount = annotatedChanges.filter((c) => c.isPast).length;
-                    const orderedChanges =
-                      alert.category === 'daily' && pastCount > 0
-                        ? [
-                            ...annotatedChanges.filter((c) => !c.isPast),
-                            ...(hidePastDaily ? [] : annotatedChanges.filter((c) => c.isPast)),
-                          ]
-                        : annotatedChanges;
-                    const visibleChanges = isExpanded
-                      ? orderedChanges
-                      : orderedChanges.slice(0, defaultChangesLimit);
-                    const hiddenChangesCount = Math.max(
-                      0,
-                      orderedChanges.length - visibleChanges.length,
-                    );
                     const allowedTrainSet = new Set(alert.trainNumbers);
+                    const nowMs = Date.now();
                     const renderLinkedBullet = (rawText: string) => {
-                      const text = formatNoticeText(rawText);
+                      const text = formatNoticeDisplayText(rawText);
                       const roles =
                         allowedTrainSet.size > 0
                           ? classifyBulletTrainRoles(text, alert.trainNumbers)
                           : new Map<string, InlineTrainRole>();
                       const tokenRe =
-                        /\b([01]?\d|2[0-3]):([0-5]\d)\b|(?<![\d.:])\b(\d{3,5})\b(?![\d:]|\.\d)/g;
+                        /\(\d{2}:\d{2}[–-]\d{2}:\d{2}\)|\b([01]?\d|2[0-3]):([0-5]\d)\b|(?<![\d.:])\b(\d{3,5})\b(?![\d:]|\.\d)/g;
                       const parts: Array<
-                        string | { kind: 'train'; value: string; key: number } | { kind: 'time'; value: string; key: number }
+                        | string
+                        | { kind: 'train'; value: string; key: number }
+                        | { kind: 'time'; value: string; key: number }
                       > = [];
                       let lastIdx = 0;
                       let m: RegExpExecArray | null;
                       while ((m = tokenRe.exec(text)) !== null) {
-                        if (m[1] !== undefined && m[2] !== undefined) {
+                        if (m[0].startsWith('(') || (m[1] !== undefined && m[2] !== undefined)) {
                           if (m.index > lastIdx) parts.push(text.slice(lastIdx, m.index));
                           parts.push({ kind: 'time', value: m[0], key: m.index });
                           lastIdx = m.index + m[0].length;
@@ -1057,7 +1044,7 @@ export function StatusPage() {
                         ) : p.kind === 'time' ? (
                           <span
                             key={`t-${p.key}`}
-                            className="mono font-medium text-[var(--fg)]"
+                            className="mono font-medium text-[var(--fg)] whitespace-nowrap"
                           >
                             {p.value}
                           </span>
@@ -1073,26 +1060,232 @@ export function StatusPage() {
                       );
                     };
 
+                    if (alert.category === 'daily') {
+                      const enriched = changes.map((raw, origIdx) => {
+                        const key = computeDailyItemKey(raw);
+                        const meta = alert.itemMeta?.[key];
+                        const scope = meta?.scope ?? classifyDailyNoticeScope(raw);
+                        const isPast =
+                          scope !== 'recurring' &&
+                          scope !== 'station_info' &&
+                          isDailyBulletFinished(raw, clock.minutesOfDay);
+                        const isFresh = isRecentlyAddedToday(meta, nowMs, 90);
+                        const addedHHMM = meta?.isNewToday
+                          ? formatZagrebTimeHHMM(meta.firstSeenAt)
+                          : null;
+                        const firstSeenMs = meta?.firstSeenAt ? Date.parse(meta.firstSeenAt) : 0;
+                        return {
+                          raw,
+                          origIdx,
+                          scope,
+                          isPast,
+                          isFresh,
+                          addedHHMM,
+                          firstSeenMs: Number.isNaN(firstSeenMs) ? 0 : firstSeenMs,
+                        };
+                      });
+
+                      // Sort breaking incidents newest-first so afternoon updates jump above older items
+                      const breakingItems = enriched
+                        .filter((c) => c.scope === 'breaking')
+                        .sort((a, b) => b.firstSeenMs - a.firstSeenMs || a.origIdx - b.origIdx);
+                      const todayActive = enriched.filter((c) => c.scope === 'today' && !c.isPast);
+                      const todayPast = enriched.filter((c) => c.scope === 'today' && c.isPast);
+                      const recurringItems = enriched.filter((c) => c.scope === 'recurring');
+                      const stationInfoItems = enriched.filter((c) => c.scope === 'station_info');
+
+                      const primaryOrdered = [
+                        ...breakingItems,
+                        ...todayActive,
+                        ...(hidePastDaily ? [] : todayPast),
+                      ];
+                      const pastCount = todayPast.length;
+                      const primaryLimit = 6;
+                      const visiblePrimary = isExpanded
+                        ? primaryOrdered
+                        : primaryOrdered.slice(0, primaryLimit);
+                      const hiddenPrimaryCount = Math.max(
+                        0,
+                        primaryOrdered.length - visiblePrimary.length,
+                      );
+                      const autoOpenRecurring =
+                        primaryOrdered.length === 0 ||
+                        query.trim().length > 0 ||
+                        filter === 'mine';
+
+                      const renderItemBadges = (item: (typeof enriched)[number]) => (
+                        <>
+                          {item.scope === 'breaking' && (
+                            <span className="mr-1.5 inline-block align-baseline text-[10px] font-bold uppercase tracking-wide px-1.5 py-0 rounded bg-[var(--status-danger-soft)] text-[var(--status-danger)]">
+                              {lang === 'hr' ? 'Izvanredno' : 'Breaking'}
+                            </span>
+                          )}
+                          {item.isFresh && item.addedHHMM && (
+                            <span className="mr-1.5 inline-block align-baseline mono text-[10px] font-semibold px-1.5 py-0 rounded bg-[var(--accent-soft)] border border-[var(--accent-border)] text-[var(--accent-text)]">
+                              {lang === 'hr' ? `Novo · ${item.addedHHMM}` : `New · ${item.addedHHMM}`}
+                            </span>
+                          )}
+                          {!item.isFresh && item.addedHHMM && item.scope === 'breaking' && (
+                            <span className="mr-1.5 inline-block align-baseline mono text-[10px] font-medium px-1 py-0 rounded border border-[var(--border)] text-[var(--fg-subtle)]">
+                              {item.addedHHMM}
+                            </span>
+                          )}
+                          {item.isPast && (
+                            <span className="mr-1.5 inline-block align-baseline text-[10px] font-semibold uppercase tracking-wide px-1 py-0 rounded border border-[var(--border)] text-[var(--fg-subtle)]">
+                              {lang === 'hr' ? 'Prošlo' : 'Past'}
+                            </span>
+                          )}
+                        </>
+                      );
+
+                      return (
+                        <div className="flex flex-col gap-2.5">
+                          {visiblePrimary.length > 0 && (
+                            <div className="flex flex-col gap-1.5">
+                              {recurringItems.length > 0 && (
+                                <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--fg-subtle)]">
+                                  {breakingItems.length > 0
+                                    ? lang === 'hr'
+                                      ? 'Izvanredno i danas'
+                                      : 'Breaking & today'
+                                    : lang === 'hr'
+                                      ? 'Današnje izmjene'
+                                      : "Today's changes"}
+                                </div>
+                              )}
+                              <ul className="m-0 pl-5 flex flex-col gap-1.5 text-xs sm:text-sm text-[var(--fg-muted)] leading-relaxed">
+                                {visiblePrimary.map((item) => (
+                                  <li
+                                    key={item.origIdx}
+                                    className={item.isPast ? 'opacity-55' : undefined}
+                                  >
+                                    {renderItemBadges(item)}
+                                    {renderLinkedBullet(item.raw)}
+                                  </li>
+                                ))}
+                              </ul>
+                              {(hiddenPrimaryCount > 0 ||
+                                (isExpanded && primaryOrdered.length > primaryLimit) ||
+                                pastCount > 0) && (
+                                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pl-5">
+                                  {(hiddenPrimaryCount > 0 ||
+                                    (isExpanded && primaryOrdered.length > primaryLimit)) && (
+                                    <button
+                                      type="button"
+                                      onClick={() => toggleAlertExpanded(alert.id)}
+                                      className="text-xs font-semibold text-[var(--accent-text)] hover:underline cursor-pointer"
+                                    >
+                                      {isExpanded
+                                        ? lang === 'hr'
+                                          ? 'Prikaži manje'
+                                          : 'Show less'
+                                        : lang === 'hr'
+                                          ? `Prikaži sve današnje (+${hiddenPrimaryCount})`
+                                          : `Show all today (+${hiddenPrimaryCount})`}
+                                    </button>
+                                  )}
+                                  {pastCount > 0 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setHidePastDaily((v) => !v)}
+                                      className="text-xs font-medium text-[var(--fg-subtle)] hover:text-[var(--fg)] cursor-pointer"
+                                    >
+                                      {hidePastDaily
+                                        ? lang === 'hr'
+                                          ? `Prikaži prošle (${pastCount})`
+                                          : `Show past (${pastCount})`
+                                        : lang === 'hr'
+                                          ? `Sakrij prošle (${pastCount})`
+                                          : `Hide past (${pastCount})`}
+                                    </button>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          )}
+
+                          {recurringItems.length > 0 && (
+                            <details
+                              open={autoOpenRecurring}
+                              className="group rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface-subtle)]/60 px-2.5 py-2"
+                            >
+                              <summary className="list-none flex items-center justify-between gap-2 cursor-pointer select-none text-xs font-semibold text-[var(--fg)]">
+                                <span className="inline-flex items-center gap-1.5">
+                                  <Bus
+                                    size={13}
+                                    strokeWidth={2}
+                                    className="text-[var(--status-warn)] shrink-0"
+                                    aria-hidden="true"
+                                  />
+                                  <span>
+                                    {lang === 'hr'
+                                      ? `Stalni / višednevni zamjenski busevi (${recurringItems.length})`
+                                      : `Standing / multi-day replacement buses (${recurringItems.length})`}
+                                  </span>
+                                </span>
+                                <ChevronDown
+                                  size={14}
+                                  strokeWidth={2}
+                                  className="text-[var(--fg-subtle)] transition-transform group-open:rotate-180 shrink-0"
+                                  aria-hidden="true"
+                                />
+                              </summary>
+                              <ul className="mt-2 mb-0 pl-4 flex flex-col gap-1.5 text-xs text-[var(--fg-muted)] leading-relaxed">
+                                {recurringItems.map((item) => (
+                                  <li key={item.origIdx}>{renderLinkedBullet(item.raw)}</li>
+                                ))}
+                              </ul>
+                            </details>
+                          )}
+
+                          {stationInfoItems.length > 0 && (
+                            <div className="rounded-[var(--radius-sm)] border border-[var(--border)] px-2.5 py-1.5 flex flex-col gap-1">
+                              <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--fg-subtle)]">
+                                {lang === 'hr' ? 'Kolodvori i blagajne' : 'Stations & ticket offices'}
+                              </div>
+                              <ul className="m-0 pl-4 flex flex-col gap-1 text-xs text-[var(--fg-muted)] leading-relaxed">
+                                {stationInfoItems.map((item) => (
+                                  <li key={item.origIdx}>{renderLinkedBullet(item.raw)}</li>
+                                ))}
+                              </ul>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    }
+
+                    const defaultChangesLimit = 2;
+                    const visibleChanges = isExpanded
+                      ? changes
+                      : changes.slice(0, defaultChangesLimit);
+                    const hiddenChangesCount = Math.max(0, changes.length - visibleChanges.length);
+
                     return (
                       <div className="flex flex-col gap-1.5">
                         <ul className="m-0 pl-5 flex flex-col gap-1 text-xs sm:text-sm text-[var(--fg-muted)] leading-relaxed">
-                          {visibleChanges.map((item) => (
-                            <li
-                              key={item.origIdx}
-                              className={item.isPast ? 'opacity-55' : undefined}
-                            >
-                              {item.isPast && (
-                                <span className="mr-1.5 inline-block align-baseline text-[10px] font-semibold uppercase tracking-wide px-1 py-0 rounded border border-[var(--border)] text-[var(--fg-subtle)]">
-                                  {lang === 'hr' ? 'Prošlo' : 'Past'}
-                                </span>
-                              )}
-                              {renderLinkedBullet(item.raw)}
-                            </li>
-                          ))}
+                          {visibleChanges.map((raw, idx) => {
+                            const meta = alert.itemMeta?.[computeDailyItemKey(raw)];
+                            const isFresh =
+                              alert.category === 'disruption' &&
+                              isRecentlyAddedToday(meta, nowMs, 90);
+                            const addedHHMM = isFresh
+                              ? formatZagrebTimeHHMM(meta?.firstSeenAt)
+                              : null;
+                            return (
+                              <li key={idx}>
+                                {addedHHMM && (
+                                  <span className="mr-1.5 inline-block align-baseline mono text-[10px] font-semibold px-1.5 py-0 rounded bg-[var(--accent-soft)] border border-[var(--accent-border)] text-[var(--accent-text)]">
+                                    {lang === 'hr' ? `Novo · ${addedHHMM}` : `New · ${addedHHMM}`}
+                                  </span>
+                                )}
+                                {renderLinkedBullet(raw)}
+                              </li>
+                            );
+                          })}
                         </ul>
-                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pl-5">
-                          {(hiddenChangesCount > 0 ||
-                            (isExpanded && orderedChanges.length > defaultChangesLimit)) && (
+                        {(hiddenChangesCount > 0 ||
+                          (isExpanded && changes.length > defaultChangesLimit)) && (
+                          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pl-5">
                             <button
                               type="button"
                               onClick={() => toggleAlertExpanded(alert.id)}
@@ -1106,23 +1299,8 @@ export function StatusPage() {
                                   ? `Prikaži sve stavke (+${hiddenChangesCount})`
                                   : `Show all items (+${hiddenChangesCount})`}
                             </button>
-                          )}
-                          {alert.category === 'daily' && pastCount > 0 && (
-                            <button
-                              type="button"
-                              onClick={() => setHidePastDaily((v) => !v)}
-                              className="text-xs font-medium text-[var(--fg-subtle)] hover:text-[var(--fg)] cursor-pointer"
-                            >
-                              {hidePastDaily
-                                ? lang === 'hr'
-                                  ? `Prikaži prošle (${pastCount})`
-                                  : `Show past (${pastCount})`
-                                : lang === 'hr'
-                                  ? `Sakrij prošle (${pastCount})`
-                                  : `Hide past (${pastCount})`}
-                            </button>
-                          )}
-                        </div>
+                          </div>
+                        )}
                       </div>
                     );
                   })()}

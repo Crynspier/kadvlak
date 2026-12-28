@@ -12,6 +12,13 @@ import {
   isDailyBulletFinished,
   matchAlertsForTripOnDate,
 } from '../alerts/alertMatcher';
+import {
+  classifyDailyNoticeScope,
+  computeDailyItemKey,
+  computeDailyTopicKey,
+  formatNoticeDisplayText,
+  noticeWordSimilarity,
+} from '../alerts/dailyItems';
 import { inspectAlertParseDiagnostics } from '../alerts/diagnostics';
 import {
   classifyStopAccessMode,
@@ -25,6 +32,7 @@ import {
   extractTrainNumbers,
   formatNoticeText,
   parseHzppInfoHtml,
+  parseHzppInfoHtmlWithAudit,
 } from '../alerts/hzppParser';
 import { sliceBusRoadToStops } from '../transit/geometry';
 import {
@@ -831,5 +839,98 @@ describe('semantic Croatian daily-notice train classification', () => {
     expect(kinds).toContain('unclassified_train');
     expect(kinds).toContain('footer_leak');
     expect(kinds).toContain('unknown_gtfs_train');
+  });
+
+  it('formats Place Time - Place Time pairs into Place → Place (Time–Time) for passenger display', () => {
+    expect(
+      formatNoticeDisplayText(
+        'Zbog tehničkih poteškoća iz prometa izostaje vlak 2313 Zagreb GK 10.58- Gradec stj. 11.53, putnici će bit prevezeni vlakom 2205 Zagreb GK 11.06- Gradec stj. 12.02.',
+      ),
+    ).toBe(
+      'Zbog tehničkih poteškoća iz prometa izostaje vlak 2313 Zagreb GK → Gradec stj. (10:58–11:53), putnici će biti prevezeni vlakom 2205 Zagreb GK → Gradec stj. (11:06–12:02).',
+    );
+
+    expect(
+      formatNoticeDisplayText(
+        'U dane 24., 28., 29., 30. i 31.12.2026. putnici vlaka 5201 Sunja 15.15 – Novska 16.05 bit će prevezeni zamjenskim autobusom.',
+      ),
+    ).toBe(
+      'U dane 24., 28., 29., 30. i 31.12.2026. putnici vlaka 5201 Sunja → Novska (15:15–16:05) bit će prevezeni zamjenskim autobusom.',
+    );
+
+    expect(
+      formatNoticeDisplayText(
+        'Od 14 do 31. prosinca, izuzev vikenda i blagdana, putnici vlaka bit će prevezeni autobusom: 5829 Perković 13.26 – Šibenik 13.56',
+      ),
+    ).toBe(
+      'Od 14. do 31. prosinca, izuzev vikenda i blagdana, putnici vlaka bit će prevezeni autobusom: 5829 Perković → Šibenik (13:26–13:56)',
+    );
+  });
+
+  it('classifies daily notice bullets into breaking, today, recurring, and station_info scopes', () => {
+    expect(
+      classifyDailyNoticeScope(
+        'Zbog izvanrednog događaja na području kolodvora Gradec moguća su kašnjenja vlakova. Putnici vlakova 984 i 2208 nastavit će putovanje vlakom 986.',
+      ),
+    ).toBe('breaking');
+
+    expect(
+      classifyDailyNoticeScope(
+        'Iz prometa izostaje vlak 931 Zagreb GK 14:35 – Gradec stj. 15:17, putnici će biti prevezeni vlakom 2207.',
+      ),
+    ).toBe('today');
+
+    expect(
+      classifyDailyNoticeScope(
+        'Zamjenski autobus: između kolodvora Koprivnica i Varaždin umjesto vlaka 3604 od ponedjeljka do petka, osim blagdana.',
+      ),
+    ).toBe('recurring');
+
+    expect(
+      classifyDailyNoticeScope(
+        'Od 14 do 31. prosinca, izuzev vikenda i blagdana, putnici vlaka 5829 bit će prevezeni autobusom.',
+      ),
+    ).toBe('recurring');
+
+    expect(
+      classifyDailyNoticeScope(
+        'U dane 24., 28., 29., 30. i 31.12.2026. putnici vlaka 5201 bit će prevezeni zamjenskim autobusom.',
+      ),
+    ).toBe('recurring');
+
+    expect(
+      classifyDailyNoticeScope(
+        'Zbog prestanka napajanja električnom energijom putnička blagajna u stajalištu Vrapče do daljnjega ne ispostavlja prijevozne karte.',
+      ),
+    ).toBe('station_info');
+  });
+
+  it('never leaks call-center hours (05:00-23:00) onto daily notices and records raw vs displayed audit', () => {
+    const html = `
+      <h2>Stanje u prometu</h2>
+      <h3>Dnevne obavijesti za 28. prosinca 2026.</h3>
+      <p>Iz prometa izostaje vlak 984 Gradec stj. 10.42 - Zagreb GK 12.40, putnici će biti prevezeni vlakom 2208 Gradec stj. 12.01 - Zagreb GK 12.56.</p>
+      <p>Informacije možete dobiti na telefon 060 333 444 radnim danom od 5.00 do 23.00 sata.</p>
+      <h2>Radovi na pruzi</h2>
+      <h3>Križevci - Koprivnica (14. - 30.12.)</h3>
+      <p>Pruga je zatvorena od 8.15 do 16.15 sati.</p>
+    `;
+    const { alerts, audits } = parseHzppInfoHtmlWithAudit(html);
+    const daily = alerts.find((a) => a.category === 'daily');
+    const works = alerts.find((a) => a.category === 'works');
+    expect(daily?.timeWindow).toBeNull();
+    expect(works?.timeWindow).toBe('08:15 – 16:15');
+
+    const dailyAudit = audits.find((a) => a.category === 'daily');
+    expect(dailyAudit?.rawParagraphs.length).toBe(2);
+    expect(dailyAudit?.displayedChanges.length).toBe(1);
+    expect(dailyAudit?.droppedParagraphs.some((d) => d.reason === 'footer')).toBe(true);
+
+    // Silent copy-edit detection keeps topicKey & word similarity high
+    const v1 = 'Iz prometa izostaje vlak 984 Gradec stj. 10.42 - Zagreb GK 12.40, putnici će bit prevezeni vlakom 2208.';
+    const v2 = 'Iz prometa izostaje vlak 984 Gradec stj. 10:42 - Zagreb GK 12:40, putnici će biti prevezeni vlakom 2208.';
+    expect(computeDailyItemKey(v1)).not.toBe(computeDailyItemKey(v2));
+    expect(computeDailyTopicKey(v1)).toBe(computeDailyTopicKey(v2));
+    expect(noticeWordSimilarity(v1, v2)).toBeGreaterThan(0.75);
   });
 });

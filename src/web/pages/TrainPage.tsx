@@ -31,6 +31,7 @@ import {
   getAlertSummaryForTrain,
   isAlertReplacementBusForTrain,
 } from '../../lib/alerts/alertMatcher';
+import { formatNoticeDisplayText } from '../../lib/alerts/dailyItems';
 import { formatHumanDate, formatShortHumanDate } from '../../lib/i18n';
 import { decodeHzppComposition } from '../../lib/realtime/composition';
 import {
@@ -1762,7 +1763,7 @@ export function TrainPage() {
                   <span className="text-xs sm:text-sm font-bold text-[var(--status-warn)] leading-snug">
                     {primaryAlert.title}
                   </span>
-                  {primaryAlert.timeWindow && (
+                  {primaryAlert.category !== 'daily' && primaryAlert.timeWindow && (
                     <span className="mono text-xs text-[var(--fg-muted)] whitespace-nowrap">
                       ({primaryAlert.timeWindow})
                     </span>
@@ -1775,7 +1776,7 @@ export function TrainPage() {
                 </div>
                 {!alertsExpanded && primaryAlert.category === 'daily' && (
                   <p className="text-xs text-[var(--fg-muted)] leading-snug m-0">
-                    {getAlertSummaryForTrain(primaryAlert, snapshot.trainNumber)}
+                    {formatNoticeDisplayText(getAlertSummaryForTrain(primaryAlert, snapshot.trainNumber))}
                   </p>
                 )}
                 {(() => {
@@ -1864,10 +1865,10 @@ export function TrainPage() {
                 <div key={alert.id} className="flex flex-col gap-1.5">
                   <div className="font-semibold text-[var(--status-warn)]">
                     {alert.title}
-                    {alert.timeWindow ? ` (${alert.timeWindow})` : ''}
+                    {alert.category !== 'daily' && alert.timeWindow ? ` (${alert.timeWindow})` : ''}
                   </div>
                   <p className="text-[var(--fg-muted)] leading-relaxed m-0">
-                    {getAlertSummaryForTrain(alert, snapshot.trainNumber)}
+                    {formatNoticeDisplayText(getAlertSummaryForTrain(alert, snapshot.trainNumber))}
                   </p>
                   {alert.busStopLocations && alert.busStopLocations.length > 0 && (
                     <div className="mt-0.5">

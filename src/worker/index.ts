@@ -30,6 +30,10 @@ import {
   recordLiveTransitionsToD1,
 } from './learningStore';
 import { loadNoticeDiagnosticsFromD1 } from './noticeDiagnosticsStore';
+import {
+  loadActiveNoticeItemMetaFromD1,
+  loadNoticeChangeTimelineFromD1,
+} from './noticeItemStore';
 import { resolveSpaRouteMeta, rewriteSpaHtmlMeta } from './seoMeta';
 import { runAlertsAndRealtimeSync, type WorkerEnv } from './sync';
 
@@ -614,8 +618,13 @@ app.get('/api/alerts', async (c) => {
          ORDER BY CASE category WHEN 'disruption' THEN 0 WHEN 'daily' THEN 1 ELSE 2 END, last_seen_at DESC`,
       ).all();
       const todayStr = getZagrebNow().dateStr;
+      const itemMetaByAlert = await loadActiveNoticeItemMetaFromD1(c.env.DB, todayStr);
       alerts = (res.results ?? [])
-        .map((r) => rowToAlert(r as Record<string, unknown>))
+        .map((r) => {
+          const alert = rowToAlert(r as Record<string, unknown>);
+          const metaMap = itemMetaByAlert[alert.id];
+          return metaMap ? { ...alert, itemMeta: metaMap } : alert;
+        })
         .filter((a) => !isAlertExpiredOnDate(a, todayStr));
       const meta = await c.env.DB.prepare(
         "SELECT updated_at FROM sync_meta WHERE key = 'alerts_last_sync'",
@@ -704,8 +713,13 @@ app.post('/api/refresh', async (c) => {
              ORDER BY CASE category WHEN 'disruption' THEN 0 WHEN 'daily' THEN 1 ELSE 2 END, last_seen_at DESC`,
           ).all();
           const todayStr = getZagrebNow().dateStr;
+          const itemMetaByAlert = await loadActiveNoticeItemMetaFromD1(c.env.DB, todayStr);
           const alerts = (res.results ?? [])
-            .map((r) => rowToAlert(r as Record<string, unknown>))
+            .map((r) => {
+              const alert = rowToAlert(r as Record<string, unknown>);
+              const metaMap = itemMetaByAlert[alert.id];
+              return metaMap ? { ...alert, itemMeta: metaMap } : alert;
+            })
             .filter((a) => !isAlertExpiredOnDate(a, todayStr));
           return c.json({
             refreshedFromUpstream: false,
@@ -743,8 +757,13 @@ app.post('/api/refresh', async (c) => {
          ORDER BY CASE category WHEN 'disruption' THEN 0 WHEN 'daily' THEN 1 ELSE 2 END, last_seen_at DESC`,
       ).all();
       const todayStr = getZagrebNow().dateStr;
+      const itemMetaByAlert = await loadActiveNoticeItemMetaFromD1(c.env.DB, todayStr);
       alerts = (res.results ?? [])
-        .map((r) => rowToAlert(r as Record<string, unknown>))
+        .map((r) => {
+          const alert = rowToAlert(r as Record<string, unknown>);
+          const metaMap = itemMetaByAlert[alert.id];
+          return metaMap ? { ...alert, itemMeta: metaMap } : alert;
+        })
         .filter((a) => !isAlertExpiredOnDate(a, todayStr));
     } catch {
       alerts = [];
@@ -965,15 +984,22 @@ app.get('/api/_diagnostics/notices', async (c) => {
   const wantDownload = c.req.query('download') === '1' || c.req.query('download') === 'true';
   const todayStr = getZagrebNow().dateStr;
 
-  const data = c.env.DB
-    ? await loadNoticeDiagnosticsFromD1(c.env.DB, days)
-    : { daysWindow: days, countsByKind: {}, anomalies: [], dailyArchive: [] };
+  const [data, dailyTimeline] = c.env.DB
+    ? await Promise.all([
+        loadNoticeDiagnosticsFromD1(c.env.DB, days),
+        loadNoticeChangeTimelineFromD1(c.env.DB, days),
+      ])
+    : [
+        { daysWindow: days, countsByKind: {}, anomalies: [], dailyArchive: [] },
+        [],
+      ];
 
   const body = JSON.stringify(
     {
       generatedAt: new Date().toISOString(),
       serviceDate: todayStr,
       ...data,
+      dailyTimeline,
     },
     null,
     2,

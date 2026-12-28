@@ -1085,21 +1085,25 @@ export function StatusPage() {
                         };
                       });
 
-                      // Sort breaking incidents newest-first so afternoon updates jump above older items
-                      const breakingItems = enriched
-                        .filter((c) => c.scope === 'breaking')
+                      // Sort active breaking incidents newest-first; always place finished ("Prošlo") items below active ones
+                      const breakingActive = enriched
+                        .filter((c) => c.scope === 'breaking' && !c.isPast)
+                        .sort((a, b) => b.firstSeenMs - a.firstSeenMs || a.origIdx - b.origIdx);
+                      const breakingPast = enriched
+                        .filter((c) => c.scope === 'breaking' && c.isPast)
                         .sort((a, b) => b.firstSeenMs - a.firstSeenMs || a.origIdx - b.origIdx);
                       const todayActive = enriched.filter((c) => c.scope === 'today' && !c.isPast);
                       const todayPast = enriched.filter((c) => c.scope === 'today' && c.isPast);
+                      const allPast = [...breakingPast, ...todayPast];
                       const recurringItems = enriched.filter((c) => c.scope === 'recurring');
                       const stationInfoItems = enriched.filter((c) => c.scope === 'station_info');
 
                       const primaryOrdered = [
-                        ...breakingItems,
+                        ...breakingActive,
                         ...todayActive,
-                        ...(hidePastDaily ? [] : todayPast),
+                        ...(hidePastDaily ? [] : allPast),
                       ];
-                      const pastCount = todayPast.length;
+                      const pastCount = allPast.length;
                       const primaryLimit = 6;
                       const visiblePrimary = isExpanded
                         ? primaryOrdered
@@ -1144,7 +1148,7 @@ export function StatusPage() {
                             <div className="flex flex-col gap-1.5">
                               {recurringItems.length > 0 && (
                                 <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--fg-subtle)]">
-                                  {breakingItems.length > 0
+                                  {breakingActive.length > 0 || breakingPast.length > 0
                                     ? lang === 'hr'
                                       ? 'Izvanredno i danas'
                                       : 'Breaking & today'
@@ -1705,7 +1709,7 @@ export function StatusPage() {
           </div>
 
           <div className="flex flex-col">
-            <div className="grid grid-cols-[1fr_88px_88px_72px] gap-3 pb-2 text-xs text-[var(--fg-subtle)]">
+            <div className="hidden sm:grid sm:grid-cols-[1fr_88px_104px_72px] gap-3 pb-2 text-xs text-[var(--fg-subtle)]">
               <span>{lang === 'hr' ? 'Dionica' : 'Segment'}</span>
               <span className="text-right">{lang === 'hr' ? 'Gubitak' : 'Drift'}</span>
               <span className="text-right">{lang === 'hr' ? 'Stvarna brzina' : 'Actual speed'}</span>
@@ -1714,18 +1718,31 @@ export function StatusPage() {
             {slowObservedSegments.map((seg) => (
               <div
                 key={`${seg.fromName}-${seg.toName}`}
-                className="hairline-row py-2.5 grid grid-cols-[1fr_88px_88px_72px] gap-3 items-center text-sm"
+                className="hairline-row py-2.5 flex flex-col gap-1 sm:grid sm:grid-cols-[1fr_88px_104px_72px] sm:gap-3 sm:items-center text-sm"
               >
-                <span className="font-medium text-[var(--fg)] truncate">
-                  {seg.fromName} → {seg.toName}
-                </span>
-                <span className="mono text-right font-semibold text-[var(--status-warn)]">
-                  +{seg.deltaMin} min
-                </span>
-                <span className="mono text-right text-[var(--fg-muted)]">
+                <div className="flex items-baseline justify-between gap-2 sm:contents">
+                  <span className="font-medium text-[var(--fg)] leading-snug">
+                    {seg.fromName} → {seg.toName}
+                  </span>
+                  <span className="mono text-right font-semibold text-[var(--status-warn)] shrink-0">
+                    +{seg.deltaMin} min
+                  </span>
+                </div>
+                <div className="flex items-center gap-2 text-xs text-[var(--fg-subtle)] sm:hidden">
+                  {seg.estActualSpeedKmh !== null && (
+                    <>
+                      <span className="mono text-[var(--fg-muted)]">~{seg.estActualSpeedKmh} km/h</span>
+                      <span>·</span>
+                    </>
+                  )}
+                  <span className="mono">
+                    {seg.samples} {lang === 'hr' ? 'uzoraka' : 'passes'}
+                  </span>
+                </div>
+                <span className="hidden sm:inline mono text-right text-[var(--fg-muted)]">
                   {seg.estActualSpeedKmh !== null ? `~${seg.estActualSpeedKmh} km/h` : '—'}
                 </span>
-                <span className="mono text-right text-[var(--fg-subtle)]">
+                <span className="hidden sm:inline mono text-right text-[var(--fg-subtle)]">
                   {seg.samples}
                 </span>
               </div>
@@ -1749,7 +1766,7 @@ export function StatusPage() {
           </div>
         ) : (
           <div className="flex flex-col">
-            <div className="grid grid-cols-[1fr_80px_80px_90px] gap-3 pb-2 text-xs text-[var(--fg-subtle)]">
+            <div className="hidden sm:grid sm:grid-cols-[1fr_80px_80px_96px] gap-3 pb-2 text-xs text-[var(--fg-subtle)]">
               <span>{lang === 'hr' ? 'Dionica' : 'Corridor'}</span>
               <span className="text-right">{lang === 'hr' ? 'Dana' : 'Days'}</span>
               <span className="text-right">BUS</span>
@@ -1758,14 +1775,28 @@ export function StatusPage() {
             {corridors.map((c) => (
               <div
                 key={c.corridor}
-                className="hairline-row py-2.5 grid grid-cols-[1fr_80px_80px_90px] gap-3 items-center text-sm"
+                className="hairline-row py-2.5 flex flex-col gap-1 sm:grid sm:grid-cols-[1fr_80px_80px_96px] sm:gap-3 sm:items-center text-sm"
               >
-                <span className="font-medium text-[var(--fg)] truncate">{c.corridor}</span>
-                <span className="mono text-right text-[var(--fg)]">{c.alertDays}</span>
-                <span className="mono text-right text-[var(--status-warn)]">
+                <div className="flex items-baseline justify-between gap-2 sm:contents">
+                  <span className="font-medium text-[var(--fg)] leading-snug">{c.corridor}</span>
+                  <span className="sm:hidden mono text-xs font-semibold text-[var(--status-danger)] shrink-0">
+                    {c.maxDelayMinutes > 0 ? `+${c.maxDelayMinutes} min` : ''}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2 text-xs text-[var(--fg-subtle)] sm:hidden">
+                  <span className="mono text-[var(--fg-muted)]">
+                    {c.alertDays} {lang === 'hr' ? 'dana' : 'days'}
+                  </span>
+                  <span>·</span>
+                  <span className="mono text-[var(--status-warn)] font-medium">
+                    {c.busReplacementCount} BUS
+                  </span>
+                </div>
+                <span className="hidden sm:inline mono text-right text-[var(--fg)]">{c.alertDays}</span>
+                <span className="hidden sm:inline mono text-right text-[var(--status-warn)]">
                   {c.busReplacementCount}
                 </span>
-                <span className="mono text-right text-[var(--status-danger)]">
+                <span className="hidden sm:inline mono text-right text-[var(--status-danger)]">
                   {c.maxDelayMinutes > 0 ? `+${c.maxDelayMinutes} min` : '—'}
                 </span>
               </div>

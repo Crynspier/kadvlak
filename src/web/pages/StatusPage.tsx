@@ -1247,8 +1247,8 @@ export function StatusPage() {
                                   to={`/vlak/${encodeURIComponent(chip.trainNumber)}`}
                                   title={
                                     lang === 'hr'
-                                      ? `Vlak ${chip.trainNumber} izostaje — klikni za detalje`
-                                      : `Train ${chip.trainNumber} cancelled — click for details`
+                                      ? `Vlak ${chip.trainNumber} izostaje (klikni za detalje)`
+                                      : `Train ${chip.trainNumber} cancelled (click for details)`
                                   }
                                   className="mono text-xs font-semibold line-through text-[var(--status-danger)] hover:underline"
                                 >

@@ -793,7 +793,7 @@ export function TrainPage() {
       lang === 'hr'
         ? `, dolazak ~${formatMinutesHHMM(targetArrMin)}`
         : `, arrival ~${formatMinutesHHMM(targetArrMin)}`;
-    return `${snapshot.category} ${snapshot.trainNumber} (${fromLabel} → ${toLabel}) — ${delayPart}${stopPart}${etaPart} · ${shareUrl}`;
+    return `${snapshot.category} ${snapshot.trainNumber} (${fromLabel} → ${toLabel}): ${delayPart}${stopPart}${etaPart} · ${shareUrl}`;
   };
 
   const handleCopyStatus = async () => {

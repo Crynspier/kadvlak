@@ -1168,3 +1168,31 @@ export function isAlertUpcomingOnDate(alert: ServiceAlert, todayDateStr: string)
   const bounds = resolveAlertDateBounds(alert, y, m, d);
   return Boolean(bounds && bounds.startYMD !== null && toYmdNum(y, m, d) < bounds.startYMD);
 }
+
+const RECURRING_BULLET_RE =
+  /\b(?:od\s+ponedjeljka\s+do\s+petka|svakodnevno|do\s+daljnjega|izuzev\s+vikenda|u\s+dane\s+\d)/i;
+
+/**
+ * Returns true when a single bullet inside today's daily notice lists explicit clock times
+ * (e.g. "08:51 – 09:27") and ALL of those times finished more than `graceMin` minutes ago.
+ * Recurring / open-ended notices ("od ponedjeljka do petka", "do daljnjega") always return false.
+ */
+export function isDailyBulletFinished(
+  bullet: string,
+  nowMinutesOfDay: number,
+  graceMin = 30,
+): boolean {
+  if (!bullet || RECURRING_BULLET_RE.test(bullet)) return false;
+  const formatted = formatNoticeText(bullet);
+  const re = /\b([01]?\d|2[0-3]):([0-5]\d)\b/g;
+  let latestMin = -1;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(formatted)) !== null) {
+    const mins = Number.parseInt(m[1], 10) * 60 + Number.parseInt(m[2], 10);
+    if (mins > latestMin) latestMin = mins;
+  }
+  if (latestMin < 0) return false;
+  // Don't mark early-morning (00:00–03:30) overnight arrivals as finished if it's still late evening
+  if (latestMin < 210 && nowMinutesOfDay >= 1080) return false;
+  return nowMinutesOfDay - latestMin > graceMin;
+}

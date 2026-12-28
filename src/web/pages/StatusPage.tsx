@@ -9,6 +9,7 @@ import {
   Gauge,
   Map as MapIcon,
   Search,
+  Star,
   Wrench,
 } from 'lucide-react';
 import { formatRelativeMinutes } from '../../lib/i18n';
@@ -18,6 +19,7 @@ import {
   formatNoticeText,
   isAlertExpiredOnDate,
   isAlertUpcomingOnDate,
+  isDailyBulletFinished,
   type AlertTrainChip,
   type AlertTrainChipKind,
   type InlineTrainRole,
@@ -27,21 +29,133 @@ import { buildTrainTrackCoords } from '../../lib/transit/geometry';
 import { getAllActiveTrains } from '../../lib/transit/position';
 import { classifyPunctuality, getPunctualityHex } from '../../lib/transit/punctuality';
 import { haversineKm } from '../../lib/transit/raptor';
-import type { CorridorStat, ScheduleBundle, ServiceAlert } from '../../lib/transit/types';
+import type {
+  BusBoardingPoint,
+  CorridorStat,
+  ScheduleBundle,
+  ServiceAlert,
+} from '../../lib/transit/types';
 import { RailMap, type MapRouteStop } from '../components/LazyRailMap';
-import { useApp } from '../context/AppContext';
+import { useApp, type FavoriteItem } from '../context/AppContext';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
+
+function alertHasMapData(alert: ServiceAlert): boolean {
+  return (
+    alert.stopNames.length >= 2 ||
+    Boolean(alert.dailyBusRoutes && alert.dailyBusRoutes.some((r) => r.busRouteCoords.length >= 2))
+  );
+}
+
+function alertMatchesFavorites(alert: ServiceAlert, favorites: FavoriteItem[]): boolean {
+  if (favorites.length === 0) return false;
+  const alertTrains = new Set(alert.trainNumbers);
+  const alertStopIds = new Set<string>(alert.corridorStopIds ?? []);
+  const alertStopNames = new Set<string>(
+    [...(alert.stopNames ?? []), ...(alert.corridorStopNames ?? [])].map((n) =>
+      normalizeCroatianText(n),
+    ),
+  );
+  for (const sub of alert.dailyBusRoutes ?? []) {
+    for (const sid of sub.corridorStopIds) alertStopIds.add(sid);
+    for (const sname of sub.corridorStopNames ?? []) alertStopNames.add(normalizeCroatianText(sname));
+  }
+
+  for (const fav of favorites) {
+    if (fav.type === 'train') {
+      const m = fav.url.match(/\/vlak\/([^/?#]+)/);
+      const tn = m ? decodeURIComponent(m[1]) : fav.id.replace(/^train:/, '');
+      if (tn && alertTrains.has(tn)) return true;
+    } else if (fav.type === 'station') {
+      const m = fav.url.match(/\/kolodvor\/([^/?#]+)/);
+      const sid = m ? decodeURIComponent(m[1]) : '';
+      if (sid && alertStopIds.has(sid)) return true;
+      const normLabel = normalizeCroatianText(fav.label);
+      if (normLabel && alertStopNames.has(normLabel)) return true;
+    } else if (fav.type === 'route') {
+      try {
+        const parsed = new URL(fav.url, 'https://kadvlak.local');
+        const fromId = parsed.searchParams.get('from');
+        const toId = parsed.searchParams.get('to');
+        if ((fromId && alertStopIds.has(fromId)) || (toId && alertStopIds.has(toId))) return true;
+      } catch {
+        // Fallback to label segments
+      }
+      const segs = fav.label
+        .split(/\s*[→-]\s*/)
+        .map((s) => normalizeCroatianText(s))
+        .filter(Boolean);
+      if (segs.some((s) => alertStopNames.has(s))) return true;
+    }
+  }
+  return false;
+}
 
 function resolveCorridorRailAndStops(
   bundle: ScheduleBundle | null,
   railSegments: Record<string, [number, number][]> | null,
   alert: ServiceAlert | null,
+  selectedDailySubIdx: number | null = null,
 ): {
   railLines: [number, number][][];
+  busLines: [number, number][][];
+  busBoardingPoints: BusBoardingPoint[];
   stops: MapRouteStop[];
 } {
   if (!bundle || !alert) {
-    return { railLines: [], stops: [] };
+    return { railLines: [], busLines: [], busBoardingPoints: [], stops: [] };
+  }
+
+  // Daily digest with precomputed OSRM daily bus sub-routes
+  if (
+    alert.stopNames.length < 2 &&
+    alert.dailyBusRoutes &&
+    alert.dailyBusRoutes.length > 0
+  ) {
+    const subs =
+      selectedDailySubIdx !== null && alert.dailyBusRoutes[selectedDailySubIdx]
+        ? [alert.dailyBusRoutes[selectedDailySubIdx]]
+        : alert.dailyBusRoutes;
+    const idToIdx = new Map<string, number>();
+    bundle.stops.forEach((s, i) => idToIdx.set(s.id, i));
+
+    const railLines: [number, number][][] = [];
+    const busLines: [number, number][][] = [];
+    const busBoardingPoints: BusBoardingPoint[] = [];
+    const stops: MapRouteStop[] = [];
+    const seenStopIds = new Set<string>();
+
+    for (const sub of subs) {
+      if (sub.busRouteCoords.length >= 2) {
+        busLines.push(sub.busRouteCoords);
+      }
+      if (sub.busStopPoints && sub.busStopPoints.length > 0) {
+        busBoardingPoints.push(...sub.busStopPoints);
+      }
+      const idxs = sub.corridorStopIds
+        .map((id) => idToIdx.get(id))
+        .filter((i): i is number => i !== undefined);
+      if (idxs.length >= 2) {
+        const rc = buildTrainTrackCoords(bundle, railSegments, idxs);
+        if (rc.length >= 2) railLines.push(rc);
+        idxs.forEach((sIdx, pos) => {
+          const st = bundle.stops[sIdx];
+          const isEp = pos === 0 || pos === idxs.length - 1;
+          // Show all stops when focused on one corridor, or endpoints when viewing all daily corridors
+          if ((subs.length === 1 || isEp) && !seenStopIds.has(st.id)) {
+            seenStopIds.add(st.id);
+            stops.push({
+              id: st.id,
+              name: st.name,
+              lat: st.lat,
+              lon: st.lon,
+              status: 'upcoming',
+              isEndpoint: isEp,
+            });
+          }
+        });
+      }
+    }
+    return { railLines, busLines, busBoardingPoints, stops };
   }
 
   // Prefer precomputed shortest local stopping path from alerts-snapshot
@@ -71,7 +185,9 @@ function resolveCorridorRailAndStops(
     }
   }
 
-  if (fullStopPath.length < 2) return { railLines: [], stops: [] };
+  if (fullStopPath.length < 2) {
+    return { railLines: [], busLines: [], busBoardingPoints: [], stops: [] };
+  }
 
   const railCoords = buildTrainTrackCoords(bundle, railSegments, fullStopPath);
   const stops: MapRouteStop[] = fullStopPath.map((sIdx, i) => {
@@ -88,6 +204,9 @@ function resolveCorridorRailAndStops(
 
   return {
     railLines: railCoords.length >= 2 ? [railCoords] : [],
+    busLines:
+      alert.busRouteCoords && alert.busRouteCoords.length >= 2 ? [alert.busRouteCoords] : [],
+    busBoardingPoints: alert.busStopPoints ?? [],
     stops,
   };
 }
@@ -105,13 +224,17 @@ export function StatusPage() {
     liveByTrain,
     learnedProfiles,
     clock,
+    favorites,
   } = useApp();
 
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const focusAlertParam = searchParams.get('alert');
 
-  const [filter, setFilter] = useState<'all' | 'works' | 'daily'>('all');
+  const [filter, setFilter] = useState<'all' | 'works' | 'daily' | 'mine'>('all');
+  const [onlyToday, setOnlyToday] = useState(false);
+  const [hidePastDaily, setHidePastDaily] = useState(false);
+  const [selectedDailySubIdx, setSelectedDailySubIdx] = useState<number | null>(null);
   const [query, setQuery] = useState('');
   const [expandedAlertIds, setExpandedAlertIds] = useState<Set<string>>(() => new Set());
 
@@ -139,7 +262,7 @@ export function StatusPage() {
     setQuery('');
     setSelectedAlertId(focusAlertParam);
     // Only open inline mobile map if this alert actually has a corridor map (>= 2 stops)
-    setMobileMapAlertId(focused.stopNames.length >= 2 ? focusAlertParam : null);
+    setMobileMapAlertId(alertHasMapData(focused) ? focusAlertParam : null);
     const timer = window.setTimeout(() => {
       const el = document.getElementById(`status-alert-${focusAlertParam}`);
       el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -184,19 +307,35 @@ export function StatusPage() {
   );
   const inForceCount = activeAlerts.length - upcomingCount;
 
+  const favoriteAlertIds = useMemo(() => {
+    const ids = new Set<string>();
+    if (favorites.length === 0) return ids;
+    for (const a of activeAlerts) {
+      if (alertMatchesFavorites(a, favorites)) ids.add(a.id);
+    }
+    return ids;
+  }, [activeAlerts, favorites]);
+
   const tabCounts = useMemo(() => {
     let works = 0;
     let daily = 0;
     for (const a of activeAlerts) {
+      if (onlyToday && isAlertUpcomingOnDate(a, clock.dateStr)) continue;
       if (a.category === 'works' || a.isReplacementBus) works++;
       if (a.category !== 'works') daily++;
     }
-    return { all: activeAlerts.length, works, daily };
-  }, [activeAlerts]);
+    const all = onlyToday ? inForceCount : activeAlerts.length;
+    const mine = activeAlerts.filter(
+      (a) => favoriteAlertIds.has(a.id) && (!onlyToday || !isAlertUpcomingOnDate(a, clock.dateStr)),
+    ).length;
+    return { all, works, daily, mine };
+  }, [activeAlerts, onlyToday, clock.dateStr, inForceCount, favoriteAlertIds]);
 
   const filteredAlerts = useMemo(() => {
     const q = normalizeCroatianText(query);
-    return activeAlerts.filter((a) => {
+    const list = activeAlerts.filter((a) => {
+      if (onlyToday && isAlertUpcomingOnDate(a, clock.dateStr)) return false;
+      if (filter === 'mine' && !favoriteAlertIds.has(a.id)) return false;
       if (filter === 'works' && a.category !== 'works' && !a.isReplacementBus) return false;
       if (filter === 'daily' && a.category === 'works') return false;
       if (!q) return true;
@@ -205,20 +344,31 @@ export function StatusPage() {
       );
       return hay.includes(q);
     });
-  }, [activeAlerts, filter, query]);
+    if (favoriteAlertIds.size === 0) return list;
+    return [...list].sort((a, b) => {
+      const af = favoriteAlertIds.has(a.id) ? 0 : 1;
+      const bf = favoriteAlertIds.has(b.id) ? 0 : 1;
+      return af - bf;
+    });
+  }, [activeAlerts, filter, onlyToday, clock.dateStr, query, favoriteAlertIds]);
 
-  // Default map selection to the first corridor alert with a replacement bus (or any corridor alert)
+  // Default map selection to the first corridor alert with a replacement bus (or any corridor/daily-bus alert)
   const selectedAlert = useMemo(() => {
     if (selectedAlertId) {
       const hit = filteredAlerts.find((a) => a.id === selectedAlertId);
       if (hit) return hit;
     }
     return (
-      filteredAlerts.find((a) => a.isReplacementBus && a.stopNames.length >= 2) ??
-      filteredAlerts.find((a) => a.stopNames.length >= 2) ??
+      filteredAlerts.find((a) => a.isReplacementBus && alertHasMapData(a)) ??
+      filteredAlerts.find((a) => alertHasMapData(a)) ??
       null
     );
   }, [filteredAlerts, selectedAlertId]);
+
+  // Reset daily sub-route focus when switching map alerts
+  useEffect(() => {
+    setSelectedDailySubIdx(null);
+  }, [selectedAlert?.id, mobileMapAlertId]);
 
   // Active map alert: on desktop default to first corridor alert; on mobile strictly user-toggled inline
   const activeMapAlert = useMemo(() => {
@@ -229,8 +379,8 @@ export function StatusPage() {
   }, [isDesktop, mobileMapAlertId, filteredAlerts, selectedAlert]);
 
   const mapOverlay = useMemo(
-    () => resolveCorridorRailAndStops(schedule, railSegments, activeMapAlert),
-    [schedule, railSegments, activeMapAlert],
+    () => resolveCorridorRailAndStops(schedule, railSegments, activeMapAlert, selectedDailySubIdx),
+    [schedule, railSegments, activeMapAlert, selectedDailySubIdx],
   );
 
   // Detect chronically slow / delayed rail segments from real D1 observations (minimum 4 confirmed passes, >= +2 min drift)
@@ -294,51 +444,114 @@ export function StatusPage() {
       .slice(0, 6);
   }, [schedule, learnedProfiles]);
 
-  const busLines =
-    activeMapAlert?.busRouteCoords && activeMapAlert.busRouteCoords.length >= 2
-      ? [activeMapAlert.busRouteCoords]
-      : [];
+  const busLines = mapOverlay.busLines;
 
-  const renderCorridorMapPanel = (alert: ServiceAlert, inlineMobile: boolean) => (
-    <div className={inlineMobile ? 'mt-2 flex flex-col gap-2.5' : 'flex flex-col gap-3'}>
-      {!inlineMobile && (
-        <div className="p-3.5 rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface)] flex flex-col gap-1.5">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-sm font-bold text-[var(--fg)]">{alert.title}</span>
-            {alert.isReplacementBus && (
-              <span className="mono text-xs font-semibold px-1.5 py-0.5 rounded bg-[var(--status-warn-soft)] text-[var(--status-warn)] shrink-0">
-                BUS
-              </span>
-            )}
+  const renderCorridorMapPanel = (alert: ServiceAlert, inlineMobile: boolean) => {
+    const dailySubs =
+      alert.stopNames.length < 2 && alert.dailyBusRoutes && alert.dailyBusRoutes.length > 0
+        ? alert.dailyBusRoutes
+        : null;
+    const focusedDailySub =
+      dailySubs && selectedDailySubIdx !== null ? dailySubs[selectedDailySubIdx] ?? null : null;
+
+    return (
+      <div className={inlineMobile ? 'mt-2 flex flex-col gap-2.5' : 'flex flex-col gap-3'}>
+        {!inlineMobile && (
+          <div className="p-3.5 rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface)] flex flex-col gap-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-sm font-bold text-[var(--fg)]">{alert.title}</span>
+              {alert.isReplacementBus && (
+                <span className="mono text-xs font-semibold px-1.5 py-0.5 rounded bg-[var(--status-warn-soft)] text-[var(--status-warn)] shrink-0">
+                  BUS
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-[var(--fg-muted)]">
+              {dailySubs ? (
+                focusedDailySub ? (
+                  lang === 'hr' ? (
+                    `Dnevni zamjenski bus (${focusedDailySub.busDistanceKm} km, ~${focusedDailySub.busDurationMin} min cestom) za vlakove ${focusedDailySub.trainNumbers.join(', ')}.`
+                  ) : (
+                    `Daily replacement bus (${focusedDailySub.busDistanceKm} km, ~${focusedDailySub.busDurationMin} min by road) for trains ${focusedDailySub.trainNumbers.join(', ')}.`
+                  )
+                ) : lang === 'hr' ? (
+                  `Prikaz svih ${dailySubs.length} dnevnih dionica zamjenskih autobusa. Odaberi dionicu ispod za fokus.`
+                ) : (
+                  `Showing all ${dailySubs.length} daily replacement bus corridors. Pick a corridor below to zoom in.`
+                )
+              ) : busLines.length > 0 ? (
+                lang === 'hr' ? (
+                  `Usporedba: žuta privremena autobusna ruta (${alert.busDistanceKm ?? '—'} km, ~${alert.busDurationMin ?? '—'} min cestom) uz utišanu uobičajenu prugu.`
+                ) : (
+                  `Comparison: amber temporary bus route (${alert.busDistanceKm ?? '—'} km, ~${alert.busDurationMin ?? '—'} min by road) alongside the muted normal rail line.`
+                )
+              ) : lang === 'hr' ? (
+                'Prikaz zahvaćene dionice pruge i kolodvora pod posebnom regulacijom.'
+              ) : (
+                'Affected railway corridor and stations under special regulation.'
+              )}
+            </p>
           </div>
-          <p className="text-xs text-[var(--fg-muted)]">
-            {busLines.length > 0
-              ? lang === 'hr'
-                ? `Usporedba: žuta privremena autobusna ruta (${alert.busDistanceKm ?? '—'} km, ~${alert.busDurationMin ?? '—'} min cestom) uz utišanu uobičajenu prugu.`
-                : `Comparison: amber temporary bus route (${alert.busDistanceKm ?? '—'} km, ~${alert.busDurationMin ?? '—'} min by road) alongside the muted normal rail line.`
-              : lang === 'hr'
-                ? 'Prikaz zahvaćene dionice pruge i kolodvora pod posebnom regulacijom.'
-                : 'Affected railway corridor and stations under special regulation.'}
-          </p>
-        </div>
-      )}
+        )}
 
-      <RailMap
-        theme={theme}
-        railNetwork={railNetwork}
-        trains={[]}
-        stops={mapOverlay.stops}
-        contextLines={busLines.length > 0 ? mapOverlay.railLines : []}
-        busLines={busLines}
-        busBoardingPoints={activeMapAlert?.busStopPoints ?? []}
-        highlightLines={busLines.length === 0 ? mapOverlay.railLines : []}
-        hasContextLegend={busLines.length > 0 && mapOverlay.railLines.length > 0}
-        hasBusRouteLegend={busLines.length > 0}
-        onOpenStation={(sid) => navigate(`/kolodvor/${encodeURIComponent(sid)}`)}
-        fitKey={`alert-${alert.id}-${inlineMobile ? 'mob' : 'desk'}-${mapOverlay.railLines.length}-${busLines.length}`}
-        heightClass={inlineMobile ? 'h-[260px]' : 'h-[340px] sm:h-[380px]'}
-        lang={lang}
-      />
+        {dailySubs && dailySubs.length > 1 && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setSelectedDailySubIdx(null)}
+              className={`px-2 py-1 rounded text-[11px] font-semibold border cursor-pointer ${
+                selectedDailySubIdx === null
+                  ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                  : 'border-[var(--border)] bg-[var(--bg)] text-[var(--fg-muted)] hover:text-[var(--fg)]'
+              }`}
+            >
+              {lang === 'hr' ? `Sve dionice (${dailySubs.length})` : `All corridors (${dailySubs.length})`}
+            </button>
+            {dailySubs.map((sub, idx) => {
+              const subNames = sub.corridorStopNames ?? [];
+              const label =
+                subNames.length >= 2
+                  ? `${subNames[0]} – ${subNames[subNames.length - 1]}`
+                  : sub.trainNumbers.join(', ');
+              const active = selectedDailySubIdx === idx;
+              return (
+                <button
+                  key={`${label}-${idx}`}
+                  type="button"
+                  onClick={() => setSelectedDailySubIdx(active ? null : idx)}
+                  className={`px-2 py-1 rounded text-[11px] font-medium border cursor-pointer ${
+                    active
+                      ? 'border-[var(--status-warn)] bg-[var(--status-warn-soft)] text-[var(--status-warn)]'
+                      : 'border-[var(--border)] bg-[var(--bg)] text-[var(--fg-muted)] hover:text-[var(--fg)]'
+                  }`}
+                >
+                  {label}{' '}
+                  <span className="mono opacity-80">
+                    ({sub.trainNumbers.slice(0, 2).join(', ')}
+                    {sub.trainNumbers.length > 2 ? '…' : ''})
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        <RailMap
+          theme={theme}
+          railNetwork={railNetwork}
+          trains={[]}
+          stops={mapOverlay.stops}
+          contextLines={busLines.length > 0 ? mapOverlay.railLines : []}
+          busLines={busLines}
+          busBoardingPoints={mapOverlay.busBoardingPoints}
+          highlightLines={busLines.length === 0 ? mapOverlay.railLines : []}
+          hasContextLegend={busLines.length > 0 && mapOverlay.railLines.length > 0}
+          hasBusRouteLegend={busLines.length > 0}
+          onOpenStation={(sid) => navigate(`/kolodvor/${encodeURIComponent(sid)}`)}
+          fitKey={`alert-${alert.id}-${selectedDailySubIdx ?? 'all'}-${inlineMobile ? 'mob' : 'desk'}-${mapOverlay.railLines.length}-${busLines.length}`}
+          heightClass={inlineMobile ? 'h-[260px]' : 'h-[340px] sm:h-[380px]'}
+          lang={lang}
+        />
 
       {/* Ordered stops served on the extraordinary / bus corridor */}
       {(mapOverlay.stops.length > 0 ||
@@ -397,7 +610,8 @@ export function StatusPage() {
         </div>
       )}
     </div>
-  );
+    );
+  };
 
   const networkPulse = useMemo(() => {
     if (!schedule) return null;
@@ -598,7 +812,7 @@ export function StatusPage() {
 
       {/* Filter & Search Bar */}
       <div className="flex flex-wrap items-center gap-2">
-        <div className="inline-flex items-center gap-1">
+        <div className="flex flex-wrap items-center gap-1">
           {(
             [
               ['all', t.filterAll, tabCounts.all],
@@ -619,6 +833,35 @@ export function StatusPage() {
               {label} <span className="mono opacity-80">({count})</span>
             </button>
           ))}
+          {tabCounts.mine > 0 && (
+            <button
+              type="button"
+              onClick={() => setFilter((cur) => (cur === 'mine' ? 'all' : 'mine'))}
+              className={`min-h-[36px] px-3 rounded-[var(--radius-sm)] text-xs font-semibold border inline-flex items-center gap-1 cursor-pointer ${
+                filter === 'mine'
+                  ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]'
+                  : 'border-[var(--border)] text-[var(--fg-muted)] hover:text-[var(--fg)]'
+              }`}
+            >
+              <Star size={12} strokeWidth={2} aria-hidden="true" />
+              <span>{lang === 'hr' ? 'Moji' : 'Mine'}</span>{' '}
+              <span className="mono opacity-80">({tabCounts.mine})</span>
+            </button>
+          )}
+          {upcomingCount > 0 && (
+            <button
+              type="button"
+              aria-pressed={onlyToday}
+              onClick={() => setOnlyToday((v) => !v)}
+              className={`min-h-[36px] px-2.5 rounded-[var(--radius-sm)] text-xs font-semibold border cursor-pointer ${
+                onlyToday
+                  ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                  : 'border-[var(--border)] text-[var(--fg-muted)] hover:text-[var(--fg)]'
+              }`}
+            >
+              {lang === 'hr' ? 'Samo danas' : 'Today only'}
+            </button>
+          )}
         </div>
 
         <div className="relative flex-1 min-w-[200px] max-w-sm ml-auto">
@@ -655,7 +898,8 @@ export function StatusPage() {
               const isSelected = isDesktop
                 ? selectedAlert?.id === alert.id
                 : mobileMapAlertId === alert.id;
-              const hasMap = alert.stopNames.length >= 2;
+              const hasMap = alertHasMapData(alert);
+              const isFavAlert = favoriteAlertIds.has(alert.id);
               const changes = alert.changes && alert.changes.length > 0 ? alert.changes : [alert.summary];
 
               return (
@@ -700,6 +944,12 @@ export function StatusPage() {
                     </div>
 
                     <div className="flex flex-wrap items-center gap-1.5 text-xs shrink-0">
+                      {isFavAlert && (
+                        <span className="inline-flex items-center gap-1 font-semibold px-1.5 py-0.5 rounded bg-[var(--accent-soft)] border border-[var(--accent-border)] text-[var(--accent-text)]">
+                          <Star size={11} strokeWidth={2} aria-hidden="true" />
+                          <span>{lang === 'hr' ? 'Tvoj favorit' : 'Your favorite'}</span>
+                        </span>
+                      )}
                       {isAlertUpcomingOnDate(alert, clock.dateStr) && (
                         <span className="font-semibold px-1.5 py-0.5 rounded border border-[var(--border-strong)] bg-[var(--surface-subtle)] text-[var(--fg-muted)]">
                           {lang === 'hr' ? 'Najavljeno' : 'Upcoming'}
@@ -733,10 +983,28 @@ export function StatusPage() {
                   {(() => {
                     const isExpanded = expandedAlertIds.has(alert.id);
                     const defaultChangesLimit = alert.category === 'daily' ? 5 : 2;
+                    const annotatedChanges = changes.map((raw, origIdx) => ({
+                      raw,
+                      origIdx,
+                      isPast:
+                        alert.category === 'daily' &&
+                        isDailyBulletFinished(raw, clock.minutesOfDay),
+                    }));
+                    const pastCount = annotatedChanges.filter((c) => c.isPast).length;
+                    const orderedChanges =
+                      alert.category === 'daily' && pastCount > 0
+                        ? [
+                            ...annotatedChanges.filter((c) => !c.isPast),
+                            ...(hidePastDaily ? [] : annotatedChanges.filter((c) => c.isPast)),
+                          ]
+                        : annotatedChanges;
                     const visibleChanges = isExpanded
-                      ? changes
-                      : changes.slice(0, defaultChangesLimit);
-                    const hiddenChangesCount = Math.max(0, changes.length - visibleChanges.length);
+                      ? orderedChanges
+                      : orderedChanges.slice(0, defaultChangesLimit);
+                    const hiddenChangesCount = Math.max(
+                      0,
+                      orderedChanges.length - visibleChanges.length,
+                    );
                     const allowedTrainSet = new Set(alert.trainNumbers);
                     const renderLinkedBullet = (rawText: string) => {
                       const text = formatNoticeText(rawText);
@@ -787,25 +1055,53 @@ export function StatusPage() {
                     return (
                       <div className="flex flex-col gap-1.5">
                         <ul className="m-0 pl-5 flex flex-col gap-1 text-xs sm:text-sm text-[var(--fg-muted)] leading-relaxed">
-                          {visibleChanges.map((item, idx) => (
-                            <li key={idx}>{renderLinkedBullet(item)}</li>
+                          {visibleChanges.map((item) => (
+                            <li
+                              key={item.origIdx}
+                              className={item.isPast ? 'opacity-55' : undefined}
+                            >
+                              {item.isPast && (
+                                <span className="mr-1.5 inline-block align-baseline text-[10px] font-semibold uppercase tracking-wide px-1 py-0 rounded border border-[var(--border)] text-[var(--fg-subtle)]">
+                                  {lang === 'hr' ? 'Prošlo' : 'Past'}
+                                </span>
+                              )}
+                              {renderLinkedBullet(item.raw)}
+                            </li>
                           ))}
                         </ul>
-                        {(hiddenChangesCount > 0 || (isExpanded && changes.length > defaultChangesLimit)) && (
-                          <button
-                            type="button"
-                            onClick={() => toggleAlertExpanded(alert.id)}
-                            className="self-start pl-5 text-xs font-semibold text-[var(--accent-text)] hover:underline cursor-pointer"
-                          >
-                            {isExpanded
-                              ? lang === 'hr'
-                                ? 'Prikaži manje'
-                                : 'Show less'
-                              : lang === 'hr'
-                                ? `Prikaži sve stavke (+${hiddenChangesCount})`
-                                : `Show all items (+${hiddenChangesCount})`}
-                          </button>
-                        )}
+                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pl-5">
+                          {(hiddenChangesCount > 0 ||
+                            (isExpanded && orderedChanges.length > defaultChangesLimit)) && (
+                            <button
+                              type="button"
+                              onClick={() => toggleAlertExpanded(alert.id)}
+                              className="text-xs font-semibold text-[var(--accent-text)] hover:underline cursor-pointer"
+                            >
+                              {isExpanded
+                                ? lang === 'hr'
+                                  ? 'Prikaži manje'
+                                  : 'Show less'
+                                : lang === 'hr'
+                                  ? `Prikaži sve stavke (+${hiddenChangesCount})`
+                                  : `Show all items (+${hiddenChangesCount})`}
+                            </button>
+                          )}
+                          {alert.category === 'daily' && pastCount > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setHidePastDaily((v) => !v)}
+                              className="text-xs font-medium text-[var(--fg-subtle)] hover:text-[var(--fg)] cursor-pointer"
+                            >
+                              {hidePastDaily
+                                ? lang === 'hr'
+                                  ? `Prikaži prošle (${pastCount})`
+                                  : `Show past (${pastCount})`
+                                : lang === 'hr'
+                                  ? `Sakrij prošle (${pastCount})`
+                                  : `Hide past (${pastCount})`}
+                            </button>
+                          )}
+                        </div>
                       </div>
                     );
                   })()}
@@ -881,6 +1177,42 @@ export function StatusPage() {
                           if (items.length > 0) grouped.push({ kind, items });
                         }
 
+                        const renderLiveTag = (tn: string) => {
+                          const live = liveByTrain[tn];
+                          if (!live || live.delayMinutes === null) return null;
+                          if (live.delayMinutes > 0) {
+                            return (
+                              <span
+                                title={
+                                  lang === 'hr'
+                                    ? `Uživo: vlak ${tn} kasni +${live.delayMinutes} min`
+                                    : `Live: train ${tn} delayed +${live.delayMinutes} min`
+                                }
+                                className="mono text-[10px] font-bold"
+                                style={{
+                                  color: getPunctualityHex(
+                                    classifyPunctuality(live.delayMinutes, true, false),
+                                    theme === 'dark',
+                                  ),
+                                }}
+                              >
+                                +{live.delayMinutes}m
+                              </span>
+                            );
+                          }
+                          return (
+                            <span
+                              title={
+                                lang === 'hr'
+                                  ? `Uživo: vlak ${tn} je na vrijeme`
+                                  : `Live: train ${tn} is on time`
+                              }
+                              className="inline-block w-1.5 h-1.5 rounded-full bg-[var(--status-ok)] shrink-0"
+                              aria-hidden="true"
+                            />
+                          );
+                        };
+
                         const renderChip = (chip: AlertTrainChip, idx: number) => {
                           const key = `${chip.kind}-${chip.trainNumber}-${chip.targetTrainNumber ?? ''}-${idx}`;
                           if (chip.kind === 'replaced_by_train' && chip.targetTrainNumber) {
@@ -911,9 +1243,10 @@ export function StatusPage() {
                                       ? `Zamjenski vlak ${chip.targetTrainNumber} umjesto ${chip.trainNumber}`
                                       : `Replacement train ${chip.targetTrainNumber} for ${chip.trainNumber}`
                                   }
-                                  className="mono text-xs font-semibold text-[var(--accent-text)] hover:underline"
+                                  className="mono text-xs font-semibold inline-flex items-center gap-1 text-[var(--accent-text)] hover:underline"
                                 >
-                                  {chip.targetTrainNumber}
+                                  <span>{chip.targetTrainNumber}</span>
+                                  {renderLiveTag(chip.targetTrainNumber)}
                                 </Link>
                                 {chip.thenBus && (
                                   <>
@@ -965,9 +1298,10 @@ export function StatusPage() {
                                       ? `Presjedanje na vlak ${chip.targetTrainNumber}`
                                       : `Transfer onto train ${chip.targetTrainNumber}`
                                   }
-                                  className="mono text-xs font-semibold text-[var(--accent-text)] hover:underline"
+                                  className="mono text-xs font-semibold inline-flex items-center gap-1 text-[var(--accent-text)] hover:underline"
                                 >
-                                  {chip.targetTrainNumber}
+                                  <span>{chip.targetTrainNumber}</span>
+                                  {renderLiveTag(chip.targetTrainNumber)}
                                 </Link>
                               </span>
                             );

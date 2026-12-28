@@ -8,8 +8,10 @@ import {
   isAlertActiveOnDateAndTime,
   isAlertExpiredOnDate,
   isAlertReplacementBusForTrain,
+  isDailyBulletFinished,
   matchAlertsForTripOnDate,
 } from '../alerts/alertMatcher';
+import { inspectAlertParseDiagnostics } from '../alerts/diagnostics';
 import {
   classifyStopAccessMode,
   matchBusStopNotes,
@@ -743,5 +745,80 @@ describe('semantic Croatian daily-notice train classification', () => {
         'Zatvorena od 2.11. do 5.12. (do 12.12.) od 8.05 do 16.10 sati, te u 4.00 sata.',
       ),
     ).toBe('Zatvorena od 2.11. do 5.12. (do 12.12.) od 08:05 do 16:10 sati, te u 04:00 sata.');
+  });
+
+  it('detects finished daily bullets with a 30-min buffer while never dimming recurring notices', () => {
+    // 10:58-11:53 / 11:06-12:02 -> active at 12:15 (within 30m grace), finished at 12:40
+    const bullet =
+      'Iz prometa izostaje vlak 2313 Zagreb GK 10.58- Gradec stj. 11.53, putnici će bit prevezeni vlakom 2205 Zagreb GK 11.06- Gradec stj. 12.02.';
+    expect(isDailyBulletFinished(bullet, 11 * 60 + 30)).toBe(false);
+    expect(isDailyBulletFinished(bullet, 12 * 60 + 15)).toBe(false);
+    expect(isDailyBulletFinished(bullet, 12 * 60 + 40)).toBe(true);
+
+    // Recurring weekday notice must NEVER be marked finished even at 22:00
+    expect(
+      isDailyBulletFinished(
+        'Zamjenski autobus: umjesto vlaka 2251 Križevci 5.15 – Koprivnica 5.51 od ponedjeljka do petka, osim blagdana.',
+        22 * 60,
+      ),
+    ).toBe(false);
+
+    // Open-ended station notice without clock times is never marked finished
+    expect(
+      isDailyBulletFinished(
+        'Putnička blagajna u stajalištu Vrapče do daljnjega ne ispostavlja karte.',
+        20 * 60,
+      ),
+    ).toBe(false);
+  });
+
+  it('captures parser anomalies and deduplicated daily-notice snapshots in inspectAlertParseDiagnostics', () => {
+    const fetchErr = inspectAlertParseDiagnostics([], null, {
+      httpStatus: 503,
+      fetchError: 'HTTP 503 Service Unavailable',
+    });
+    expect(fetchErr).toHaveLength(1);
+    expect(fetchErr[0].kind).toBe('fetch_error');
+
+    const empty = inspectAlertParseDiagnostics([], null, {
+      httpStatus: 200,
+      htmlSnippet: '<html><body>Maintenance</body></html>',
+    });
+    expect(empty).toHaveLength(1);
+    expect(empty[0].kind).toBe('empty_parse');
+
+    const weirdAlert: ServiceAlert = {
+      id: 'hzpp-weird',
+      category: 'daily',
+      title: 'Dnevne obavijesti za 29. prosinca 2026.',
+      summary: 'Posebna obavijest za vlak 99999.',
+      changes: [
+        'Posebna nepoznata formulacija za vlak 99999 bez ikakve ključne riječi.',
+        'Više informacija na 060 333 444.',
+      ],
+      corridor: null,
+      isReplacementBus: false,
+      trainNumbers: ['99999'],
+      stopNames: [],
+      delayMinutes: null,
+      validFrom: null,
+      validTo: null,
+      sourceUrl: 'https://www.hzpp.hr',
+      lastSeenAt: '2026-12-29T08:00:00Z',
+    };
+    const fakeBundle: ScheduleBundle = {
+      version: 'test',
+      generatedAt: '2026-12-28T00:00:00Z',
+      sourceLastModified: null,
+      stops: [],
+      routes: [],
+      trips: [],
+    };
+    const diags = inspectAlertParseDiagnostics([weirdAlert], fakeBundle);
+    const kinds = diags.map((d) => d.kind);
+    expect(kinds).toContain('daily_snapshot');
+    expect(kinds).toContain('unclassified_train');
+    expect(kinds).toContain('footer_leak');
+    expect(kinds).toContain('unknown_gtfs_train');
   });
 });

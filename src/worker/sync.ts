@@ -21,7 +21,12 @@ import {
   serializeBusRouteForStorage,
 } from '../lib/transit/polyline';
 import type { LiveTrainTelemetry, ScheduleBundle, ServiceAlert } from '../lib/transit/types';
+import {
+  inspectAlertParseDiagnostics,
+  type NoticeFetchDiagMeta,
+} from '../lib/alerts/diagnostics';
 import { recordLiveTransitionsToD1 } from './learningStore';
+import { recordNoticeDiagnosticsToD1 } from './noticeDiagnosticsStore';
 
 export interface WorkerEnv {
   ASSETS: Fetcher;
@@ -49,15 +54,21 @@ export async function runAlertsAndRealtimeSync(
   let loadedScheduleBundle: ScheduleBundle | null = null;
 
   let alerts: ServiceAlert[] = [];
+  const fetchDiagMeta: NoticeFetchDiagMeta = {};
   try {
     const res = await fetch(alertsUrl, {
       headers: { 'User-Agent': 'Kadvlak-Worker/1.0 (+https://github.com/kadvlak)' },
     });
+    fetchDiagMeta.httpStatus = res.status;
     if (res.ok) {
       const html = await res.text();
+      fetchDiagMeta.htmlSnippet = html.slice(0, 2000);
       alerts = parseHzppInfoHtml(html, alertsUrl, nowIso);
+    } else {
+      fetchDiagMeta.fetchError = `HTTP ${res.status} ${res.statusText}`.trim();
     }
-  } catch {
+  } catch (err) {
+    fetchDiagMeta.fetchError = err instanceof Error ? err.message : String(err);
     // Keep previously stored alerts active if upstream fetch temporarily fails
   }
 
@@ -433,6 +444,12 @@ export async function runAlertsAndRealtimeSync(
 
   if (env.DB && Object.keys(liveMap).length > 0 && loadedScheduleBundle) {
     await recordLiveTransitionsToD1(env.DB, loadedScheduleBundle, liveMap, serviceDate, nowIso);
+  }
+
+  // Silently record parser anomalies + deduplicated daily-notice archive in D1 for offline review
+  if (env.DB) {
+    const diagRecords = inspectAlertParseDiagnostics(alerts, loadedScheduleBundle, fetchDiagMeta);
+    await recordNoticeDiagnosticsToD1(env.DB, diagRecords, serviceDate, nowIso);
   }
 
   return {

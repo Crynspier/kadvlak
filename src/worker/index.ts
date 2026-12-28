@@ -29,6 +29,7 @@ import {
   loadTrainCompositionHistoryFromD1,
   recordLiveTransitionsToD1,
 } from './learningStore';
+import { loadNoticeDiagnosticsFromD1 } from './noticeDiagnosticsStore';
 import { resolveSpaRouteMeta, rewriteSpaHtmlMeta } from './seoMeta';
 import { runAlertsAndRealtimeSync, type WorkerEnv } from './sync';
 
@@ -954,6 +955,40 @@ app.get('/api/stats/train/:trainNumber', async (c) => {
   }
 
   return c.json(history, 200, { 'Cache-Control': 'public, max-age=120' });
+});
+
+// Unlisted parser-diagnostics export (no UI links, no caching, noindex) for reviewing
+// unusual/unparsed HŽPP notices collected over the past days.
+app.get('/api/_diagnostics/notices', async (c) => {
+  const daysParam = Number.parseInt(c.req.query('days') || '14', 10);
+  const days = Number.isFinite(daysParam) ? daysParam : 14;
+  const wantDownload = c.req.query('download') === '1' || c.req.query('download') === 'true';
+  const todayStr = getZagrebNow().dateStr;
+
+  const data = c.env.DB
+    ? await loadNoticeDiagnosticsFromD1(c.env.DB, days)
+    : { daysWindow: days, countsByKind: {}, anomalies: [], dailyArchive: [] };
+
+  const body = JSON.stringify(
+    {
+      generatedAt: new Date().toISOString(),
+      serviceDate: todayStr,
+      ...data,
+    },
+    null,
+    2,
+  );
+
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'X-Robots-Tag': 'noindex, nofollow',
+  };
+  if (wantDownload) {
+    headers['Content-Disposition'] =
+      `attachment; filename="kadvlak-notice-diagnostics-${todayStr}.json"`;
+  }
+  return new Response(body, { status: 200, headers });
 });
 
 // Never answer an unknown API path with the app's HTML and a 200

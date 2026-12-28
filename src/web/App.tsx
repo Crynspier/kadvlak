@@ -1,4 +1,4 @@
-import { lazy, Suspense } from 'react';
+import { Suspense } from 'react';
 import { BrowserRouter, Route, Routes } from 'react-router-dom';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Footer } from './components/Footer';
@@ -7,38 +7,39 @@ import { PageSkeleton } from './components/PageSkeleton';
 import { TopBar } from './components/TopBar';
 import { AppProvider } from './context/AppContext';
 import { HomePage } from './pages/HomePage';
+import { lazyWithRetry } from './utils/lazyWithRetry';
 
-const RoutePage = lazy(() =>
+const RoutePage = lazyWithRetry(() =>
   import('./pages/RoutePage').then((m) => ({ default: m.RoutePage })),
 );
-const CustomRoutePage = lazy(() =>
+const CustomRoutePage = lazyWithRetry(() =>
   import('./pages/CustomRoutePage').then((m) => ({ default: m.CustomRoutePage })),
 );
-const JourneyPage = lazy(() =>
+const JourneyPage = lazyWithRetry(() =>
   import('./pages/JourneyPage').then((m) => ({ default: m.JourneyPage })),
 );
-const TrainPage = lazy(() =>
+const TrainPage = lazyWithRetry(() =>
   import('./pages/TrainPage').then((m) => ({ default: m.TrainPage })),
 );
-const StationPage = lazy(() =>
+const StationPage = lazyWithRetry(() =>
   import('./pages/StationPage').then((m) => ({ default: m.StationPage })),
 );
-const MapPage = lazy(() =>
+const MapPage = lazyWithRetry(() =>
   import('./pages/MapPage').then((m) => ({ default: m.MapPage })),
 );
-const StatusPage = lazy(() =>
+const StatusPage = lazyWithRetry(() =>
   import('./pages/StatusPage').then((m) => ({ default: m.StatusPage })),
 );
-const AboutPage = lazy(() =>
+const AboutPage = lazyWithRetry(() =>
   import('./pages/AboutPage').then((m) => ({ default: m.AboutPage })),
 );
-const LegalPage = lazy(() =>
+const LegalPage = lazyWithRetry(() =>
   import('./pages/LegalPage').then((m) => ({ default: m.LegalPage })),
 );
-const PrivacyPage = lazy(() =>
+const PrivacyPage = lazyWithRetry(() =>
   import('./pages/PrivacyPage').then((m) => ({ default: m.PrivacyPage })),
 );
-const NotFoundPage = lazy(() =>
+const NotFoundPage = lazyWithRetry(() =>
   import('./pages/NotFoundPage').then((m) => ({ default: m.NotFoundPage })),
 );
 

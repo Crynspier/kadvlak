@@ -1,5 +1,6 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
 import { AlertTriangle, RefreshCw } from 'lucide-react';
+import { isChunkLoadError, tryChunkRecoveryReload } from '../utils/lazyWithRetry';
 
 interface Props {
   children: ReactNode;
@@ -7,17 +8,27 @@ interface Props {
 
 interface State {
   hasError: boolean;
+  errorDetail: string | null;
 }
 
 export class ErrorBoundary extends Component<Props, State> {
-  state: State = { hasError: false };
+  state: State = { hasError: false, errorDetail: null };
 
-  static getDerivedStateFromError(): State {
-    return { hasError: true };
+  static getDerivedStateFromError(error: unknown): State {
+    const detail =
+      error instanceof Error
+        ? `${error.name}: ${error.message}`
+        : error
+          ? String(error)
+          : null;
+    return { hasError: true, errorDetail: detail };
   }
 
   componentDidCatch(error: Error, info: ErrorInfo) {
     console.error('Kadvlak UI error:', error, info.componentStack);
+    if (isChunkLoadError(error)) {
+      tryChunkRecoveryReload();
+    }
   }
 
   render() {
@@ -55,6 +66,16 @@ export class ErrorBoundary extends Component<Props, State> {
             {isHr ? 'Početna pretraga' : 'Back to search'}
           </a>
         </div>
+        {this.state.errorDetail && (
+          <details className="pt-2 text-xs text-[var(--fg-subtle)]">
+            <summary className="cursor-pointer select-none hover:text-[var(--fg-muted)]">
+              {isHr ? 'Tehnički detalji' : 'Technical details'}
+            </summary>
+            <pre className="mt-1.5 p-2.5 rounded bg-[var(--surface)] border border-[var(--border)] mono text-[11px] whitespace-pre-wrap break-all m-0">
+              {this.state.errorDetail}
+            </pre>
+          </details>
+        )}
       </main>
     );
   }

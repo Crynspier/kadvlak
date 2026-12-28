@@ -41,14 +41,17 @@ import { useDocumentTitle } from '../hooks/useDocumentTitle';
 
 function alertHasMapData(alert: ServiceAlert): boolean {
   return (
-    alert.stopNames.length >= 2 ||
-    Boolean(alert.dailyBusRoutes && alert.dailyBusRoutes.some((r) => r.busRouteCoords.length >= 2))
+    (alert.stopNames?.length ?? 0) >= 2 ||
+    Boolean(
+      alert.dailyBusRoutes &&
+        alert.dailyBusRoutes.some((r) => (r.busRouteCoords?.length ?? 0) >= 2),
+    )
   );
 }
 
 function alertMatchesFavorites(alert: ServiceAlert, favorites: FavoriteItem[]): boolean {
-  if (favorites.length === 0) return false;
-  const alertTrains = new Set(alert.trainNumbers);
+  if (!favorites || favorites.length === 0) return false;
+  const alertTrains = new Set(alert.trainNumbers ?? []);
   const alertStopIds = new Set<string>(alert.corridorStopIds ?? []);
   const alertStopNames = new Set<string>(
     [...(alert.stopNames ?? []), ...(alert.corridorStopNames ?? [])].map((n) =>
@@ -56,7 +59,7 @@ function alertMatchesFavorites(alert: ServiceAlert, favorites: FavoriteItem[]): 
     ),
   );
   for (const sub of alert.dailyBusRoutes ?? []) {
-    for (const sid of sub.corridorStopIds) alertStopIds.add(sid);
+    for (const sid of sub.corridorStopIds ?? []) alertStopIds.add(sid);
     for (const sname of sub.corridorStopNames ?? []) alertStopNames.add(normalizeCroatianText(sname));
   }
 
@@ -125,13 +128,13 @@ function resolveCorridorRailAndStops(
     const seenStopIds = new Set<string>();
 
     for (const sub of subs) {
-      if (sub.busRouteCoords.length >= 2) {
+      if ((sub.busRouteCoords?.length ?? 0) >= 2) {
         busLines.push(sub.busRouteCoords);
       }
       if (sub.busStopPoints && sub.busStopPoints.length > 0) {
         busBoardingPoints.push(...sub.busStopPoints);
       }
-      const idxs = sub.corridorStopIds
+      const idxs = (sub.corridorStopIds ?? [])
         .map((id) => idToIdx.get(id))
         .filter((i): i is number => i !== undefined);
       if (idxs.length >= 2) {

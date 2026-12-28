@@ -1,10 +1,11 @@
-import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { Suspense, useEffect, useRef, useState } from 'react';
 import { Map as MapIcon } from 'lucide-react';
+import { lazyWithRetry } from '../utils/lazyWithRetry';
 import type { MapRouteStop, MapTransferStop, RailMapProps } from './RailMap';
 
 export type { MapRouteStop, MapTransferStop, RailMapProps };
 
-const RailMapInner = lazy(() => import('./RailMap'));
+const RailMapInner = lazyWithRetry(() => import('./RailMap'));
 
 export interface LazyRailMapProps extends RailMapProps {
   /**

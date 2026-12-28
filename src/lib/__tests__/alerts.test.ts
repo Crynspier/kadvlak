@@ -20,6 +20,7 @@ import {
   extractDelayMinutes,
   extractTimeWindow,
   extractTrainNumbers,
+  formatNoticeText,
   parseHzppInfoHtml,
 } from '../alerts/hzppParser';
 import { sliceBusRoadToStops } from '../transit/geometry';
@@ -113,10 +114,10 @@ describe('hzppParser', () => {
     expect(daily.changes).toBeDefined();
     expect(daily.changes!.length).toBe(4);
 
-    // Colon intro is merged with its train bullets instead of leaving bare "5826 Šibenik..."
+    // Colon intro is merged with its train bullets and dot-times are normalized to HH:MM
     expect(daily.changes![0]).toContain('supstituirani sa autobusom na relaciji:');
-    expect(daily.changes![0]).toContain('5826 Šibenik 14.27 - Perković 14.56');
-    expect(daily.changes![0]).toContain('5827 Perković 15.10 - Šibenik 15.39');
+    expect(daily.changes![0]).toContain('5826 Šibenik 14:27 – Perković 14:56');
+    expect(daily.changes![0]).toContain('5827 Perković 15:10 – Šibenik 15:39');
 
     // Replacement-bus lowercase bullets get "Zamjenski autobus:" prefix and strip download boilerplate
     expect(daily.changes![2]).toMatch(/^Zamjenski autobus: između kolodvora Koprivnica i Varaždin/);
@@ -701,5 +702,46 @@ describe('semantic Croatian daily-notice train classification', () => {
     expect(isAlertReplacementBusForTrain(mixed, '971')).toBe(false);
     expect(isAlertReplacementBusForTrain(mixed, '790')).toBe(false);
     expect(isAlertReplacementBusForTrain(mixed, '2204')).toBe(false);
+  });
+
+  it('normalizes HŽPP dot-formatted clock times to HH:MM and tidies spacing without corrupting Croatian dates', () => {
+    expect(
+      formatNoticeText(
+        'Zbog tehničkih poteškoća iz prometa izostaje vlak 2313 Zagreb GK 10.58- Gradec stj. 11.53, putnici će bit prevezeni vlakom 2205 Zagreb GK 11.06- Gradec stj. 12.02.',
+      ),
+    ).toBe(
+      'Zbog tehničkih poteškoća iz prometa izostaje vlak 2313 Zagreb GK 10:58 – Gradec stj. 11:53, putnici će bit prevezeni vlakom 2205 Zagreb GK 11:06 – Gradec stj. 12:02.',
+    );
+
+    expect(
+      formatNoticeText(
+        'Iz prometa izostaje vlak 931 Zagreb GK 14.35- Gradec stj. 15.17,putnici će bit prevezeni vlakom 2207 Zagreb GK 14.45- Gradec stj. 15.38 gdje presjedaju na zamjenski autobus.',
+      ),
+    ).toBe(
+      'Iz prometa izostaje vlak 931 Zagreb GK 14:35 – Gradec stj. 15:17, putnici će bit prevezeni vlakom 2207 Zagreb GK 14:45 – Gradec stj. 15:38 gdje presjedaju na zamjenski autobus.',
+    );
+
+    expect(
+      formatNoticeText(
+        'Putnici slijedećih vlakova bit će prevezeni autobusom: 932 Bjelovar 8.51 – Gradec stj. 9.27.; 931 Gradec stj. 15.23 – Bjelovar 16.02',
+      ),
+    ).toBe(
+      'Putnici slijedećih vlakova bit će prevezeni autobusom: 932 Bjelovar 08:51 – Gradec stj. 09:27.; 931 Gradec stj. 15:23 – Bjelovar 16:02',
+    );
+
+    // Dates MUST stay completely untouched, while times on the same line become HH:MM
+    expect(
+      formatNoticeText(
+        'U dane 24.,28.,29.,30. i 31.12.2026. te 04.,05.,07., i 08.01.2027. putnici vlaka 5201 Sunja 15.15- Novska 16.05 bit će prevezeni zamjenskim autobusom.',
+      ),
+    ).toBe(
+      'U dane 24., 28., 29., 30. i 31.12.2026. te 04., 05., 07., i 08.01.2027. putnici vlaka 5201 Sunja 15:15 – Novska 16:05 bit će prevezeni zamjenskim autobusom.',
+    );
+
+    expect(
+      formatNoticeText(
+        'Zatvorena od 2.11. do 5.12. (do 12.12.) od 8.05 do 16.10 sati, te u 4.00 sata.',
+      ),
+    ).toBe('Zatvorena od 2.11. do 5.12. (do 12.12.) od 08:05 do 16:10 sati, te u 04:00 sata.');
   });
 });

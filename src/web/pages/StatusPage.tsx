@@ -15,6 +15,7 @@ import { formatRelativeMinutes } from '../../lib/i18n';
 import {
   classifyBulletTrainRoles,
   extractAlertTrainInsights,
+  formatNoticeText,
   isAlertExpiredOnDate,
   isAlertUpcomingOnDate,
   type AlertTrainChip,
@@ -737,7 +738,8 @@ export function StatusPage() {
                       : changes.slice(0, defaultChangesLimit);
                     const hiddenChangesCount = Math.max(0, changes.length - visibleChanges.length);
                     const allowedTrainSet = new Set(alert.trainNumbers);
-                    const renderLinkedBullet = (text: string) => {
+                    const renderLinkedBullet = (rawText: string) => {
+                      const text = formatNoticeText(rawText);
                       if (allowedTrainSet.size === 0) return text;
                       const roles = classifyBulletTrainRoles(text, alert.trainNumbers);
                       const tokenRe = /(?<![\d.:])\b(\d{3,5})\b(?![\d:]|\.\d)/g;

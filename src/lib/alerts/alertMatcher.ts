@@ -1,6 +1,7 @@
 import { addDaysToDateStr, normalizeCroatianText, parseDateStr } from '../transit/calendar';
 import type { CompactTrip, ScheduleBundle, ServiceAlert } from '../transit/types';
-import { extractDelayMinutes } from './hzppParser';
+import { extractDelayMinutes, formatNoticeText } from './hzppParser';
+export { formatNoticeText };
 
 const HR_MONTH_STEMS = [
   'sijec',
@@ -582,15 +583,15 @@ export function matchAlertsForTripOnDate(
 export function getAlertSummaryForTrain(alert: ServiceAlert, trainNumber: string): string {
   const cleanNum = trainNumber.trim();
   if (!cleanNum || !alert.changes || alert.changes.length === 0) {
-    return alert.summary;
+    return formatNoticeText(alert.summary);
   }
   const escaped = cleanNum.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const numRe = new RegExp(`(?<!\\d)${escaped}(?!\\d)`);
   const hits = alert.changes.filter((item) => numRe.test(item));
   if (hits.length > 0) {
-    return hits.join(' · ');
+    return formatNoticeText(hits.join(' · '));
   }
-  return alert.summary;
+  return formatNoticeText(alert.summary);
 }
 
 export type AlertTrainChipKind =
@@ -734,7 +735,7 @@ function parseBulletSubEntry(
   entry: string,
   allowed: Set<string>,
 ): ParsedSubEntry {
-  const fullText = intro ? `${intro}: ${entry}` : entry;
+  const fullText = formatNoticeText(intro ? `${intro}: ${entry}` : entry);
   const introIsBus = BUS_KEYWORD_RE.test(intro);
   const introIsCancel = CANCEL_CLAUSE_RE.test(intro);
 

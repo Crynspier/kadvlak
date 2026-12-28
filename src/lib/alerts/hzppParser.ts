@@ -138,14 +138,71 @@ export function extractCorridorAndStops(title: string): {
   };
 }
 
+const DATE_PREFIX_WORDS_RE =
+  /(?:^|[\s(])(?:od|do|te|i|ili|dane|dana|dan|osim|izuzev|odnosno|zaklju[cč]no\s+s)\s+$/i;
+const PLACE_OR_TIME_PREFIX_RE = /(?:[A-Za-zČĆŽŠĐčćžšđ]\.?|\bu)\s+$/;
+const TIME_UNIT_AFTER_RE = /^\s*(?:sat[ai]?\b|h\b)/i;
+const TIME_RANGE_AFTER_RE =
+  /^\s*(?:do\s+\d{1,2}[.:]\d{2}\s*(?:sat[ai]?\b|h\b)|[–—-]\s*(?:[A-ZČĆŽŠĐ]|\d{1,2}[.:]\d{2}))/;
+const MEASURE_AFTER_RE = /^\s*(?:km|m\b|€|eur\b|kn\b|%|t\b)/i;
+
+/**
+ * Formats HŽPP notice prose cleanly without ever altering Croatian dates:
+ * - Converts dot-formatted clock times ("8.51", "10.58", "12.02.", "u 4.00 sata") to "HH:MM" ("08:51", "10:58", "12:02.", "u 04:00 sata")
+ * - Preserves Croatian dates ("31.12.2026.", "28.12.", "(2.11. - 5.12.)", "(do 12.12.)")
+ * - Normalizes missing spaces after commas ("15:17,putnici" -> "15:17, putnici") and cramped time dashes ("10:58- Gradec" -> "10:58 – Gradec")
+ */
+export function formatNoticeText(raw: string): string {
+  if (!raw) return raw;
+
+  let out = raw.replace(/\b(\d{1,2})\.(\d{2})\b/g, (match, hStr: string, mStr: string, offset: number, full: string) => {
+    const h = Number.parseInt(hStr, 10);
+    const min = Number.parseInt(mStr, 10);
+    if (h < 0 || h > 23 || min < 0 || min > 59) return match;
+
+    const before = full.slice(Math.max(0, offset - 32), offset);
+    const after = full.slice(offset + match.length, offset + match.length + 32);
+
+    // Reject parts of full dates ("31.12.2026", "08.01.2027"), decimals, or measurements
+    if (/\d[.:]$/.test(before)) return match;
+    if (/^\.\d/.test(after)) return match;
+    if (MEASURE_AFTER_RE.test(after)) return match;
+
+    const hasTrailingDot = after.startsWith('.');
+    const isPossibleMonth = min >= 1 && min <= 12;
+
+    if (hasTrailingDot && isPossibleMonth) {
+      // Ambiguous "DD.MM." vs sentence-ending "HH.MM." (e.g. "(do 12.12.)" vs "Gradec stj. 12.02.")
+      const explicitTimeAfter = TIME_UNIT_AFTER_RE.test(after.slice(1)) || TIME_RANGE_AFTER_RE.test(after.slice(1));
+      const explicitDateBefore = DATE_PREFIX_WORDS_RE.test(before) || /(?:[(\-–—]\s*|,\s*)$/.test(before);
+      const explicitPlaceBefore = PLACE_OR_TIME_PREFIX_RE.test(before) && !DATE_PREFIX_WORDS_RE.test(before);
+      if (!explicitTimeAfter && (explicitDateBefore || !explicitPlaceBefore)) {
+        return match;
+      }
+    }
+
+    return `${String(h).padStart(2, '0')}:${mStr}`;
+  });
+
+  // Tidy cramped HŽPP punctuation: "10:58- Gradec" -> "10:58 – Gradec", "15:17,putnici" -> "15:17, putnici"
+  out = out
+    .replace(/(\d{2}:\d{2})\s*[-–—]\s*(?=[A-ZČĆŽŠĐ])/g, '$1 – ')
+    .replace(/,([A-Za-zČĆŽŠĐčćžšđ0-9])/g, ', $1')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+
+  return out;
+}
+
 function cleanNoticeLine(raw: string): string {
-  return raw
+  const stripped = raw
     .replace(/Ovdje\s+možete\s+preuzeti[\s\S]*$/i, '')
     .replace(/Ovdje\s+pogledajte[\s\S]*$/i, '')
     .replace(/Više\s+informacija\s+potražite[\s\S]*$/i, '')
     .replace(/Ispričavamo\s+se[\s\S]*$/i, '')
     .replace(/Zbog\s+posebne\s+regulacije[\s\S]*$/i, '')
     .trim();
+  return formatNoticeText(stripped);
 }
 
 function buildStructuredChanges(paragraphs: string[], isDaily: boolean): string[] {

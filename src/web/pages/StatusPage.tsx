@@ -13,10 +13,13 @@ import {
 } from 'lucide-react';
 import { formatRelativeMinutes } from '../../lib/i18n';
 import {
-  getAlertSummaryForTrain,
+  classifyBulletTrainRoles,
+  extractAlertTrainInsights,
   isAlertExpiredOnDate,
-  isAlertReplacementBusForTrain,
   isAlertUpcomingOnDate,
+  type AlertTrainChip,
+  type AlertTrainChipKind,
+  type InlineTrainRole,
 } from '../../lib/alerts/alertMatcher';
 import { normalizeCroatianText } from '../../lib/transit/calendar';
 import { buildTrainTrackCoords } from '../../lib/transit/geometry';
@@ -733,11 +736,57 @@ export function StatusPage() {
                       ? changes
                       : changes.slice(0, defaultChangesLimit);
                     const hiddenChangesCount = Math.max(0, changes.length - visibleChanges.length);
+                    const allowedTrainSet = new Set(alert.trainNumbers);
+                    const renderLinkedBullet = (text: string) => {
+                      if (allowedTrainSet.size === 0) return text;
+                      const roles = classifyBulletTrainRoles(text, alert.trainNumbers);
+                      const tokenRe = /(?<![\d.:])\b(\d{3,5})\b(?![\d:]|\.\d)/g;
+                      const parts: Array<string | { tn: string; key: number }> = [];
+                      let lastIdx = 0;
+                      let m: RegExpExecArray | null;
+                      while ((m = tokenRe.exec(text)) !== null) {
+                        const tn = m[1];
+                        if (!allowedTrainSet.has(tn)) continue;
+                        if (m.index > lastIdx) parts.push(text.slice(lastIdx, m.index));
+                        parts.push({ tn, key: m.index });
+                        lastIdx = m.index + tn.length;
+                      }
+                      if (parts.length === 0) return text;
+                      if (lastIdx < text.length) parts.push(text.slice(lastIdx));
+
+                      const roleClass = (role: InlineTrainRole | undefined): string => {
+                        switch (role) {
+                          case 'cancelled':
+                            return 'line-through text-[var(--status-danger)] decoration-[var(--status-danger)]';
+                          case 'bus':
+                            return 'text-[var(--status-warn)]';
+                          case 'delayed':
+                            return 'text-[var(--status-danger)]';
+                          default:
+                            return 'text-[var(--accent-text)]';
+                        }
+                      };
+
+                      return parts.map((p, i) =>
+                        typeof p === 'string' ? (
+                          <span key={i}>{p}</span>
+                        ) : (
+                          <Link
+                            key={`${p.tn}-${p.key}`}
+                            to={`/vlak/${encodeURIComponent(p.tn)}`}
+                            className={`mono font-semibold hover:underline ${roleClass(roles.get(p.tn))}`}
+                          >
+                            {p.tn}
+                          </Link>
+                        ),
+                      );
+                    };
+
                     return (
                       <div className="flex flex-col gap-1.5">
                         <ul className="m-0 pl-5 flex flex-col gap-1 text-xs sm:text-sm text-[var(--fg-muted)] leading-relaxed">
                           {visibleChanges.map((item, idx) => (
-                            <li key={idx}>{item}</li>
+                            <li key={idx}>{renderLinkedBullet(item)}</li>
                           ))}
                         </ul>
                         {(hiddenChangesCount > 0 || (isExpanded && changes.length > defaultChangesLimit)) && (
@@ -759,46 +808,272 @@ export function StatusPage() {
                     );
                   })()}
 
-                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                  <div className="flex flex-wrap items-end justify-between gap-2 pt-1">
                     {alert.trainNumbers.length > 0 ? (
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-xs text-[var(--fg-subtle)]">
-                          {lang === 'hr' ? 'Vlakovi:' : 'Trains:'}
-                        </span>
-                        {(expandedAlertIds.has(alert.id)
-                          ? alert.trainNumbers
-                          : alert.trainNumbers.slice(0, 10)
-                        ).map((tn) => {
-                          const isBusTrain = isAlertReplacementBusForTrain(alert, tn);
-                          const trainNote = getAlertSummaryForTrain(alert, tn);
+                      (() => {
+                        const insights = extractAlertTrainInsights(alert);
+                        const isExpanded = expandedAlertIds.has(alert.id);
+                        const groupOrder: AlertTrainChipKind[] = [
+                          'replaced_by_train',
+                          'cancelled',
+                          'bus_to_train',
+                          'coupled_with',
+                          'delayed',
+                          'modified',
+                          'bus',
+                          'affected',
+                        ];
+                        const groupLabel = (kind: AlertTrainChipKind): string => {
+                          if (lang === 'hr') {
+                            switch (kind) {
+                              case 'replaced_by_train':
+                                return 'Izostaje → zamjena:';
+                              case 'cancelled':
+                                return 'Izostaje:';
+                              case 'bus_to_train':
+                                return 'Bus → vlak:';
+                              case 'coupled_with':
+                                return 'Spojeno:';
+                              case 'delayed':
+                                return 'Kašnjenje:';
+                              case 'modified':
+                                return 'Izmjena:';
+                              case 'bus':
+                                return 'Zamjenski bus:';
+                              default:
+                                return 'Vlakovi:';
+                            }
+                          }
+                          switch (kind) {
+                            case 'replaced_by_train':
+                              return 'Cancelled → replacement:';
+                            case 'cancelled':
+                              return 'Cancelled:';
+                            case 'bus_to_train':
+                              return 'Bus → train:';
+                            case 'coupled_with':
+                              return 'Coupled:';
+                            case 'delayed':
+                              return 'Delayed:';
+                            case 'modified':
+                              return 'Modified:';
+                            case 'bus':
+                              return 'Bus replacement:';
+                            default:
+                              return 'Trains:';
+                          }
+                        };
+
+                        const orderedChips = [...insights.chips].sort(
+                          (a, b) => groupOrder.indexOf(a.kind) - groupOrder.indexOf(b.kind),
+                        );
+                        const chipLimit = 10;
+                        const visibleChips = isExpanded
+                          ? orderedChips
+                          : orderedChips.slice(0, chipLimit);
+                        const hiddenChipsCount = Math.max(0, orderedChips.length - visibleChips.length);
+
+                        const grouped: Array<{ kind: AlertTrainChipKind; items: AlertTrainChip[] }> = [];
+                        for (const kind of groupOrder) {
+                          const items = visibleChips.filter((c) => c.kind === kind);
+                          if (items.length > 0) grouped.push({ kind, items });
+                        }
+
+                        const renderChip = (chip: AlertTrainChip, idx: number) => {
+                          const key = `${chip.kind}-${chip.trainNumber}-${chip.targetTrainNumber ?? ''}-${idx}`;
+                          if (chip.kind === 'replaced_by_train' && chip.targetTrainNumber) {
+                            return (
+                              <span
+                                key={key}
+                                title={chip.note}
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-[var(--border)] bg-[var(--bg)]"
+                              >
+                                <Link
+                                  to={`/vlak/${encodeURIComponent(chip.trainNumber)}`}
+                                  title={
+                                    lang === 'hr'
+                                      ? `Vlak ${chip.trainNumber} izostaje — klikni za detalje`
+                                      : `Train ${chip.trainNumber} cancelled — click for details`
+                                  }
+                                  className="mono text-xs font-semibold line-through text-[var(--status-danger)] hover:underline"
+                                >
+                                  {chip.trainNumber}
+                                </Link>
+                                <span className="text-[11px] text-[var(--fg-subtle)]" aria-hidden="true">
+                                  →
+                                </span>
+                                <Link
+                                  to={`/vlak/${encodeURIComponent(chip.targetTrainNumber)}`}
+                                  title={
+                                    lang === 'hr'
+                                      ? `Zamjenski vlak ${chip.targetTrainNumber} umjesto ${chip.trainNumber}`
+                                      : `Replacement train ${chip.targetTrainNumber} for ${chip.trainNumber}`
+                                  }
+                                  className="mono text-xs font-semibold text-[var(--accent-text)] hover:underline"
+                                >
+                                  {chip.targetTrainNumber}
+                                </Link>
+                                {chip.thenBus && (
+                                  <>
+                                    <span className="text-[11px] text-[var(--fg-subtle)]" aria-hidden="true">
+                                      →
+                                    </span>
+                                    <span
+                                      title={
+                                        lang === 'hr'
+                                          ? 'Nastavak zamjenskim autobusom'
+                                          : 'Onward transfer to replacement bus'
+                                      }
+                                      className="inline-flex items-center text-[var(--status-warn)]"
+                                    >
+                                      <Bus size={11} strokeWidth={2} aria-hidden="true" />
+                                    </span>
+                                  </>
+                                )}
+                              </span>
+                            );
+                          }
+
+                          if (chip.kind === 'bus_to_train' && chip.targetTrainNumber) {
+                            return (
+                              <span
+                                key={key}
+                                title={chip.note}
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-[var(--status-warn)]/40 bg-[var(--bg)]"
+                              >
+                                <Link
+                                  to={`/vlak/${encodeURIComponent(chip.trainNumber)}`}
+                                  title={
+                                    lang === 'hr'
+                                      ? `Zamjenski autobus umjesto vlaka ${chip.trainNumber}`
+                                      : `Replacement bus for train ${chip.trainNumber}`
+                                  }
+                                  className="mono text-xs font-semibold inline-flex items-center gap-1 text-[var(--status-warn)] hover:underline"
+                                >
+                                  <Bus size={11} strokeWidth={2} className="shrink-0" aria-hidden="true" />
+                                  <span>{chip.trainNumber}</span>
+                                </Link>
+                                <span className="text-[11px] text-[var(--fg-subtle)]" aria-hidden="true">
+                                  →
+                                </span>
+                                <Link
+                                  to={`/vlak/${encodeURIComponent(chip.targetTrainNumber)}`}
+                                  title={
+                                    lang === 'hr'
+                                      ? `Presjedanje na vlak ${chip.targetTrainNumber}`
+                                      : `Transfer onto train ${chip.targetTrainNumber}`
+                                  }
+                                  className="mono text-xs font-semibold text-[var(--accent-text)] hover:underline"
+                                >
+                                  {chip.targetTrainNumber}
+                                </Link>
+                              </span>
+                            );
+                          }
+
+                          if (chip.kind === 'coupled_with' && chip.targetTrainNumber) {
+                            return (
+                              <span
+                                key={key}
+                                title={chip.note}
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-[var(--border)] bg-[var(--bg)]"
+                              >
+                                <Link
+                                  to={`/vlak/${encodeURIComponent(chip.trainNumber)}`}
+                                  className="mono text-xs font-semibold text-[var(--accent-text)] hover:underline"
+                                >
+                                  {chip.trainNumber}
+                                </Link>
+                                <span className="text-[11px] text-[var(--fg-subtle)]" aria-hidden="true">
+                                  +
+                                </span>
+                                <Link
+                                  to={`/vlak/${encodeURIComponent(chip.targetTrainNumber)}`}
+                                  className="mono text-xs font-semibold text-[var(--accent-text)] hover:underline"
+                                >
+                                  {chip.targetTrainNumber}
+                                </Link>
+                              </span>
+                            );
+                          }
+
+                          if (chip.kind === 'cancelled') {
+                            return (
+                              <Link
+                                key={key}
+                                to={`/vlak/${encodeURIComponent(chip.trainNumber)}`}
+                                title={chip.note}
+                                className="mono text-xs font-semibold px-2 py-0.5 rounded border bg-[var(--status-danger-soft)] border-[var(--status-danger)]/40 text-[var(--status-danger)] line-through hover:border-[var(--status-danger)] transition-colors"
+                              >
+                                {chip.trainNumber}
+                              </Link>
+                            );
+                          }
+
+                          if (chip.kind === 'delayed') {
+                            return (
+                              <Link
+                                key={key}
+                                to={`/vlak/${encodeURIComponent(chip.trainNumber)}`}
+                                title={chip.note}
+                                className="mono text-xs font-semibold px-2 py-0.5 rounded border inline-flex items-center gap-1 bg-[var(--status-danger-soft)] border-[var(--status-danger)]/40 text-[var(--status-danger)] hover:border-[var(--status-danger)] transition-colors"
+                              >
+                                <span>{chip.trainNumber}</span>
+                                {chip.delayMinutes ? (
+                                  <span className="opacity-90">+{chip.delayMinutes}m</span>
+                                ) : null}
+                              </Link>
+                            );
+                          }
+
+                          if (chip.kind === 'bus') {
+                            return (
+                              <Link
+                                key={key}
+                                to={`/vlak/${encodeURIComponent(chip.trainNumber)}`}
+                                title={chip.note}
+                                className="mono text-xs font-semibold px-2 py-0.5 rounded border inline-flex items-center gap-1 bg-[var(--status-warn-soft)] border-[var(--status-warn)]/40 text-[var(--status-warn)] hover:border-[var(--status-warn)] transition-colors"
+                              >
+                                <Bus size={11} strokeWidth={2} className="shrink-0" aria-hidden="true" />
+                                <span>{chip.trainNumber}</span>
+                              </Link>
+                            );
+                          }
+
                           return (
                             <Link
-                              key={tn}
-                              to={`/vlak/${encodeURIComponent(tn)}`}
-                              title={trainNote}
-                              className={`mono text-xs font-semibold px-2 py-0.5 rounded border inline-flex items-center gap-1 transition-colors ${
-                                isBusTrain
-                                  ? 'bg-[var(--status-warn-soft)] border-[var(--status-warn)]/40 text-[var(--status-warn)] hover:border-[var(--status-warn)]'
-                                  : 'bg-[var(--bg)] border-[var(--border)] text-[var(--accent-text)] hover:border-[var(--border-strong)]'
-                              }`}
+                              key={key}
+                              to={`/vlak/${encodeURIComponent(chip.trainNumber)}`}
+                              title={chip.note}
+                              className="mono text-xs font-semibold px-2 py-0.5 rounded border inline-flex items-center gap-1 bg-[var(--bg)] border-[var(--border)] text-[var(--accent-text)] hover:border-[var(--border-strong)] transition-colors"
                             >
-                              {isBusTrain && (
-                                <Bus size={11} strokeWidth={2} className="shrink-0" aria-hidden="true" />
-                              )}
-                              <span>{tn}</span>
+                              <span>{chip.trainNumber}</span>
                             </Link>
                           );
-                        })}
-                        {alert.trainNumbers.length > 10 && !expandedAlertIds.has(alert.id) && (
-                          <button
-                            type="button"
-                            onClick={() => toggleAlertExpanded(alert.id)}
-                            className="mono text-xs font-semibold px-2 py-0.5 rounded border border-[var(--border)] text-[var(--fg-muted)] hover:text-[var(--fg)] cursor-pointer"
-                          >
-                            +{alert.trainNumbers.length - 10}
-                          </button>
-                        )}
-                      </div>
+                        };
+
+                        return (
+                          <div className="flex flex-col gap-1.5 min-w-0">
+                            {grouped.map((group, gIdx) => (
+                              <div key={group.kind} className="flex flex-wrap items-center gap-1.5">
+                                <span className="text-xs text-[var(--fg-subtle)]">
+                                  {groupLabel(group.kind)}
+                                </span>
+                                {group.items.map((chip, cIdx) => renderChip(chip, cIdx))}
+                                {gIdx === grouped.length - 1 && hiddenChipsCount > 0 && !isExpanded && (
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleAlertExpanded(alert.id)}
+                                    className="mono text-xs font-semibold px-2 py-0.5 rounded border border-[var(--border)] text-[var(--fg-muted)] hover:text-[var(--fg)] cursor-pointer"
+                                  >
+                                    +{hiddenChipsCount}
+                                  </button>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        );
+                      })()
                     ) : (
                       <span className="text-xs text-[var(--fg-subtle)]">
                         {alert.validFrom

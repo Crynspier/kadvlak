@@ -593,11 +593,533 @@ export function getAlertSummaryForTrain(alert: ServiceAlert, trainNumber: string
   return alert.summary;
 }
 
+export type AlertTrainChipKind =
+  | 'replaced_by_train'
+  | 'bus_to_train'
+  | 'coupled_with'
+  | 'cancelled'
+  | 'bus'
+  | 'delayed'
+  | 'modified'
+  | 'affected';
+
+export interface AlertTrainChip {
+  kind: AlertTrainChipKind;
+  trainNumber: string;
+  targetTrainNumber?: string;
+  thenBus?: boolean;
+  delayMinutes?: number;
+  note: string;
+}
+
+export type InlineTrainRole =
+  | 'cancelled'
+  | 'replacement'
+  | 'bus'
+  | 'connecting'
+  | 'delayed'
+  | 'affected';
+
+export interface AlertTrainInsights {
+  chips: AlertTrainChip[];
+  busTrainNumbers: Set<string>;
+  cancelledTrainNumbers: Set<string>;
+  replacementTrainNumbers: Set<string>;
+  connectingTrainNumbers: Set<string>;
+  roleByTrain: Map<string, InlineTrainRole>;
+}
+
+export interface DailyBusSubEntry {
+  text: string;
+  trainNumbers: string[];
+}
+
+const BUS_KEYWORD_RE = /\b(?:autobus\w*|zamjensk\w*|supstituir\w*|bus(?:om|eva|evi)?)\b/i;
+const CANCEL_CLAUSE_RE =
+  /\b(?:izostaj[eu]|ne\s+voz[ie]|ne[cć]e\s+voziti|ne\s+prometuj[eu]|otkazan\w*|ukida(?:ju)?\s+se|ne\s+saobra[cć]a\w*)\b/i;
+const REPLACEMENT_TRAIN_RE =
+  /(?:(?:bit[i]?\s+)?prevezen[ia]?\s+vlakom|(?:mogu\s+)?korist(?:it[i]?|[ie])\s+vlak(?:om|a|ovi)?|putuj[eu]\s+vlakom|nastavljaj[eu]\s+(?:putovanje\s+)?vlakom|preusmjeren\w*\s+(?:su\s+)?na\s+vlak(?:ove)?|umjesto\s+njega\s+(?:vozi|prometuje)\s+vlak|vozi\s+vlak)\s+((?:\d{3,5}(?:\s*(?:,|i|\/)\s*)?)+)/i;
+const DIRECT_TRAIN_SWAP_RE =
+  /\bumjesto\s+vlak(?:a|ova)\s+((?:\d{3,5}(?:\s*(?:,|i|\/)\s*)?)+)[^.;]{0,100}?\b(?:vozi|prometuje)\s+vlak(?:ovi)?\s+((?:\d{3,5}(?:\s*(?:,|i|\/)\s*)?)+)/i;
+const COUPLED_TRAIN_RE =
+  /\b(?:spojen\w*\s+(?:s|sa)\s+vlakom|u\s+sastavu\s+vlaka|priklju[cč]en\w*\s+vlaku)\s+((?:\d{3,5}(?:\s*(?:,|i|\/)\s*)?)+)/i;
+const CONNECTING_TRAIN_RE =
+  /(?:presjedaj\w*\s+(?:na|u)|prelaz\w*\s+(?:na|u)|nastavljaj\w*\s+(?:putovanje\s+)?|dalje\s+(?:putuju\s+)?)\s*vlak(?:om|a|u|ove)?\s+((?:\d{3,5}(?:\s*(?:,|i|\/)\s*)?)+)/i;
+const THEN_BUS_RE =
+  /(?:presjedaj\w*[^.;]{0,45}\b(?:autobus\w*|\bbus\b)|zamjensk\w*\s+autobus)/i;
+const DELAY_KEYWORD_RE = /\b(?:kasni\w*|ka[sš]njenj\w*|zaka[sš]njenj\w*)\b/i;
+const MODIFIED_KEYWORD_RE =
+  /\b(?:skra[cć]en\w*|ne\s+zaustavlja\w*|izmijenjen\w*|preusmjeren\w*|posebn\w*\s+vozn\w*)\b/i;
+
+function extractCandidateTrainNums(text: string, allowed: Set<string>): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const re = /(?<![\d.:])\b(\d{3,5})\b(?![\d:]|\.\d)/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null) {
+    const n = m[1];
+    if (allowed.size > 0 && !allowed.has(n)) continue;
+    if (!seen.has(n)) {
+      seen.add(n);
+      out.push(n);
+    }
+  }
+  return out;
+}
+
+const SENTENCE_CONTINUATION_RE =
+  /^(?:Putnici\b[^.]*(?:presjedaj|prelaz|nastavljaj|korist|prevezen)|Umjesto\s+njega\b|Isti\s+vlak\b|U\s+(?:kolodvoru|stajali[sš]tu)\b[^.]*presjedaj)/i;
+
+function splitIndependentSentences(entry: string, allowed: Set<string>): string[] {
+  const parts: string[] = [];
+  const splitRe = /(?<!\b(?:stj|kol|br|sv|dr|prof))\.\s+(?=[A-ZČĆŽŠĐ])/g;
+  let lastIdx = 0;
+  let m: RegExpExecArray | null;
+  while ((m = splitRe.exec(entry)) !== null) {
+    const splitPos = m.index + 1;
+    const left = entry.slice(lastIdx, splitPos).trim();
+    const right = entry.slice(m.index + m[0].length).trim();
+    if (
+      right &&
+      !SENTENCE_CONTINUATION_RE.test(right) &&
+      extractCandidateTrainNums(left, allowed).length > 0 &&
+      extractCandidateTrainNums(right, allowed).length > 0
+    ) {
+      parts.push(left);
+      lastIdx = m.index + m[0].length;
+    }
+  }
+  const tail = entry.slice(lastIdx).trim();
+  if (tail) parts.push(tail);
+  return parts.length > 0 ? parts : [entry];
+}
+
+function splitBulletIntroAndEntries(
+  bullet: string,
+  allowed: Set<string>,
+): { intro: string; entries: string[] } {
+  const colonIdx = bullet.search(/(?<!\d):\s+/);
+  if (colonIdx > 3 && colonIdx <= 260) {
+    const intro = bullet.slice(0, colonIdx).trim();
+    const rest = bullet.slice(colonIdx + 1).trim();
+    const entries = rest
+      .split(/\s*;\s*/)
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .flatMap((s) => splitIndependentSentences(s, allowed));
+    if (entries.length > 0) {
+      return { intro, entries };
+    }
+  }
+  const entries = bullet
+    .split(/\s*;\s*/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .flatMap((s) => splitIndependentSentences(s, allowed));
+  return { intro: '', entries: entries.length > 0 ? entries : [bullet] };
+}
+
+interface ParsedSubEntry {
+  chips: AlertTrainChip[];
+  busTrains: string[];
+  cancelledTrains: string[];
+  replacementTrains: string[];
+  connectingTrains: string[];
+  roles: Map<string, InlineTrainRole>;
+  busText: string;
+}
+
+function parseBulletSubEntry(
+  intro: string,
+  entry: string,
+  allowed: Set<string>,
+): ParsedSubEntry {
+  const fullText = intro ? `${intro}: ${entry}` : entry;
+  const introIsBus = BUS_KEYWORD_RE.test(intro);
+  const introIsCancel = CANCEL_CLAUSE_RE.test(intro);
+
+  const chips: AlertTrainChip[] = [];
+  const busTrains: string[] = [];
+  const cancelledTrains: string[] = [];
+  const replacementTrains: string[] = [];
+  const connectingTrains: string[] = [];
+  const roles = new Map<string, InlineTrainRole>();
+
+  // 1. Cancelled train -> Replacement train ("izostaje vlak 984 ... prevezeni vlakom 2208")
+  const repMatch = entry.match(REPLACEMENT_TRAIN_RE);
+  if ((introIsCancel || CANCEL_CLAUSE_RE.test(entry)) && repMatch && repMatch.index !== undefined) {
+    const targets = extractCandidateTrainNums(repMatch[1], allowed);
+    const sources = extractCandidateTrainNums(entry.slice(0, repMatch.index), allowed).filter(
+      (n) => !targets.includes(n),
+    );
+    const tail = entry.slice(repMatch.index + repMatch[0].length);
+    const thenBus = THEN_BUS_RE.test(tail);
+
+    if (sources.length > 0 && targets.length > 0) {
+      sources.forEach((src, i) => {
+        const tgt = targets[Math.min(i, targets.length - 1)];
+        chips.push({
+          kind: 'replaced_by_train',
+          trainNumber: src,
+          targetTrainNumber: tgt,
+          thenBus,
+          note: fullText,
+        });
+        cancelledTrains.push(src);
+        roles.set(src, 'cancelled');
+      });
+      for (const tgt of targets) {
+        replacementTrains.push(tgt);
+        roles.set(tgt, 'replacement');
+      }
+      return {
+        chips,
+        busTrains,
+        cancelledTrains,
+        replacementTrains,
+        connectingTrains,
+        roles,
+        busText: '',
+      };
+    }
+  }
+
+  // 1b. Direct train-for-train swap ("umjesto vlaka 5820 vozi vlak 5822", with no bus mentioned)
+  const swapMatch = entry.match(DIRECT_TRAIN_SWAP_RE);
+  if (swapMatch && !BUS_KEYWORD_RE.test(swapMatch[0])) {
+    const sources = extractCandidateTrainNums(swapMatch[1], allowed);
+    const targets = extractCandidateTrainNums(swapMatch[2], allowed).filter(
+      (n) => !sources.includes(n),
+    );
+    if (sources.length > 0 && targets.length > 0) {
+      sources.forEach((src, i) => {
+        const tgt = targets[Math.min(i, targets.length - 1)];
+        chips.push({
+          kind: 'replaced_by_train',
+          trainNumber: src,
+          targetTrainNumber: tgt,
+          note: fullText,
+        });
+        cancelledTrains.push(src);
+        roles.set(src, 'cancelled');
+      });
+      for (const tgt of targets) {
+        replacementTrains.push(tgt);
+        roles.set(tgt, 'replacement');
+      }
+      return {
+        chips,
+        busTrains,
+        cancelledTrains,
+        replacementTrains,
+        connectingTrains,
+        roles,
+        busText: '',
+      };
+    }
+  }
+
+  // 2. Coupled / merged train ("vlak X vozi spojen s vlakom Y" / "u sastavu vlaka Y")
+  const coupledMatch = entry.match(COUPLED_TRAIN_RE);
+  if (coupledMatch && coupledMatch.index !== undefined) {
+    const targets = extractCandidateTrainNums(coupledMatch[1], allowed);
+    const sources = extractCandidateTrainNums(entry.slice(0, coupledMatch.index), allowed).filter(
+      (n) => !targets.includes(n),
+    );
+    if (sources.length > 0 && targets.length > 0) {
+      sources.forEach((src, i) => {
+        const tgt = targets[Math.min(i, targets.length - 1)];
+        chips.push({
+          kind: 'coupled_with',
+          trainNumber: src,
+          targetTrainNumber: tgt,
+          note: fullText,
+        });
+        roles.set(src, 'affected');
+      });
+      for (const tgt of targets) {
+        roles.set(tgt, 'replacement');
+      }
+      return {
+        chips,
+        busTrains,
+        cancelledTrains,
+        replacementTrains,
+        connectingTrains,
+        roles,
+        busText: '',
+      };
+    }
+  }
+
+  // 3. Replacement bus (optionally with transfer onto a normal connecting train: "932 ... presjedaju na vlak 580")
+  if (introIsBus || BUS_KEYWORD_RE.test(entry)) {
+    const connMatch = entry.match(CONNECTING_TRAIN_RE);
+    if (connMatch && connMatch.index !== undefined) {
+      const connNums = extractCandidateTrainNums(connMatch[1], allowed);
+      const beforeConn = entry.slice(0, connMatch.index);
+      const busNums = extractCandidateTrainNums(beforeConn, allowed).filter(
+        (n) => !connNums.includes(n),
+      );
+      if (busNums.length > 0 && connNums.length > 0) {
+        busNums.forEach((bn, i) => {
+          const cn = connNums[Math.min(i, connNums.length - 1)];
+          chips.push({
+            kind: 'bus_to_train',
+            trainNumber: bn,
+            targetTrainNumber: cn,
+            note: fullText,
+          });
+          busTrains.push(bn);
+          roles.set(bn, 'bus');
+        });
+        for (const cn of connNums) {
+          connectingTrains.push(cn);
+          roles.set(cn, 'connecting');
+        }
+        return {
+          chips,
+          busTrains,
+          cancelledTrains,
+          replacementTrains,
+          connectingTrains,
+          roles,
+          busText: beforeConn.trim() || entry,
+        };
+      }
+    }
+
+    const busNums = extractCandidateTrainNums(entry, allowed);
+    for (const bn of busNums) {
+      chips.push({ kind: 'bus', trainNumber: bn, note: fullText });
+      busTrains.push(bn);
+      roles.set(bn, 'bus');
+    }
+    return {
+      chips,
+      busTrains,
+      cancelledTrains,
+      replacementTrains,
+      connectingTrains,
+      roles,
+      busText: entry,
+    };
+  }
+
+  // 4. Standalone cancelled train ("izostaje vlak 971" / "neće voziti vlakovi 3004 i 3006")
+  if (introIsCancel || CANCEL_CLAUSE_RE.test(entry)) {
+    const nums = extractCandidateTrainNums(entry, allowed);
+    for (const n of nums) {
+      chips.push({ kind: 'cancelled', trainNumber: n, note: fullText });
+      cancelledTrains.push(n);
+      roles.set(n, 'cancelled');
+    }
+    return {
+      chips,
+      busTrains,
+      cancelledTrains,
+      replacementTrains,
+      connectingTrains,
+      roles,
+      busText: '',
+    };
+  }
+
+  // 5. Explicit delay ("vlak 4061 kasni oko 18 minuta")
+  const delayMin = extractDelayMinutes(fullText);
+  if ((delayMin !== null && delayMin > 0) || DELAY_KEYWORD_RE.test(fullText)) {
+    const nums = extractCandidateTrainNums(entry, allowed);
+    for (const n of nums) {
+      chips.push({
+        kind: 'delayed',
+        trainNumber: n,
+        delayMinutes: delayMin ?? undefined,
+        note: fullText,
+      });
+      roles.set(n, 'delayed');
+    }
+    return {
+      chips,
+      busTrains,
+      cancelledTrains,
+      replacementTrains,
+      connectingTrains,
+      roles,
+      busText: '',
+    };
+  }
+
+  // 6. Shortened / diverted / modified service ("vozi skraćeno", "ne zaustavlja se")
+  if (MODIFIED_KEYWORD_RE.test(fullText)) {
+    const nums = extractCandidateTrainNums(entry, allowed);
+    for (const n of nums) {
+      chips.push({ kind: 'modified', trainNumber: n, note: fullText });
+      roles.set(n, 'affected');
+    }
+    return {
+      chips,
+      busTrains,
+      cancelledTrains,
+      replacementTrains,
+      connectingTrains,
+      roles,
+      busText: '',
+    };
+  }
+
+  return {
+    chips,
+    busTrains,
+    cancelledTrains,
+    replacementTrains,
+    connectingTrains,
+    roles,
+    busText: '',
+  };
+}
+
+/**
+ * Classifies train roles inside a single notice bullet so inline clickable train numbers
+ * match the exact semantic role of that bullet (e.g. cancelled in red strikethrough,
+ * replacement/connecting train in blue, replacement bus in amber).
+ */
+export function classifyBulletTrainRoles(
+  bullet: string,
+  allowedTrains: string[],
+): Map<string, InlineTrainRole> {
+  const allowed = new Set(allowedTrains);
+  const roles = new Map<string, InlineTrainRole>();
+  const { intro, entries } = splitBulletIntroAndEntries(bullet, allowed);
+  for (const entry of entries) {
+    const parsed = parseBulletSubEntry(intro, entry, allowed);
+    for (const [tn, role] of parsed.roles) {
+      if (!roles.has(tn)) {
+        roles.set(tn, role);
+      }
+    }
+  }
+  return roles;
+}
+
+/**
+ * Extracts genuine replacement-bus sub-entries (and their actual bus-replaced train numbers,
+ * excluding replacement/connecting trains like "vlakom 2207" or "presjedaju na vlak 580")
+ * from a single HŽPP daily-notice bullet for OSRM road enrichment.
+ */
+export function extractDailyBusSubEntries(
+  bullet: string,
+  allowedTrains: Set<string>,
+): DailyBusSubEntry[] {
+  const { intro, entries } = splitBulletIntroAndEntries(bullet, allowedTrains);
+  const out: DailyBusSubEntry[] = [];
+  for (const entry of entries) {
+    const parsed = parseBulletSubEntry(intro, entry, allowedTrains);
+    if (parsed.busTrains.length > 0) {
+      out.push({
+        text: parsed.busText || entry,
+        trainNumbers: [...new Set(parsed.busTrains)],
+      });
+    }
+  }
+  return out;
+}
+
+/**
+ * Parses an HŽPP alert into structured, semantically meaningful train chips
+ * (cancelled -> replacement train, bus -> connecting train, standalone cancelled,
+ * coupled, delayed, modified, replacement bus, and fallback affected trains).
+ */
+export function extractAlertTrainInsights(alert: ServiceAlert): AlertTrainInsights {
+  const allowed = new Set(alert.trainNumbers);
+  const items = alert.changes && alert.changes.length > 0 ? alert.changes : [alert.summary];
+
+  const rawChips: AlertTrainChip[] = [];
+  const busTrainNumbers = new Set<string>();
+  const cancelledTrainNumbers = new Set<string>();
+  const replacementTrainNumbers = new Set<string>();
+  const connectingTrainNumbers = new Set<string>();
+  const roleByTrain = new Map<string, InlineTrainRole>();
+
+  for (const bullet of items) {
+    const { intro, entries } = splitBulletIntroAndEntries(bullet, allowed);
+    for (const entry of entries) {
+      const parsed = parseBulletSubEntry(intro, entry, allowed);
+      rawChips.push(...parsed.chips);
+      for (const n of parsed.busTrains) busTrainNumbers.add(n);
+      for (const n of parsed.cancelledTrains) cancelledTrainNumbers.add(n);
+      for (const n of parsed.replacementTrains) replacementTrainNumbers.add(n);
+      for (const n of parsed.connectingTrains) connectingTrainNumbers.add(n);
+      for (const [tn, role] of parsed.roles) {
+        if (!roleByTrain.has(tn)) roleByTrain.set(tn, role);
+      }
+    }
+  }
+
+  // Unify trains that are both cancelled -> replacement train on one leg AND bus on another leg
+  // (e.g. 931: Zagreb-Gradec replaced by 2207 -> bus, Gradec-Bjelovar bus) into one clear chip
+  const replacedChipBySource = new Map<string, AlertTrainChip>();
+  for (const ch of rawChips) {
+    if (ch.kind === 'replaced_by_train' && !replacedChipBySource.has(ch.trainNumber)) {
+      replacedChipBySource.set(ch.trainNumber, ch);
+    }
+  }
+
+  const chips: AlertTrainChip[] = [];
+  const seenKeys = new Set<string>();
+  const representedTrains = new Set<string>();
+
+  for (const ch of rawChips) {
+    if (ch.kind === 'bus' && replacedChipBySource.has(ch.trainNumber)) {
+      const repChip = replacedChipBySource.get(ch.trainNumber)!;
+      repChip.thenBus = true;
+      if (!repChip.note.includes(ch.note)) {
+        repChip.note = `${repChip.note} · ${ch.note}`;
+      }
+      continue;
+    }
+
+    const key = `${ch.kind}|${ch.trainNumber}|${ch.targetTrainNumber ?? ''}`;
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    chips.push(ch);
+    representedTrains.add(ch.trainNumber);
+    if (ch.targetTrainNumber) representedTrains.add(ch.targetTrainNumber);
+  }
+
+  // Ensure every train in alert.trainNumbers is still clickable even if phrased unusually
+  for (const tn of alert.trainNumbers) {
+    if (representedTrains.has(tn)) continue;
+    const defaultBus = alert.category !== 'daily' && alert.isReplacementBus;
+    const kind: AlertTrainChipKind = defaultBus ? 'bus' : 'affected';
+    if (defaultBus) {
+      busTrainNumbers.add(tn);
+      roleByTrain.set(tn, 'bus');
+    } else if (!roleByTrain.has(tn)) {
+      roleByTrain.set(tn, 'affected');
+    }
+    chips.push({
+      kind,
+      trainNumber: tn,
+      note: getAlertSummaryForTrain(alert, tn),
+    });
+    representedTrains.add(tn);
+  }
+
+  return {
+    chips,
+    busTrainNumbers,
+    cancelledTrainNumbers,
+    replacementTrainNumbers,
+    connectingTrainNumbers,
+    roleByTrain,
+  };
+}
+
 /**
  * Determines whether an alert actually indicates a replacement bus for `trainNumber`.
- * Prevents an aggregated HŽPP daily digest (`category === 'daily'`) that mentions a bus for
- * one train (e.g. 5826 Šibenik) from falsely marking unrelated normal/cancelled trains (e.g. 3609, 971)
- * as replacement buses.
+ * Uses semantic Croatian clause parsing so replacement trains (e.g. "prevezeni vlakom 2207
+ * gdje presjedaju na zamjenski autobus") and connecting onward trains (e.g. "presjedaju na
+ * vlak 580") are NEVER falsely flagged as replacement buses.
  */
 export function isAlertReplacementBusForTrain(
   alert: ServiceAlert,
@@ -609,15 +1131,10 @@ export function isAlertReplacementBusForTrain(
   }
   const cleanNum = trainNumber.trim();
   if (!alert.changes || alert.changes.length === 0) {
-    return /autobus|zamjensk|supstituir|\bbus\b/i.test(alert.summary);
+    return BUS_KEYWORD_RE.test(alert.summary);
   }
-  const escaped = cleanNum.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const numRe = new RegExp(`(?<!\\d)${escaped}(?!\\d)`);
-  const hits = alert.changes.filter((item) => numRe.test(item));
-  if (hits.length === 0) {
-    return false;
-  }
-  return hits.some((item) => /autobus|zamjensk|supstituir|\bbus\b/i.test(item));
+  const insights = extractAlertTrainInsights(alert);
+  return insights.busTrainNumbers.has(cleanNum);
 }
 
 /**

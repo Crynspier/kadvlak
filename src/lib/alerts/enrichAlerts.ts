@@ -1,3 +1,4 @@
+import { extractDailyBusSubEntries } from './alertMatcher';
 import { normalizeCroatianText } from '../transit/calendar';
 import type {
   BusBoardingPoint,
@@ -982,55 +983,57 @@ export async function enrichAlertsWithCorridorsAndRoads(
     const subRoutes: DailyBusSubRoute[] = [];
 
     for (const item of items) {
-      if (!/autobus|zamjensk|supstituir|\bbus\b/i.test(item)) continue;
-      const foundTrains = [...new Set((item.match(/\b\d{3,5}\b/g) ?? []).filter((n) => validTrainSet.has(n)))];
-      const endpoints = extractDailyBulletEndpoints(item, foundTrains, bundle);
-      if (!endpoints) continue;
+      const busSubEntries = extractDailyBusSubEntries(item, validTrainSet);
+      for (const sub of busSubEntries) {
+        const foundTrains = sub.trainNumbers;
+        const endpoints = extractDailyBulletEndpoints(sub.text, foundTrains, bundle);
+        if (!endpoints) continue;
 
-      const [idxA, idxB] = endpoints;
-      const stopIndices = shortestLocalStopPath(bundle.stops, stopAdj, idxA, idxB);
-      if (stopIndices.length < 2) continue;
+        const [idxA, idxB] = endpoints;
+        const stopIndices = shortestLocalStopPath(bundle.stops, stopAdj, idxA, idxB);
+        if (stopIndices.length < 2) continue;
 
-      const stopIds = stopIndices.map((idx) => bundle.stops[idx].id);
-      const stopNames = stopIndices.map((idx) => bundle.stops[idx].name);
-      const firstId = stopIds[0];
-      const lastId = stopIds[stopIds.length - 1];
-      const pairKey = firstId < lastId ? `${firstId}|${lastId}` : `${lastId}|${firstId}`;
+        const stopIds = stopIndices.map((idx) => bundle.stops[idx].id);
+        const stopNames = stopIndices.map((idx) => bundle.stops[idx].name);
+        const firstId = stopIds[0];
+        const lastId = stopIds[stopIds.length - 1];
+        const pairKey = firstId < lastId ? `${firstId}|${lastId}` : `${lastId}|${firstId}`;
 
-      let busGeom: BusRouteCacheEntry | null | undefined;
-      const reused = byEndpointPair.get(pairKey);
-      if (reused) {
-        busGeom = reused.forwardFirstId === firstId ? reused.geom : reverseBusGeom(reused.geom);
-      } else {
-        const cacheKey = buildBusCorridorCacheKey(stopIds);
-        busGeom = existingBusCache.get(cacheKey);
-        if (busGeom === undefined && freshCalls < maxFreshOsrmCalls) {
-          freshCalls++;
-          busGeom = await fetchOsrmPavedBusRoute(
-            stopIndices.map((idx) => bundle.stops[idx]),
-            nearestCache,
-          );
-          existingBusCache.set(cacheKey, busGeom);
-          if (busGeom) newCacheEntries.set(cacheKey, busGeom);
+        let busGeom: BusRouteCacheEntry | null | undefined;
+        const reused = byEndpointPair.get(pairKey);
+        if (reused) {
+          busGeom = reused.forwardFirstId === firstId ? reused.geom : reverseBusGeom(reused.geom);
+        } else {
+          const cacheKey = buildBusCorridorCacheKey(stopIds);
+          busGeom = existingBusCache.get(cacheKey);
+          if (busGeom === undefined && freshCalls < maxFreshOsrmCalls) {
+            freshCalls++;
+            busGeom = await fetchOsrmPavedBusRoute(
+              stopIndices.map((idx) => bundle.stops[idx]),
+              nearestCache,
+            );
+            existingBusCache.set(cacheKey, busGeom);
+            if (busGeom) newCacheEntries.set(cacheKey, busGeom);
+          }
+          if (busGeom) {
+            byEndpointPair.set(pairKey, { forwardFirstId: firstId, stopIds, geom: busGeom });
+          }
         }
-        if (busGeom) {
-          byEndpointPair.set(pairKey, { forwardFirstId: firstId, stopIds, geom: busGeom });
-        }
-      }
 
-      if (busGeom && busGeom.coords.length >= 2) {
-        subRoutes.push({
-          trainNumbers: foundTrains,
-          corridorStopIds: stopIds,
-          corridorStopNames: stopNames,
-          busRouteCoords: busGeom.coords,
-          ...(busGeom.stopPoints && busGeom.stopPoints.length > 0
-            ? { busStopPoints: busGeom.stopPoints }
-            : {}),
-          busDistanceKm: busGeom.distanceKm,
-          busDurationMin: busGeom.durationMin,
-        });
-        busRoutesResolved++;
+        if (busGeom && busGeom.coords.length >= 2) {
+          subRoutes.push({
+            trainNumbers: foundTrains,
+            corridorStopIds: stopIds,
+            corridorStopNames: stopNames,
+            busRouteCoords: busGeom.coords,
+            ...(busGeom.stopPoints && busGeom.stopPoints.length > 0
+              ? { busStopPoints: busGeom.stopPoints }
+              : {}),
+            busDistanceKm: busGeom.distanceKm,
+            busDurationMin: busGeom.durationMin,
+          });
+          busRoutesResolved++;
+        }
       }
     }
 

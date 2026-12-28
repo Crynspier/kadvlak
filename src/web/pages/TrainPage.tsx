@@ -26,7 +26,11 @@ import {
   TrainFront,
   Wifi,
 } from 'lucide-react';
-import { getAlertSummaryForTrain, isAlertReplacementBusForTrain } from '../../lib/alerts/alertMatcher';
+import {
+  extractAlertTrainInsights,
+  getAlertSummaryForTrain,
+  isAlertReplacementBusForTrain,
+} from '../../lib/alerts/alertMatcher';
 import { formatHumanDate, formatShortHumanDate } from '../../lib/i18n';
 import { decodeHzppComposition } from '../../lib/realtime/composition';
 import {
@@ -1699,6 +1703,56 @@ export function TrainPage() {
                     {getAlertSummaryForTrain(primaryAlert, snapshot.trainNumber)}
                   </p>
                 )}
+                {(() => {
+                  const chip = extractAlertTrainInsights(primaryAlert).chips.find(
+                    (c) =>
+                      c.trainNumber === snapshot.trainNumber &&
+                      (c.kind === 'replaced_by_train' ||
+                        c.kind === 'bus_to_train' ||
+                        c.kind === 'cancelled'),
+                  );
+                  if (!chip) return null;
+                  if (chip.kind === 'replaced_by_train' && chip.targetTrainNumber) {
+                    return (
+                      <div className="flex flex-wrap items-center gap-1.5 pt-1 text-xs">
+                        <span className="mono font-semibold px-1.5 py-0.5 rounded bg-[var(--status-danger-soft)] text-[var(--status-danger)] line-through">
+                          {chip.trainNumber}
+                        </span>
+                        <span className="text-[var(--fg-muted)]">
+                          {lang === 'hr' ? 'izostaje → zamjenski vlak' : 'cancelled → replacement train'}
+                        </span>
+                        <Link
+                          to={`/vlak/${encodeURIComponent(chip.targetTrainNumber)}?date=${dateStr}`}
+                          className="mono font-semibold px-2 py-0.5 rounded border border-[var(--accent-border)] bg-[var(--bg)] text-[var(--accent-text)] hover:underline"
+                        >
+                          {chip.targetTrainNumber}
+                        </Link>
+                      </div>
+                    );
+                  }
+                  if (chip.kind === 'bus_to_train' && chip.targetTrainNumber) {
+                    return (
+                      <div className="flex flex-wrap items-center gap-1.5 pt-1 text-xs">
+                        <span className="text-[var(--fg-muted)]">
+                          {lang === 'hr' ? 'Presjedanje na vlak' : 'Transfer onto train'}
+                        </span>
+                        <Link
+                          to={`/vlak/${encodeURIComponent(chip.targetTrainNumber)}?date=${dateStr}`}
+                          className="mono font-semibold px-2 py-0.5 rounded border border-[var(--accent-border)] bg-[var(--bg)] text-[var(--accent-text)] hover:underline"
+                        >
+                          {chip.targetTrainNumber}
+                        </Link>
+                      </div>
+                    );
+                  }
+                  return (
+                    <div className="pt-1">
+                      <span className="inline-flex items-center px-2 py-0.5 rounded bg-[var(--status-danger-soft)] text-[var(--status-danger)] text-xs font-semibold">
+                        {lang === 'hr' ? 'Vlak izostaje iz prometa' : 'Train cancelled'}
+                      </span>
+                    </div>
+                  );
+                })()}
               </div>
             </div>
 

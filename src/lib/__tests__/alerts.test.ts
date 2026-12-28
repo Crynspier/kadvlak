@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
+  classifyBulletTrainRoles,
+  extractAlertTrainInsights,
+  extractDailyBusSubEntries,
   getAlertDelayMinutesForTrain,
   getAlertSummaryForTrain,
   isAlertActiveOnDateAndTime,
@@ -551,5 +554,152 @@ describe('bus routing geometry & station access classification', () => {
     expect(slice[0]).toEqual([15.48226, 45.6117]);
     expect(slice[slice.length - 1]).toEqual([15.55, 45.49]);
     expect(slice).toHaveLength(3);
+  });
+});
+
+describe('semantic Croatian daily-notice train classification', () => {
+  it('classifies cancelled->replacement pairs, bus->train transfers, standalone cancellations, delays, coupled trains, and never flags 2207/580 as buses', () => {
+    const daily20261228: ServiceAlert = {
+      id: 'hzpp-daily-2026-12-28',
+      category: 'daily',
+      title: 'Dnevne obavijesti za 28. prosinca 2026.',
+      summary:
+        'Zbog tehničkih poteškoća iz prometa izostaje vlak 2313 Zagreb GK 10.58- Gradec stj. 11.53, putnici će bit prevezeni vlakom 2205 Zagreb GK 11.06- Gradec stj. 12.02.',
+      changes: [
+        'Zbog tehničkih poteškoća iz prometa izostaje vlak 2313 Zagreb GK 10.58- Gradec stj. 11.53, putnici će bit prevezeni vlakom 2205 Zagreb GK 11.06- Gradec stj. 12.02.',
+        'Iz prometa izostaje vlak 984 Gradec stj. 10.42- Zagreb GK 12.40, putnici će bit prevezeni vlakom 2208 Gradec stj. 12.01- Zagreb GK 12.56.',
+        'Iz prometa izostaje vlak 931 Zagreb GK 14.35- Gradec stj. 15.17,putnici će bit prevezeni vlakom 2207 Zagreb GK 14.45- Gradec stj. 15.38 gdje presjedaju na zamjenski autobus.',
+        'Putnici slijedećih vlakova bit će prevezeni autobusom: 932 Bjelovar 8.51 – Gradec stj. 9.27. Putnici u stajalištu Gradec presjedaju na vlak 580 do Zagreba GK.; 931 Gradec stj. 15.23 – Bjelovar 16.02',
+        'Zbog prestanka napajanja električnom energijom putnička blagajna u stajalištu Vrapče do daljnjega ne ispostavlja prijevozne karte.',
+        'Od 14 do 31. prosinca, izuzev vikenda i blagdana, zbog tehničkih poteškoća, putnici vlaka bit će prevezeni autobusom: 5829 Perković 13.26 – Šibenik 13.56',
+        'U dane 24.,28.,29.,30. i 31.12.2026. te 04.,05.,07., i 08.01.2027. putnici vlaka 5201 Sunja 15.15- Novska 16.05 bit će prevezeni zamjenskim autobusom.',
+        'Zamjenski autobus: između kolodvora Koprivnica i Varaždin umjesto vlaka 3604 od ponedjeljka do petka, osim blagdana.',
+      ],
+      corridor: null,
+      isReplacementBus: true,
+      trainNumbers: ['2313', '2205', '984', '2208', '931', '2207', '932', '580', '5829', '5201', '3604'],
+      stopNames: [],
+      delayMinutes: null,
+      validFrom: null,
+      validTo: null,
+      sourceUrl: 'https://www.hzpp.hr/hr/informacije?type=info',
+      lastSeenAt: '2026-12-28T09:56:59Z',
+    };
+
+    const insights = extractAlertTrainInsights(daily20261228);
+
+    // Cancelled -> replacement train pairs
+    expect(insights.chips).toContainEqual(
+      expect.objectContaining({
+        kind: 'replaced_by_train',
+        trainNumber: '2313',
+        targetTrainNumber: '2205',
+        thenBus: false,
+      }),
+    );
+    expect(insights.chips).toContainEqual(
+      expect.objectContaining({
+        kind: 'replaced_by_train',
+        trainNumber: '984',
+        targetTrainNumber: '2208',
+        thenBus: false,
+      }),
+    );
+    expect(insights.chips).toContainEqual(
+      expect.objectContaining({
+        kind: 'replaced_by_train',
+        trainNumber: '931',
+        targetTrainNumber: '2207',
+        thenBus: true,
+      }),
+    );
+    // 931 is unified into the replaced_by_train+thenBus chip (not duplicated as a separate bus chip)
+    expect(insights.chips.filter((c) => c.trainNumber === '931')).toHaveLength(1);
+
+    // Bus -> onward connecting train pair
+    expect(insights.chips).toContainEqual(
+      expect.objectContaining({
+        kind: 'bus_to_train',
+        trainNumber: '932',
+        targetTrainNumber: '580',
+      }),
+    );
+
+    // Pure replacement buses
+    expect(insights.chips).toContainEqual(expect.objectContaining({ kind: 'bus', trainNumber: '5829' }));
+    expect(insights.chips).toContainEqual(expect.objectContaining({ kind: 'bus', trainNumber: '5201' }));
+    expect(insights.chips).toContainEqual(expect.objectContaining({ kind: 'bus', trainNumber: '3604' }));
+
+    // Replacement/connecting trains 2207 and 580 MUST NOT be flagged as replacement buses!
+    expect(isAlertReplacementBusForTrain(daily20261228, '2207')).toBe(false);
+    expect(isAlertReplacementBusForTrain(daily20261228, '580')).toBe(false);
+    expect(isAlertReplacementBusForTrain(daily20261228, '2313')).toBe(false);
+    expect(isAlertReplacementBusForTrain(daily20261228, '2205')).toBe(false);
+    expect(isAlertReplacementBusForTrain(daily20261228, '984')).toBe(false);
+    expect(isAlertReplacementBusForTrain(daily20261228, '2208')).toBe(false);
+    // Actual bus-replaced trains MUST return true
+    expect(isAlertReplacementBusForTrain(daily20261228, '932')).toBe(true);
+    expect(isAlertReplacementBusForTrain(daily20261228, '931')).toBe(true);
+    expect(isAlertReplacementBusForTrain(daily20261228, '5829')).toBe(true);
+    expect(isAlertReplacementBusForTrain(daily20261228, '5201')).toBe(true);
+    expect(isAlertReplacementBusForTrain(daily20261228, '3604')).toBe(true);
+
+    // Daily bus sub-entries for OSRM enrichment exclude 2207 and 580, and separate 932 vs 931 cleanly
+    const validSet = new Set(daily20261228.trainNumbers);
+    expect(extractDailyBusSubEntries(daily20261228.changes![2], validSet)).toEqual([]);
+    const bullet4Subs = extractDailyBusSubEntries(daily20261228.changes![3], validSet);
+    expect(bullet4Subs).toHaveLength(2);
+    expect(bullet4Subs[0].trainNumbers).toEqual(['932']);
+    expect(bullet4Subs[1].trainNumbers).toEqual(['931']);
+
+    // Per-bullet inline roles distinguish 931 cancelled in bullet 3 vs bus in bullet 4
+    const bullet3Roles = classifyBulletTrainRoles(daily20261228.changes![2], daily20261228.trainNumbers);
+    expect(bullet3Roles.get('931')).toBe('cancelled');
+    expect(bullet3Roles.get('2207')).toBe('replacement');
+    const bullet4Roles = classifyBulletTrainRoles(daily20261228.changes![3], daily20261228.trainNumbers);
+    expect(bullet4Roles.get('932')).toBe('bus');
+    expect(bullet4Roles.get('580')).toBe('connecting');
+    expect(bullet4Roles.get('931')).toBe('bus');
+  });
+
+  it('handles standalone cancellations, coupled trains, mixed delay+bus paragraphs, and shortened routes', () => {
+    const mixed: ServiceAlert = {
+      id: 'hzpp-mixed',
+      category: 'daily',
+      title: 'Dnevne obavijesti za 29. prosinca 2026.',
+      summary: 'Test',
+      changes: [
+        'Zbog kvara iz prometa izostaje vlak 971.',
+        'Vlak 4061 kasni oko 18 minuta zbog čekanja veze. Na relaciji Varaždin - Koprivnica putnike umjesto vlaka 3008 prevoze zamjenski autobusi.',
+        'Vlak 790 vozi spojen s vlakom 792 na dionici Zagreb GK - Koprivnica.',
+        'Vlak 2204 vozi skraćeno do kolodvora Križevci.',
+      ],
+      corridor: null,
+      isReplacementBus: true,
+      trainNumbers: ['971', '4061', '3008', '790', '792', '2204'],
+      stopNames: [],
+      delayMinutes: 18,
+      validFrom: null,
+      validTo: null,
+      sourceUrl: 'https://www.hzpp.hr/hr/informacije?type=info',
+      lastSeenAt: '2026-12-29T08:00:00Z',
+    };
+
+    const insights = extractAlertTrainInsights(mixed);
+    expect(insights.chips).toContainEqual(expect.objectContaining({ kind: 'cancelled', trainNumber: '971' }));
+    expect(insights.chips).toContainEqual(
+      expect.objectContaining({ kind: 'delayed', trainNumber: '4061', delayMinutes: 18 }),
+    );
+    expect(insights.chips).toContainEqual(expect.objectContaining({ kind: 'bus', trainNumber: '3008' }));
+    expect(insights.chips).toContainEqual(
+      expect.objectContaining({ kind: 'coupled_with', trainNumber: '790', targetTrainNumber: '792' }),
+    );
+    expect(insights.chips).toContainEqual(expect.objectContaining({ kind: 'modified', trainNumber: '2204' }));
+
+    expect(isAlertReplacementBusForTrain(mixed, '3008')).toBe(true);
+    expect(isAlertReplacementBusForTrain(mixed, '4061')).toBe(false);
+    expect(isAlertReplacementBusForTrain(mixed, '971')).toBe(false);
+    expect(isAlertReplacementBusForTrain(mixed, '790')).toBe(false);
+    expect(isAlertReplacementBusForTrain(mixed, '2204')).toBe(false);
   });
 });

@@ -1762,188 +1762,192 @@ export function TrainPage() {
       )}
 
       {/* Honest Train Amenities Strip */}
-      <section className="flex flex-wrap items-center gap-x-5 gap-y-2 pb-4 border-b border-[var(--border)] text-xs text-[var(--fg-muted)]">
-        <span className="font-semibold text-[var(--fg)]">{t.amenitiesTitle}:</span>
+      <section className="flex flex-col gap-3 pb-4 border-b border-[var(--border)] text-xs text-[var(--fg-muted)]">
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+          <span className="font-semibold text-[var(--fg)]">{t.amenitiesTitle}:</span>
 
-        {snapshot.composition ? (
-          <span
-            title={
-              lang === 'hr'
-                ? `Stvarni sastav vlaka iz GTFS-RT podataka (${snapshot.composition.rawLabel})`
-                : `Real-time train consist from GTFS-RT (${snapshot.composition.rawLabel})`
-            }
-            className="inline-flex flex-wrap items-center gap-2 px-2.5 py-1 rounded bg-[var(--accent-soft)] border border-[var(--accent-border)] text-[var(--accent-text)] font-semibold"
-          >
-            <TrainConsistVisual
-              family={snapshot.composition.family}
-              coachCount={snapshot.composition.coachCount}
-              isLowFloor={snapshot.composition.isLowFloor}
-              hasSleeper={snapshot.composition.hasSleeper}
-              hasCouchette={snapshot.composition.hasCouchette}
-            />
-            <span>
-              {lang === 'hr' ? snapshot.composition.labelHr : snapshot.composition.labelEn}
+          {snapshot.amenities.lowFloorConfirmed ? (
+            <span
+              title={
+                snapshot.composition?.isLowFloor
+                  ? lang === 'hr'
+                    ? 'Niskopodni ulaz bez stepenica (potvrđeno današnjom garniturom)'
+                    : 'Step-free low-floor boarding (confirmed by today’s consist)'
+                  : lang === 'hr'
+                    ? 'Niskopodni ulaz bez stepenica (potvrđeno u HŽPP voznom redu)'
+                    : 'Step-free low-floor boarding (confirmed in HŽPP timetable)'
+              }
+              className="inline-flex items-center gap-1.5 text-[var(--status-ok)] font-medium"
+            >
+              <TrainFront size={14} strokeWidth={1.75} aria-hidden="true" />
+              {t.lowFloorYes}
             </span>
-            {snapshot.composition.rawLabel &&
-              snapshot.composition.rawLabel !== snapshot.composition.unitCode && (
-                <span className="mono text-[11px] font-normal text-[var(--fg-muted)]">
-                  [{snapshot.composition.rawLabel}]
-                </span>
-              )}
-          </span>
-        ) : history?.typicalComposition ? (
-          <span
-            title={
-              lang === 'hr'
-                ? `Zabilježeno na ${history.typicalComposition.count} od ${history.typicalComposition.totalDays} praćenih dana`
-                : `Observed on ${history.typicalComposition.count} of ${history.typicalComposition.totalDays} tracked days`
-            }
-            className="inline-flex flex-wrap items-center gap-2 px-2.5 py-1 rounded bg-[var(--surface)] border border-[var(--border)] text-[var(--fg)] font-medium"
-          >
-            <TrainConsistVisual
-              family={history.typicalComposition.family}
-              isLowFloor={history.typicalComposition.isLowFloor}
-            />
-            <span>
-              {lang === 'hr' ? 'Najčešće:' : 'Typically:'}{' '}
-              {lang === 'hr'
-                ? history.typicalComposition.labelHr
-                : history.typicalComposition.labelEn}
-              <span className="mono text-[var(--fg-subtle)] ml-1">
-                ({history.typicalComposition.count}/{history.typicalComposition.totalDays})
-              </span>
+          ) : snapshot.amenities.lowFloorStatus === 2 ? (
+            <span
+              title={
+                lang === 'hr'
+                  ? 'HŽPP vozni red ili sastav navodi da ulaz nije bez stepenica'
+                  : 'HŽPP timetable or consist indicates step-free boarding is not available'
+              }
+              className="inline-flex items-center gap-1.5 text-[var(--fg-muted)]"
+            >
+              <TrainFront size={14} strokeWidth={1.75} aria-hidden="true" />
+              {t.lowFloorNo}
             </span>
-          </span>
-        ) : null}
+          ) : null}
 
-        {snapshot.amenities.lowFloorConfirmed ? (
-          <span
-            title={
-              snapshot.composition?.isLowFloor
-                ? lang === 'hr'
-                  ? 'Niskopodni ulaz bez stepenica (potvrđeno današnjom garniturom)'
-                  : 'Step-free low-floor boarding (confirmed by today’s consist)'
-                : lang === 'hr'
-                  ? 'Niskopodni ulaz bez stepenica (potvrđeno u HŽPP voznom redu)'
-                  : 'Step-free low-floor boarding (confirmed in HŽPP timetable)'
-            }
-            className="inline-flex items-center gap-1.5 text-[var(--status-ok)] font-medium"
-          >
-            <TrainFront size={14} strokeWidth={1.75} aria-hidden="true" />
-            {t.lowFloorYes}
-          </span>
-        ) : snapshot.amenities.lowFloorStatus === 2 ? (
-          <span
-            title={
-              lang === 'hr'
-                ? 'HŽPP vozni red ili sastav navodi da ulaz nije bez stepenica'
-                : 'HŽPP timetable or consist indicates step-free boarding is not available'
-            }
-            className="inline-flex items-center gap-1.5 text-[var(--fg-muted)]"
-          >
-            <TrainFront size={14} strokeWidth={1.75} aria-hidden="true" />
-            {t.lowFloorNo}
-          </span>
-        ) : null}
+          {snapshot.amenities.bikesConfirmed ? (
+            <span className="inline-flex items-center gap-1.5 text-[var(--fg)] font-medium">
+              <Bike size={14} strokeWidth={1.75} aria-hidden="true" />
+              {t.bikesYes}
+            </span>
+          ) : snapshot.amenities.bikesStatus === 2 ? (
+            <span
+              title={
+                lang === 'hr'
+                  ? 'HŽPP vozni red navodi da prijevoz bicikala nije dopušten u ovom vlaku'
+                  : 'HŽPP timetable indicates bicycles are not permitted on this train'
+              }
+              className="inline-flex items-center gap-1.5 text-[var(--fg-muted)]"
+            >
+              <Bike size={14} strokeWidth={1.75} aria-hidden="true" />
+              {t.bikesNo}
+            </span>
+          ) : null}
 
-        {snapshot.amenities.bikesConfirmed ? (
-          <span className="inline-flex items-center gap-1.5 text-[var(--fg)] font-medium">
-            <Bike size={14} strokeWidth={1.75} aria-hidden="true" />
-            {t.bikesYes}
+          <span className="inline-flex items-center gap-1.5">
+            {snapshot.amenities.wifiStatus === 'typical_low_floor' ? (
+              <>
+                <Wifi size={14} strokeWidth={1.75} aria-hidden="true" />
+                <Plug size={14} strokeWidth={1.75} aria-hidden="true" />
+                <span>{t.wifiLowFloor}</span>
+              </>
+            ) : snapshot.amenities.outletsStatus === 'select_compartments' ? (
+              <>
+                <Plug size={14} strokeWidth={1.75} aria-hidden="true" />
+                <span>{t.outletsFast}</span>
+              </>
+            ) : (
+              <span>{t.amenitiesUnknown}</span>
+            )}
           </span>
-        ) : snapshot.amenities.bikesStatus === 2 ? (
-          <span
-            title={
-              lang === 'hr'
-                ? 'HŽPP vozni red navodi da prijevoz bicikala nije dopušten u ovom vlaku'
-                : 'HŽPP timetable indicates bicycles are not permitted on this train'
-            }
-            className="inline-flex items-center gap-1.5 text-[var(--fg-muted)]"
-          >
-            <Bike size={14} strokeWidth={1.75} aria-hidden="true" />
-            {t.bikesNo}
-          </span>
-        ) : null}
+        </div>
 
-        <span className="inline-flex items-center gap-1.5">
-          {snapshot.amenities.wifiStatus === 'typical_low_floor' ? (
-            <>
-              <Wifi size={14} strokeWidth={1.75} aria-hidden="true" />
-              <Plug size={14} strokeWidth={1.75} aria-hidden="true" />
-              <span>{t.wifiLowFloor}</span>
-            </>
-          ) : snapshot.amenities.outletsStatus === 'select_compartments' ? (
-            <>
-              <Plug size={14} strokeWidth={1.75} aria-hidden="true" />
-              <span>{t.outletsFast}</span>
-            </>
-          ) : (
-            <span>{t.amenitiesUnknown}</span>
-          )}
-        </span>
-
-        {(() => {
-          const liveUnits = snapshot.composition?.units ?? [];
+        {(snapshot.composition || history?.typicalComposition) && (() => {
+          const liveComp = snapshot.composition;
+          const typComp = history?.typicalComposition ?? null;
+          const liveUnits = liveComp?.units ?? [];
           const typicalUnits =
-            liveUnits.length === 0 && history?.typicalComposition?.rawLabel
-              ? decodeHzppComposition(history.typicalComposition.rawLabel)?.units ?? []
+            !liveComp && typComp?.rawLabel
+              ? decodeHzppComposition(typComp.rawLabel)?.units ?? []
               : [];
           const consistUnits = liveUnits.length > 0 ? liveUnits : typicalUnits;
-          if (consistUnits.length === 0) return null;
-          const isTypicalOnly = liveUnits.length === 0;
+          const isLive = Boolean(liveComp);
+          const hasBikeCoach = consistUnits.some(
+            (u) => u.tagEn.toLowerCase().includes('bike') || u.tagHr.toLowerCase().includes('bicikl'),
+          );
+          const unitWordHr =
+            consistUnits.length === 1
+              ? 'jedinica'
+              : consistUnits.length >= 2 && consistUnits.length <= 4
+                ? 'jedinice'
+                : 'jedinica';
+
           return (
-            <details className="w-full pt-2 mt-1 border-t border-[var(--border)] group">
-              <summary className="list-none flex items-center justify-between gap-2 cursor-pointer text-xs font-medium text-[var(--fg-muted)] hover:text-[var(--fg)] select-none">
-                <span className="inline-flex items-center gap-1.5">
-                  <span>
-                    {lang === 'hr'
-                      ? isTypicalOnly
-                        ? `Tipičan sastav garniture (${consistUnits.length})`
-                        : `Sastav garniture (${consistUnits.length})`
-                      : isTypicalOnly
-                        ? `Typical consist breakdown (${consistUnits.length})`
-                        : `Consist breakdown (${consistUnits.length})`}
-                  </span>
-                </span>
-                <ChevronDown
-                  size={14}
-                  strokeWidth={1.75}
-                  className="transition-transform group-open:rotate-180 text-[var(--fg-subtle)] shrink-0"
-                  aria-hidden="true"
+            <div className="rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface)] p-3 sm:p-3.5 flex flex-col gap-2.5">
+              <div className="flex flex-wrap items-center gap-3">
+                <TrainConsistVisual
+                  family={liveComp ? liveComp.family : typComp!.family}
+                  coachCount={liveComp ? liveComp.coachCount : undefined}
+                  isLowFloor={liveComp ? liveComp.isLowFloor : typComp!.isLowFloor}
+                  hasSleeper={liveComp?.hasSleeper}
+                  hasCouchette={liveComp?.hasCouchette}
                 />
-              </summary>
-              <div className="mt-2 flex flex-col divide-y divide-[var(--border)] rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface)] overflow-hidden">
-                {consistUnits.map((unit) => (
-                  <div
-                    key={`${unit.index}-${unit.code}-${unit.uicCode ?? ''}`}
-                    className="px-3 py-2 flex items-center justify-between gap-3 text-xs"
-                  >
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <span className="mono text-[11px] font-semibold text-[var(--fg-subtle)] w-4 text-center shrink-0">
-                        {unit.index}
-                      </span>
-                      <div className="min-w-0">
-                        <div className="font-semibold text-[var(--fg)] truncate">
-                          <span className="mono">{unit.code}</span>
-                          <span className="font-normal text-[var(--fg-muted)]">
-                            {' · '}
-                            {lang === 'hr' ? unit.roleHr : unit.roleEn}
-                          </span>
-                        </div>
-                        {unit.uicCode && (
-                          <div className="mono text-[11px] text-[var(--fg-subtle)] mt-0.5">
-                            UIC {unit.uicCode}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                    <span className="px-2 py-0.5 rounded bg-[var(--surface-subtle)] border border-[var(--border)] text-[11px] font-medium text-[var(--fg-muted)] shrink-0">
-                      {lang === 'hr' ? unit.tagHr : unit.tagEn}
-                    </span>
+                <div className="min-w-0 flex-1">
+                  <div className="text-sm font-bold text-[var(--fg)] leading-snug">
+                    {liveComp
+                      ? lang === 'hr'
+                        ? liveComp.labelHr
+                        : liveComp.labelEn
+                      : `${lang === 'hr' ? 'Najčešće:' : 'Typically:'} ${
+                          lang === 'hr' ? typComp!.labelHr : typComp!.labelEn
+                        }`}
                   </div>
-                ))}
+                  <div className="text-xs text-[var(--fg-muted)] mt-0.5">
+                    {isLive
+                      ? lang === 'hr'
+                        ? `Opaženo uživo${
+                            liveComp?.hasSleeper
+                              ? ' · uključuje spavaći vagon'
+                              : hasBikeCoach
+                                ? ' · uključuje vagon za bicikle'
+                                : ''
+                          }`
+                        : `Observed live${
+                            liveComp?.hasSleeper
+                              ? ' · includes sleeping car'
+                              : hasBikeCoach
+                                ? ' · includes bicycle coach'
+                                : ''
+                          }`
+                      : lang === 'hr'
+                        ? `Zabilježeno na ${typComp!.count} od ${typComp!.totalDays} praćenih dana`
+                        : `Observed on ${typComp!.count} of ${typComp!.totalDays} tracked days`}
+                  </div>
+                </div>
               </div>
-            </details>
+
+              {consistUnits.length > 0 && (
+                <details className="pt-2.5 border-t border-[var(--border)] group">
+                  <summary className="list-none inline-flex items-center gap-1.5 cursor-pointer text-xs font-semibold text-[var(--accent-text)] hover:underline select-none">
+                    <ChevronDown
+                      size={14}
+                      strokeWidth={2}
+                      className="-rotate-90 transition-transform group-open:rotate-0 shrink-0"
+                      aria-hidden="true"
+                    />
+                    <span>
+                      {lang === 'hr'
+                        ? `Detaljan raspored vagona (${consistUnits.length} ${unitWordHr})`
+                        : `Detailed car breakdown (${consistUnits.length} ${
+                            consistUnits.length === 1 ? 'unit' : 'units'
+                          })`}
+                    </span>
+                  </summary>
+                  <div className="mt-2.5 flex flex-col gap-1.5">
+                    {consistUnits.map((unit) => (
+                      <div
+                        key={`${unit.index}-${unit.code}-${unit.uicCode ?? ''}`}
+                        className="px-3 py-2 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)] flex items-center justify-between gap-3 text-xs"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span className="mono text-[11px] font-bold text-[var(--fg)] w-6 h-6 rounded-full bg-[var(--surface-subtle)] border border-[var(--border)] inline-flex items-center justify-center shrink-0">
+                            {unit.index}
+                          </span>
+                          <div className="min-w-0">
+                            <div className="font-semibold text-[var(--fg)] truncate">
+                              <span className="mono">{unit.code}</span>
+                              <span className="font-normal text-[var(--fg-muted)]">
+                                {' · '}
+                                {lang === 'hr' ? unit.roleHr : unit.roleEn}
+                              </span>
+                            </div>
+                            {unit.uicCode && (
+                              <div className="mono text-[11px] text-[var(--fg-subtle)] mt-0.5">
+                                UIC {unit.uicCode}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                        <span className="px-2 py-0.5 rounded bg-[var(--surface)] border border-[var(--border)] text-[11px] font-medium text-[var(--fg-muted)] shrink-0">
+                          {lang === 'hr' ? unit.tagHr : unit.tagEn}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </details>
+              )}
+            </div>
           );
         })()}
       </section>

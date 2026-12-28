@@ -32,7 +32,6 @@ import type { BusBoardingPoint } from '../../lib/transit/types';
 import { RailMap, type MapRouteStop } from '../components/LazyRailMap';
 import { StationAutocomplete } from '../components/StationAutocomplete';
 import { useApp } from '../context/AppContext';
-import { triggerHaptic } from '../utils/haptics';
 import { lazyWithRetry } from '../utils/lazyWithRetry';
 import { prefetchRoute } from '../utils/routePrefetch';
 
@@ -387,7 +386,6 @@ export function HomePage() {
   };
 
   const handleSwap = () => {
-    triggerHaptic(8);
     const prevFrom = fromIdx;
     setFromIdx(toIdx);
     setToIdx(prevFrom);

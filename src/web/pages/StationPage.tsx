@@ -22,7 +22,6 @@ import { PageSkeleton } from '../components/PageSkeleton';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import { useSmartBack } from '../hooks/useSmartBack';
 import { useWakeLock } from '../hooks/useWakeLock';
-import { triggerHaptic } from '../utils/haptics';
 import { prefetchRoute } from '../utils/routePrefetch';
 
 export function StationPage() {
@@ -379,15 +378,14 @@ export function StationPage() {
           </button>
           <button
             type="button"
-            onClick={() => {
-              triggerHaptic(8);
+            onClick={() =>
               toggleFavorite({
                 id: `station:${stop.id}`,
                 type: 'station',
                 label: stop.name,
                 url: `/kolodvor/${encodeURIComponent(stop.id)}`,
-              });
-            }}
+              })
+            }
             aria-pressed={isFavorite(`station:${stop.id}`)}
             aria-label={
               isFavorite(`station:${stop.id}`)

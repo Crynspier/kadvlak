@@ -33,7 +33,6 @@ export function PrivacyPage() {
         'kadvlak-palette',
         'kadvlak-glass',
         'kadvlak-motion',
-        'kadvlak-haptics-v1',
         'kadvlak-cvd',
         'kadvlak-contrast',
         'kadvlak-text-size',
@@ -149,11 +148,10 @@ export function PrivacyPage() {
             <code className="mono text-[var(--fg)]">kadvlak-contrast</code>,{' '}
             <code className="mono text-[var(--fg)]">kadvlak-text-size</code>,{' '}
             <code className="mono text-[var(--fg)]">kadvlak-motion</code>,{' '}
-            <code className="mono text-[var(--fg)]">kadvlak-glass</code>,{' '}
-            <code className="mono text-[var(--fg)]">kadvlak-haptics-v1</code>:{' '}
+            <code className="mono text-[var(--fg)]">kadvlak-glass</code>:{' '}
             {isHr
-              ? 'lokalne postavke pristupačnosti (daltonizam, visoki kontrast, veći tekst, smanjene animacije), staklenog efekta i vibracije.'
-              : 'local accessibility preferences (colorblind palette, high contrast, larger text, reduced motion), glass blur, and haptics.'}
+              ? 'lokalne postavke pristupačnosti (daltonizam, visoki kontrast, veći tekst, smanjene animacije) i staklenog efekta.'
+              : 'local accessibility preferences (colorblind palette, high contrast, larger text, reduced motion) and glass blur.'}
           </li>
           <li>
             <code className="mono text-[var(--fg)]">kadvlak-lang</code>:{' '}

@@ -43,7 +43,6 @@ import { StationAutocomplete } from '../components/StationAutocomplete';
 import { TransferGauge } from '../components/TransferGauge';
 import { useApp } from '../context/AppContext';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
-import { triggerHaptic } from '../utils/haptics';
 import { prefetchRoute } from '../utils/routePrefetch';
 
 type JourneyTemporalState = 'past' | 'active' | 'upcoming';
@@ -895,7 +894,6 @@ export function RoutePage() {
           <button
             type="button"
             onClick={() => {
-              triggerHaptic(8);
               setDraftFromIdx(draftToIdx);
               setDraftToIdx(draftFromIdx);
               setSwapTurns((n) => n + 1);
@@ -986,15 +984,14 @@ export function RoutePage() {
             <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
-                onClick={() => {
-                  triggerHaptic(8);
+                onClick={() =>
                   toggleFavorite({
                     id: `route:${fromStop.id}->${toStop.id}`,
                     type: 'route',
                     label: `${fromStop.name} → ${toStop.name}`,
                     url: `/relacija?from=${encodeURIComponent(fromStop.id)}&to=${encodeURIComponent(toStop.id)}`,
-                  });
-                }}
+                  })
+                }
                 aria-pressed={isFavorite(`route:${fromStop.id}->${toStop.id}`)}
                 aria-label={
                   isFavorite(`route:${fromStop.id}->${toStop.id}`)
@@ -1100,10 +1097,7 @@ export function RoutePage() {
               <button
                 type="button"
                 aria-pressed={directOnly}
-                onClick={() => {
-                  triggerHaptic(6);
-                  setDirectOnly((v) => !v);
-                }}
+                onClick={() => setDirectOnly((v) => !v)}
                 className={`min-h-[32px] px-2.5 rounded-[var(--radius-sm)] font-semibold border cursor-pointer transition-colors ${
                   directOnly
                     ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]'

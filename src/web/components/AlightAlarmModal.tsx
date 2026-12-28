@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { AlarmClock, Trash2, Volume2, X } from 'lucide-react';
 import type { Lang } from '../../lib/i18n';
 import { formatMinutesHHMM } from '../../lib/transit/calendar';
-import { triggerHaptic } from '../utils/haptics';
 import { haversineKm } from '../../lib/transit/raptor';
 
 export interface AlightAlarmConfig {
@@ -173,7 +172,6 @@ export function AlightAlarmModal({
       mode,
       value: safeValue,
     });
-    triggerHaptic(10);
     onClose();
   };
 

@@ -12,12 +12,10 @@ import {
   Sparkles,
   Sun,
   Type,
-  Vibrate,
   Wind,
   X,
 } from 'lucide-react';
 import { useApp, type ThemeMode, type ThemePalette } from '../context/AppContext';
-import { triggerHaptic } from '../utils/haptics';
 
 interface SettingsModalProps {
   open: boolean;
@@ -85,8 +83,6 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
     setThemeMode,
     palette,
     setPalette,
-    hapticsEnabled,
-    setHapticsEnabled,
     reducedMotion,
     setReducedMotion,
     glassEnabled,
@@ -111,8 +107,6 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
   if (!open || typeof document === 'undefined') return null;
 
   const isHr = lang === 'hr';
-  const supportsVibrate =
-    typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function';
 
   const modeOptions: Array<{
     id: ThemeMode;
@@ -133,7 +127,7 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
     onToggle,
   }: {
     id: string;
-    icon: typeof Vibrate;
+    icon: typeof Sparkles;
     title: string;
     desc: string;
     checked: boolean;
@@ -229,10 +223,7 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
                     type="button"
                     role="radio"
                     aria-checked={active}
-                    onClick={() => {
-                      triggerHaptic(6);
-                      setThemeMode(id);
-                    }}
+                    onClick={() => setThemeMode(id)}
                     className={`min-h-[38px] px-2.5 rounded-[var(--radius-md)] border text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-all active:scale-[0.97] ${
                       active
                         ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]'
@@ -262,10 +253,7 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
                     type="button"
                     role="radio"
                     aria-checked={active}
-                    onClick={() => {
-                      triggerHaptic(6);
-                      setPalette(p.id);
-                    }}
+                    onClick={() => setPalette(p.id)}
                     className={`p-2.5 rounded-[var(--radius-md)] border text-left flex items-center gap-2.5 cursor-pointer transition-all active:scale-[0.98] ${
                       active
                         ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
@@ -322,10 +310,7 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
                 <button
                   key={code}
                   type="button"
-                  onClick={() => {
-                    triggerHaptic(6);
-                    setLang(code);
-                  }}
+                  onClick={() => setLang(code)}
                   className={`min-h-[36px] px-3 rounded-[var(--radius-md)] border text-xs font-semibold cursor-pointer transition-all active:scale-[0.97] ${
                     lang === code
                       ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]'
@@ -352,10 +337,7 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
                   ? 'Okabe-Ito skala (plava / zlatna / magenta) na karti, kašnjenjima i presjedanjima.'
                   : 'Okabe-Ito scale (blue / gold / magenta) for map pins, delays, and transfer gauges.',
                 checked: colorblindMode,
-                onToggle: () => {
-                  triggerHaptic(6);
-                  setColorblindMode(!colorblindMode);
-                },
+                onToggle: () => setColorblindMode(!colorblindMode),
               })}
 
               {renderToggleRow({
@@ -366,10 +348,7 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
                   ? 'Jači rubovi i maksimalan kontrast za slabovidnost i čitanje na suncu.'
                   : 'Stronger borders and AAA contrast for low vision and bright sunlight.',
                 checked: highContrast,
-                onToggle: () => {
-                  triggerHaptic(6);
-                  setHighContrast(!highContrast);
-                },
+                onToggle: () => setHighContrast(!highContrast),
               })}
 
               {renderToggleRow({
@@ -380,39 +359,17 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
                   ? 'Povećava osnovnu veličinu slova radi lakšeg čitanja u vožnji.'
                   : 'Increases base font scale for easier reading on the move.',
                 checked: largeText,
-                onToggle: () => {
-                  triggerHaptic(6);
-                  setLargeText(!largeText);
-                },
+                onToggle: () => setLargeText(!largeText),
               })}
             </div>
           </section>
 
-          {/* 5. Tactile & Visual Preferences */}
+          {/* 5. Visual Effects */}
           <section className="flex flex-col gap-2">
             <span className="text-xs font-semibold text-[var(--fg-muted)]">
-              {isHr ? 'Osjećaj i efekti' : 'Feel & visual effects'}
+              {isHr ? 'Efekti i animacije' : 'Visual effects & motion'}
             </span>
             <div className="flex flex-col gap-2">
-              {renderToggleRow({
-                id: 'haptics',
-                icon: Vibrate,
-                title: isHr ? 'Vibracija (haptika)' : 'Haptic feedback',
-                desc: supportsVibrate
-                  ? isHr
-                    ? 'Lagana vibracija pri zamjeni smjera, spremanju favorita i alarmu.'
-                    : 'Subtle vibration when swapping direction, saving favorites, or setting alerts.'
-                  : isHr
-                    ? 'Spremljeno za mobilne uređaje s podrškom za vibraciju.'
-                    : 'Saved for mobile devices that support vibration.',
-                checked: hapticsEnabled,
-                onToggle: () => {
-                  const next = !hapticsEnabled;
-                  setHapticsEnabled(next);
-                  if (next) triggerHaptic(10, true);
-                },
-              })}
-
               {renderToggleRow({
                 id: 'glass',
                 icon: Sparkles,
@@ -421,10 +378,7 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
                   ? 'Prozirno zamućenje traka, navigacije i prozora.'
                   : 'Translucent blur on top bar, bottom nav, and overlays.',
                 checked: glassEnabled,
-                onToggle: () => {
-                  triggerHaptic(6);
-                  setGlassEnabled(!glassEnabled);
-                },
+                onToggle: () => setGlassEnabled(!glassEnabled),
               })}
 
               {renderToggleRow({
@@ -435,10 +389,7 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
                   ? 'Isključuje prijelaze, pulsiranje i klizeće efekte.'
                   : 'Disables page transitions, live pulses, and sliding effects.',
                 checked: reducedMotion,
-                onToggle: () => {
-                  triggerHaptic(6);
-                  setReducedMotion(!reducedMotion);
-                },
+                onToggle: () => setReducedMotion(!reducedMotion),
               })}
             </div>
           </section>

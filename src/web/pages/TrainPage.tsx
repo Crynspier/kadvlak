@@ -81,7 +81,6 @@ import { notify } from '../utils/notify';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import { useSmartBack } from '../hooks/useSmartBack';
 import { useWakeLock } from '../hooks/useWakeLock';
-import { triggerHaptic } from '../utils/haptics';
 
 export function TrainPage() {
   const { trainId = '' } = useParams();
@@ -548,11 +547,6 @@ export function TrainPage() {
 
   const playTransitChime = () => {
     try {
-      navigator.vibrate?.([220, 120, 220]);
-    } catch {
-      // ignore unsupported vibrate
-    }
-    try {
       const AudioCtx =
         window.AudioContext ||
         (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
@@ -806,7 +800,6 @@ export function TrainPage() {
     const text = buildLiveStatusText();
     try {
       await navigator.clipboard.writeText(text);
-      triggerHaptic(8);
       setStatusCopied(true);
       window.setTimeout(() => setStatusCopied(false), 2200);
     } catch {
@@ -834,7 +827,6 @@ export function TrainPage() {
     }
     try {
       await navigator.clipboard.writeText(shareUrl);
-      triggerHaptic(8);
       setCopied(true);
       window.setTimeout(() => setCopied(false), 2000);
     } catch {
@@ -1063,15 +1055,14 @@ export function TrainPage() {
           </span>
           <button
             type="button"
-            onClick={() => {
-              triggerHaptic(8);
+            onClick={() =>
               toggleFavorite({
                 id: `train:${snapshot.trainNumber}`,
                 type: 'train',
                 label: `${snapshot.category} ${snapshot.trainNumber} · ${snapshot.originName} → ${snapshot.destinationName}`,
                 url: `/vlak/${encodeURIComponent(snapshot.trainNumber)}`,
-              });
-            }}
+              })
+            }
             aria-pressed={isFavorite(`train:${snapshot.trainNumber}`)}
             title={
               isFavorite(`train:${snapshot.trainNumber}`)

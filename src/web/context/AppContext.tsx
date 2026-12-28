@@ -13,8 +13,6 @@ import type {
   ServiceAlert,
 } from '../../lib/transit/types';
 
-import { getHapticsEnabled, setHapticsEnabledStorage } from '../utils/haptics';
-
 export type Theme = 'dark' | 'light';
 export type ThemeMode = 'dark' | 'light' | 'system';
 export type ThemePalette = 'default' | 'oled' | 'amber' | 'emerald';
@@ -97,8 +95,6 @@ interface AppContextValue {
   toggleTheme: () => void;
   palette: ThemePalette;
   setPalette: (palette: ThemePalette) => void;
-  hapticsEnabled: boolean;
-  setHapticsEnabled: (enabled: boolean) => void;
   reducedMotion: boolean;
   setReducedMotion: (reduced: boolean) => void;
   glassEnabled: boolean;
@@ -207,7 +203,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return 'default';
   });
 
-  const [hapticsEnabled, setHapticsEnabledState] = useState<boolean>(() => getHapticsEnabled());
   const [reducedMotion, setReducedMotionState] = useState<boolean>(() => {
     try {
       return localStorage.getItem(MOTION_KEY) === 'reduced';
@@ -359,11 +354,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     } catch {
       // ignore
     }
-  }, []);
-
-  const setHapticsEnabled = useCallback((enabled: boolean) => {
-    setHapticsEnabledState(enabled);
-    setHapticsEnabledStorage(enabled);
   }, []);
 
   const setReducedMotion = useCallback((reduced: boolean) => {
@@ -970,8 +960,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     toggleTheme,
     palette,
     setPalette,
-    hapticsEnabled,
-    setHapticsEnabled,
     reducedMotion,
     setReducedMotion,
     glassEnabled,

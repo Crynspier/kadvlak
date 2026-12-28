@@ -164,8 +164,8 @@ export function AboutPage() {
               <li>
                 <strong className="text-[var(--fg)]">Pristupačnost i lokalne postavke:</strong>{' '}
                 u izborniku Postavki dostupne su teme boja, prilagođena paleta za daltonizam
-                (Okabe-Ito), visoki kontrast, veći tekst te isključivanje animacija, blur efekta i
-                vibracije — sve spremljeno isključivo lokalno bez korisničkog računa.
+                (Okabe-Ito), visoki kontrast, veći tekst te isključivanje animacija i blur efekta —
+                sve spremljeno isključivo lokalno bez korisničkog računa.
               </li>
             </>
           ) : (
@@ -203,7 +203,7 @@ export function AboutPage() {
               <li>
                 <strong className="text-[var(--fg)]">Accessibility &amp; local preferences:</strong>{' '}
                 Settings includes theme palettes, an Okabe-Ito colorblind-safe mode, high contrast,
-                larger text, and toggles for animations, glass blur, and haptics — all stored
+                larger text, and toggles for animations and glass blur — all stored
                 locally with no account required.
               </li>
             </>

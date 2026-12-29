@@ -995,12 +995,10 @@ export function StatusPage() {
                     const isExpanded = expandedAlertIds.has(alert.id);
                     const allowedTrainSet = new Set(alert.trainNumbers);
                     const nowMs = Date.now();
-                    const renderLinkedBullet = (rawText: string) => {
-                      const text = formatNoticeDisplayText(rawText);
-                      const roles =
-                        allowedTrainSet.size > 0
-                          ? classifyBulletTrainRoles(text, alert.trainNumbers)
-                          : new Map<string, InlineTrainRole>();
+                    const renderInlineTokens = (
+                      text: string,
+                      roles: Map<string, InlineTrainRole>,
+                    ) => {
                       const tokenRe =
                         /\(\d{2}:\d{2}[–-]\d{2}:\d{2}\)|\b([01]?\d|2[0-3]):([0-5]\d)\b|(?<![\d.:])\b(\d{3,5})\b(?![\d:]|\.\d)/g;
                       const parts: Array<
@@ -1061,6 +1059,40 @@ export function StatusPage() {
                       );
                     };
 
+                    const renderLinkedBullet = (rawText: string) => {
+                      const text = formatNoticeDisplayText(rawText);
+                      const roles =
+                        allowedTrainSet.size > 0
+                          ? classifyBulletTrainRoles(text, alert.trainNumbers)
+                          : new Map<string, InlineTrainRole>();
+
+                      // Split "Intro ending with ':' + train schedule entries" so each train sits cleanly on its own line
+                      const colonListMatch = text.match(
+                        /^([^:]{16,220}:)\s+((?:vlak\s+)?\d{3,5}\s+[A-ZČĆŽŠĐ].*)$/,
+                      );
+                      if (colonListMatch) {
+                        const introPart = colonListMatch[1];
+                        const entries = colonListMatch[2]
+                          .split(/\s*;\s*/)
+                          .map((s) => s.trim())
+                          .filter(Boolean);
+                        if (entries.length > 0) {
+                          return (
+                            <>
+                              <span>{renderInlineTokens(introPart, roles)}</span>
+                              <div className="mt-1 pl-2.5 border-l-2 border-[var(--border)] flex flex-col gap-0.5">
+                                {entries.map((entry, idx) => (
+                                  <div key={idx}>{renderInlineTokens(entry, roles)}</div>
+                                ))}
+                              </div>
+                            </>
+                          );
+                        }
+                      }
+
+                      return renderInlineTokens(text, roles);
+                    };
+
                     if (alert.category === 'daily') {
                       const enriched = changes.map((raw, origIdx) => {
                         const key = computeDailyItemKey(raw);
@@ -1103,8 +1135,15 @@ export function StatusPage() {
                       const breakingPast = enriched
                         .filter((c) => c.scope === 'breaking' && c.isPast)
                         .sort((a, b) => b.firstSeenMs - a.firstSeenMs || a.origIdx - b.origIdx);
-                      const todayActive = enriched.filter((c) => c.scope === 'today' && !c.isPast);
-                      const todayPast = enriched.filter((c) => c.scope === 'today' && c.isPast);
+                      const todayActive = enriched.filter(
+                        (c) => c.scope === 'today' && !c.isPast && !c.isFutureBullet,
+                      );
+                      const upcomingItems = enriched.filter(
+                        (c) => c.scope === 'today' && c.isFutureBullet,
+                      );
+                      const todayPast = enriched.filter(
+                        (c) => c.scope === 'today' && c.isPast && !c.isFutureBullet,
+                      );
                       const allPast = [...breakingPast, ...todayPast];
                       const recurringItems = enriched.filter((c) => c.scope === 'recurring');
                       const stationInfoItems = enriched.filter((c) => c.scope === 'station_info');
@@ -1124,7 +1163,7 @@ export function StatusPage() {
                         primaryOrdered.length - visiblePrimary.length,
                       );
                       const autoOpenRecurring =
-                        primaryOrdered.length === 0 ||
+                        (primaryOrdered.length === 0 && upcomingItems.length === 0) ||
                         query.trim().length > 0 ||
                         filter === 'mine';
 
@@ -1135,7 +1174,7 @@ export function StatusPage() {
                               {lang === 'hr' ? 'Izvanredno' : 'Breaking'}
                             </span>
                           )}
-                          {item.isFresh && item.addedHHMM && (
+                          {item.isFresh && item.addedHHMM && !item.isFutureBullet && (
                             <span className="mr-1.5 inline-block align-baseline mono text-[10px] font-semibold px-1.5 py-0 rounded bg-[var(--accent-soft)] border border-[var(--accent-border)] text-[var(--accent-text)]">
                               {lang === 'hr' ? `Novo · ${item.addedHHMM}` : `New · ${item.addedHHMM}`}
                             </span>
@@ -1162,7 +1201,20 @@ export function StatusPage() {
                         <div className="flex flex-col gap-2.5">
                           {visiblePrimary.length > 0 && (
                             <div className="flex flex-col gap-1.5">
-                              {recurringItems.length > 0 && (
+                              {upcomingItems.length > 0 && (
+                            <div className="flex flex-col gap-1.5">
+                              <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--fg-subtle)]">
+                                {lang === 'hr' ? 'Najavljeno (idući dani)' : 'Upcoming (next days)'}
+                              </div>
+                              <ul className="m-0 pl-5 flex flex-col gap-1.5 text-xs sm:text-sm text-[var(--fg-muted)] leading-relaxed">
+                                {upcomingItems.map((item) => (
+                                  <li key={item.origIdx}>{renderLinkedBullet(item.raw)}</li>
+                                ))}
+                              </ul>
+                            </div>
+                          )}
+
+                          {recurringItems.length > 0 && (
                                 <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--fg-subtle)]">
                                   {breakingActive.length > 0 || breakingPast.length > 0
                                     ? lang === 'hr'
@@ -1221,6 +1273,19 @@ export function StatusPage() {
                                   )}
                                 </div>
                               )}
+                            </div>
+                          )}
+
+                          {upcomingItems.length > 0 && (
+                            <div className="flex flex-col gap-1.5">
+                              <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--fg-subtle)]">
+                                {lang === 'hr' ? 'Najavljeno (idući dani)' : 'Upcoming (next days)'}
+                              </div>
+                              <ul className="m-0 pl-5 flex flex-col gap-1.5 text-xs sm:text-sm text-[var(--fg-muted)] leading-relaxed">
+                                {upcomingItems.map((item) => (
+                                  <li key={item.origIdx}>{renderLinkedBullet(item.raw)}</li>
+                                ))}
+                              </ul>
                             </div>
                           )}
 

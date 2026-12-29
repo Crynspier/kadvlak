@@ -248,6 +248,115 @@ function parseTimeWindowMinutes(timeWindow: string | null | undefined): [number,
   return [start, end];
 }
 
+function dailyBulletAppliesToDate(
+  raw: string,
+  queryMonth: number,
+  queryDay: number,
+  weekdayBit: number,
+): boolean {
+  const norm = normalizeCroatianText(raw);
+  if (!norm) return false;
+  const queryMD = toMonthDayNum(queryMonth, queryDay);
+  const monthStem = HR_MONTH_STEMS[queryMonth - 1];
+
+  // 1. Explicit date mention: "Dana 29. prosinca" or "29.12." or "U dane 24., 28., 29., 30. i 31.12."
+  if (monthStem) {
+    const explicitNamedRe = new RegExp(`\\b${queryDay}\\s+${monthStem}[a-z]*\\b`);
+    if (explicitNamedRe.test(norm)) return true;
+  }
+  const explicitNumRe = new RegExp(`(?<!\\d)0?${queryDay}\\s*\\.\\s*0?${queryMonth}\\b`);
+  if (explicitNumRe.test(raw)) return true;
+  const listDatesMatch = raw.match(/\bu\s+dane\s+([^.;]+)/i);
+  if (listDatesMatch) {
+    const segmentRe = new RegExp(`\\b0?${queryDay}\\.(?:\\s*,|\\s+i|\\s*0?${queryMonth}\\.)`);
+    if (segmentRe.test(listDatesMatch[1])) return true;
+  }
+
+  // 2. Multi-day range inside bullet (e.g. "Od 14 do 31. prosinca, izuzev vikenda i blagdana")
+  const subRanges = extractExplicitSubRanges(norm);
+  if (subRanges.length > 0) {
+    const excludedWeekend =
+      /\b(?:izuzev\s+vikenda|osim\s+subot|od\s+ponedjeljka\s+do\s+petka)\b/.test(norm) &&
+      (weekdayBit === 5 || weekdayBit === 6);
+    if (
+      !excludedWeekend &&
+      subRanges.some(([s, e]) =>
+        s <= e ? queryMD >= s && queryMD <= e : queryMD >= s || queryMD <= e,
+      )
+    ) {
+      return true;
+    }
+  }
+
+  // 3. Standing weekday replacement bus ("od ponedjeljka do petka") on Mon-Fri
+  if (/\bod\s+ponedjeljka\s+do\s+petka\b/.test(norm) && weekdayBit < 5) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * Checks whether any bullet inside a HŽPP daily digest explicitly covers `queryDate`
+ * (e.g. HŽPP adds "Dana 29. prosinca..." at 16:45 on Dec 28 and keeps the heading as
+ * "Dnevne obavijesti za 28. prosinca 2026." until ~06:00 AM on Dec 29, alongside
+ * standing "od ponedjeljka do petka" / multi-day buses).
+ */
+function dailyBulletsCoverDate(
+  alert: ServiceAlert,
+  _queryYear: number,
+  queryMonth: number,
+  queryDay: number,
+  weekdayBit: number,
+): boolean {
+  const bullets =
+    alert.changes && alert.changes.length > 0
+      ? alert.changes
+      : alert.summary
+        ? [alert.summary]
+        : [];
+  return bullets.some((raw) => dailyBulletAppliesToDate(raw, queryMonth, queryDay, weekdayBit));
+}
+
+/**
+ * When a daily notice carries yesterday's heading overnight (`dateStr` != heading date),
+ * narrows `changes` to ONLY the bullets that explicitly cover `dateStr` so undated
+ * cancellations from yesterday (e.g. 2313 on Dec 28) never leak onto today (Dec 29).
+ */
+function scopeDailyAlertToDate(alert: ServiceAlert, dateStr: string): ServiceAlert | null {
+  if (alert.category !== 'daily') return alert;
+  const [yStr, mStr, dStr] = dateStr.split('-');
+  const queryMonth = Number.parseInt(mStr, 10);
+  const queryDay = Number.parseInt(dStr, 10);
+  if (Number.isNaN(Number.parseInt(yStr, 10)) || Number.isNaN(queryMonth) || Number.isNaN(queryDay)) {
+    return alert;
+  }
+  const normTitle = normalizeCroatianText(alert.title);
+  const dm = normTitle.match(/za\s+(\d{1,2})\s+([a-z]+)/);
+  if (!dm) return alert;
+  const day = Number.parseInt(dm[1], 10);
+  const mIdx = HR_MONTH_STEMS.findIndex((stem) => dm[2].startsWith(stem));
+  if (mIdx < 0 || (mIdx + 1 === queryMonth && day === queryDay)) {
+    return alert;
+  }
+  const { weekdayBit } = parseDateStr(dateStr);
+  const bullets =
+    alert.changes && alert.changes.length > 0
+      ? alert.changes
+      : alert.summary
+        ? [alert.summary]
+        : [];
+  const validBullets = bullets.filter((b) =>
+    dailyBulletAppliesToDate(b, queryMonth, queryDay, weekdayBit),
+  );
+  if (validBullets.length === 0) return null;
+  return {
+    ...alert,
+    changes: validBullets,
+    summary: validBullets[0],
+  };
+}
+
 /**
  * Checks whether an HŽPP alert applies on a specific date (`YYYY-MM-DD`) and optional time interval.
  */
@@ -267,15 +376,30 @@ export function isAlertActiveOnDateAndTime(
   const queryMD = toMonthDayNum(queryMonth, queryDay);
   const queryYMD = toYmdNum(queryYear, queryMonth, queryDay);
 
-  // 1. Daily notices ("Dnevne obavijesti za 4. prosinca 2026.") apply to their date
+  // 1. Daily notices ("Dnevne obavijesti za 4. prosinca 2026.") apply to their date,
+  // PLUS +/- 1 day overnight carryover when HŽPP already added tomorrow's bullets ("Dana 29. prosinca...")
+  // or standing Mon-Fri buses and hasn't renamed the heading yet between 00:00 and ~06:00.
   if (alert.category === 'daily') {
     const normTitle = normalizeCroatianText(alert.title);
-    const dm = normTitle.match(/za\s+(\d{1,2})\s+([a-z]+)/);
+    const dm = normTitle.match(/za\s+(\d{1,2})\s+([a-z]+)(?:\s+(\d{4}))?/);
     if (dm) {
       const day = Number.parseInt(dm[1], 10);
       const mIdx = HR_MONTH_STEMS.findIndex((stem) => dm[2].startsWith(stem));
       if (mIdx >= 0 && (mIdx + 1 !== queryMonth || day !== queryDay)) {
-        return false;
+        const year = dm[3]
+          ? Number.parseInt(dm[3], 10)
+          : inferYearNearRef(mIdx + 1, day, queryYear, queryMonth, queryDay);
+        const diffDays = Math.round(
+          (Date.UTC(queryYear, queryMonth - 1, queryDay) - Date.UTC(year, mIdx, day)) / 86_400_000,
+        );
+        if (
+          Math.abs(diffDays) <= 1 &&
+          dailyBulletsCoverDate(alert, queryYear, queryMonth, queryDay, weekdayBit)
+        ) {
+          // Valid overnight carry-over (e.g. 00:00-06:00 before HŽPP renames the heading)
+        } else {
+          return false;
+        }
       }
     }
   }
@@ -353,6 +477,8 @@ export function isAlertExpiredOnDate(alert: ServiceAlert, todayDateStr: string):
   const queryYMD = toYmdNum(queryYear, queryMonth, queryDay);
 
   // 1. Past daily notices ("Dnevne obavijesti za 8. prosinca 2026.")
+  // Keep yesterday's daily notice alive overnight (00:00-06:00) if its bullets already cover today
+  // (e.g. "Dana 29. prosinca..." or standing Mon-Fri buses) while HŽPP hasn't renamed the heading yet.
   if (alert.category === 'daily') {
     const normTitle = normalizeCroatianText(alert.title);
     const dm = normTitle.match(/za\s+(\d{1,2})\s+([a-z]+)(?:\s+(\d{4}))?/);
@@ -363,7 +489,18 @@ export function isAlertExpiredOnDate(alert: ServiceAlert, todayDateStr: string):
         const year = dm[3]
           ? Number.parseInt(dm[3], 10)
           : inferYearNearRef(mIdx + 1, day, queryYear, queryMonth, queryDay);
-        return queryYMD > toYmdNum(year, mIdx + 1, day);
+        const titleYMD = toYmdNum(year, mIdx + 1, day);
+        if (queryYMD <= titleYMD) return false;
+        const diffDays = Math.round(
+          (Date.UTC(queryYear, queryMonth - 1, queryDay) - Date.UTC(year, mIdx, day)) / 86_400_000,
+        );
+        if (diffDays === 1) {
+          const { weekdayBit } = parseDateStr(todayDateStr);
+          if (dailyBulletsCoverDate(alert, queryYear, queryMonth, queryDay, weekdayBit)) {
+            return false;
+          }
+        }
+        return true;
       }
     }
     return false;
@@ -428,13 +565,22 @@ export function matchAlertsForTripOnDate(
   );
   const matched: ServiceAlert[] = [];
 
-  for (const alert of alerts) {
-    if (dateStr && !isAlertActiveOnDateAndTime(alert, dateStr, depMin, arrMin)) {
+  for (const rawAlert of alerts) {
+    if (dateStr && !isAlertActiveOnDateAndTime(rawAlert, dateStr, depMin, arrMin)) {
       continue;
     }
+    const alert = dateStr ? scopeDailyAlertToDate(rawAlert, dateStr) : rawAlert;
+    if (!alert) continue;
 
-    // Explicit train number match
+    // Explicit train number match (for overnight-scoped daily alerts, ensure train is in the scoped bullets)
     if (alert.trainNumbers.includes(trip.n)) {
+      if (alert !== rawAlert && alert.changes) {
+        const esc = trip.n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const tnRe = new RegExp(`(?<!\\d)${esc}(?!\\d)`);
+        if (!alert.changes.some((b) => tnRe.test(b))) {
+          continue;
+        }
+      }
       matched.push(alert);
       continue;
     }
@@ -1258,10 +1404,12 @@ export function getTrainCancellationInfo(
 ): TrainCancellationInfo | null {
   const tn = trainNumber.trim();
   if (!tn || alerts.length === 0) return null;
-  for (const alert of alerts) {
-    if (!alert.trainNumbers.includes(tn)) continue;
-    if (isAlertExpiredOnDate(alert, dateStr)) continue;
-    if (!isAlertActiveOnDateAndTime(alert, dateStr)) continue;
+  for (const rawAlert of alerts) {
+    if (!rawAlert.trainNumbers.includes(tn)) continue;
+    if (isAlertExpiredOnDate(rawAlert, dateStr)) continue;
+    if (!isAlertActiveOnDateAndTime(rawAlert, dateStr)) continue;
+    const alert = scopeDailyAlertToDate(rawAlert, dateStr);
+    if (!alert) continue;
     const insights = extractAlertTrainInsights(alert);
     const chip = insights.chips.find(
       (c) =>

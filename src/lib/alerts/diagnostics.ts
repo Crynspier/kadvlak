@@ -163,7 +163,14 @@ export function inspectAlertParseDiagnostics(
     // 1b. Flag suspicious dropped non-footer paragraphs that actually contained disruption text or train numbers
     if (audit && audit.droppedParagraphs.length > 0) {
       for (const drop of audit.droppedParagraphs) {
-        if (drop.reason === 'footer' || drop.reason === 'section_header') continue;
+        if (
+          drop.reason === 'footer' ||
+          drop.reason === 'section_header' ||
+          drop.reason === 'bus_stops_section' ||
+          drop.reason === 'boilerplate'
+        ) {
+          continue;
+        }
         const hasDisruptionWord = DISRUPTION_HINT_RE.test(drop.text);
         const hasTrainNum = /(?<![\d.:])\b\d{3,5}\b(?![\d:]|\.\d)/.test(
           drop.text.replace(/\b20\d{2}\b/g, ''),

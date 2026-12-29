@@ -981,6 +981,7 @@ export async function enrichAlertsWithCorridorsAndRoads(
     if (alert.category !== 'daily' || !alert.isReplacementBus) continue;
     const items = alert.changes && alert.changes.length > 0 ? alert.changes : [alert.summary];
     const subRoutes: DailyBusSubRoute[] = [];
+    const seenSubRouteKeys = new Set<string>();
 
     for (const item of items) {
       const busSubEntries = extractDailyBusSubEntries(item, validTrainSet);
@@ -997,6 +998,9 @@ export async function enrichAlertsWithCorridorsAndRoads(
         const stopNames = stopIndices.map((idx) => bundle.stops[idx].name);
         const firstId = stopIds[0];
         const lastId = stopIds[stopIds.length - 1];
+        const dedupKey = `${firstId}|${lastId}|${[...foundTrains].sort().join(',')}`;
+        if (seenSubRouteKeys.has(dedupKey)) continue;
+        seenSubRouteKeys.add(dedupKey);
         const pairKey = firstId < lastId ? `${firstId}|${lastId}` : `${lastId}|${firstId}`;
 
         let busGeom: BusRouteCacheEntry | null | undefined;

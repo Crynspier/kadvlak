@@ -1112,4 +1112,49 @@ describe('semantic Croatian daily-notice train classification', () => {
       }
     }
   });
+
+  it('keeps overnight daily notices alive past midnight when bullets cover today and prevents works bus-stop leaks into changes', () => {
+    const overnightDaily: ServiceAlert = {
+      id: 'hzpp-daily-overnight',
+      category: 'daily',
+      title: 'Dnevne obavijesti za 28. prosinca 2026.',
+      summary:
+        'Dana 29. prosinca, zbog tehničkih poteškoća, putnici vlaka bit će prevezeni autobusom: 2330 Bjelovar 03:55 – Gradec stajalište 04:34',
+      changes: [
+        'Dana 29. prosinca, zbog tehničkih poteškoća, putnici vlaka bit će prevezeni autobusom: 2330 Bjelovar 03:55 – Gradec stajalište 04:34',
+        'Zamjenski autobus: umjesto vlaka 2251 Križevci 05:15 – Koprivnica 05:51 od ponedjeljka do petka, osim blagdana.',
+      ],
+      corridor: null,
+      isReplacementBus: true,
+      trainNumbers: ['2330', '2251'],
+      stopNames: [],
+      delayMinutes: null,
+      validFrom: null,
+      validTo: null,
+      sourceUrl: 'https://www.hzpp.hr/hr/informacije?type=info',
+      lastSeenAt: '2026-12-29T00:30:00Z',
+    };
+    // At 01:30 on Dec 29 (before HŽPP renames the heading), the notice MUST stay alive and active
+    expect(isAlertExpiredOnDate(overnightDaily, '2026-12-29')).toBe(false);
+    expect(isAlertActiveOnDateAndTime(overnightDaily, '2026-12-29')).toBe(true);
+    // Two days later (Dec 30) a stale Dec 28 heading IS expired
+    expect(isAlertExpiredOnDate(overnightDaily, '2026-12-30')).toBe(true);
+
+    // Works notice: "Mjesta zaustavljanja autobusa" stops go into busStopLocations, NOT changes or dropped_content
+    const worksHtml = `
+      <h2>Radovi na pruzi</h2>
+      <h3>Novska - Sunja (11. - 29.1.)</h3>
+      <p>Zbog radova pruga je zatvorena od 9.00 do 16.00 sati, umjesto vlakova voze autobusi.</p>
+      <p>Mjesta zaustavljanja autobusa:</p>
+      <p>kolodvor NOVSKA – ispred kolodvorske zgrade</p>
+      <p>kolodvor SUNJA – kod kolodvorske zgrade</p>
+      <p>Ispričavamo se putnicima zbog znatnih kašnjenja.</p>
+    `;
+    const { alerts, audits } = parseHzppInfoHtmlWithAudit(worksHtml);
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0].busStopLocations?.length).toBeGreaterThanOrEqual(2);
+    expect(alerts[0].changes?.some((c) => /kolodvor SUNJA/i.test(c))).toBe(false);
+    const diags = inspectAlertParseDiagnostics(alerts, null, undefined, audits);
+    expect(diags.some((d) => d.kind === 'dropped_content')).toBe(false);
+  });
 });

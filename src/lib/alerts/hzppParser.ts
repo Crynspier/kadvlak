@@ -207,7 +207,13 @@ function cleanNoticeLine(raw: string): string {
 
 export interface HzppDroppedParagraph {
   text: string;
-  reason: 'footer' | 'boilerplate' | 'too_short' | 'truncated_limit' | 'section_header';
+  reason:
+    | 'footer'
+    | 'boilerplate'
+    | 'too_short'
+    | 'truncated_limit'
+    | 'section_header'
+    | 'bus_stops_section';
 }
 
 export interface HzppAlertParseAudit {
@@ -247,16 +253,19 @@ function buildStructuredChangesWithAudit(
 
     for (let pi = 0; pi < paragraphs.length; pi++) {
       const p = paragraphs[pi];
+      if (/^mjesta\s+zaustavljanja\s+autobusa/i.test(p)) {
+        flushWorksGroup();
+        for (let k = pi; k < paragraphs.length; k++) {
+          dropped.push({ text: paragraphs[k].slice(0, 260), reason: 'bus_stops_section' });
+        }
+        break;
+      }
       if (
-        /^(?:mjesta\s+zaustavljanja\s+autobusa|hž\s+putnički|o\s+nama|pravila\s+privatnosti|međunarodni\s+promet)/i.test(
-          p,
-        ) ||
+        /^(?:hž\s+putnički|o\s+nama|pravila\s+privatnosti|međunarodni\s+promet)/i.test(p) ||
         /060\s*333\s*444|informacije@hzpp\.hr/i.test(p)
       ) {
         flushWorksGroup();
-        dropped.push({ text: p.slice(0, 260), reason: 'footer' });
-        if (/^mjesta\s+zaustavljanja\s+autobusa/i.test(p)) continue;
-        for (let k = pi + 1; k < paragraphs.length; k++) {
+        for (let k = pi; k < paragraphs.length; k++) {
           dropped.push({ text: paragraphs[k].slice(0, 260), reason: 'footer' });
         }
         break;

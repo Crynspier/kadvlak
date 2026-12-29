@@ -252,7 +252,7 @@ function parseTimeWindowMinutes(timeWindow: string | null | undefined): [number,
  * Extracts an explicit single calendar date from bullets prefixed with "Dana 31. prosinca..."
  * (e.g. when HŽPP announces Dec 31 buses two days early inside Dec 29's daily digest).
  */
-function extractExplicitBulletStartDateMD(raw: string): number | null {
+export function extractExplicitBulletStartDateMD(raw: string): number | null {
   const norm = normalizeCroatianText(raw);
   const m = norm.match(/^dana\s+(\d{1,2})\s+([a-z]+)/);
   if (!m) return null;
@@ -976,8 +976,9 @@ function parseBulletSubEntry(
   }
 
   // 1a. Explicit passenger handover onto another train ("Putnici vlakova 984 i 2208 nastavit će putovanje vlakom 986...")
+  // Skip when the bullet intro/body describes a replacement bus + onward train transfer ("bus_to_train" below!).
   const handoverMatch = entry.match(PASSENGER_HANDOVER_RE);
-  if (handoverMatch && !BUS_KEYWORD_RE.test(handoverMatch[0])) {
+  if (!introIsBus && handoverMatch && !BUS_KEYWORD_RE.test(entry)) {
     const sources = extractCandidateTrainNums(handoverMatch[1], allowed);
     const targets = extractCandidateTrainNums(handoverMatch[2], allowed).filter(
       (n) => !sources.includes(n),

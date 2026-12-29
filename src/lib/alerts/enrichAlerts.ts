@@ -981,7 +981,7 @@ export async function enrichAlertsWithCorridorsAndRoads(
     if (alert.category !== 'daily' || !alert.isReplacementBus) continue;
     const items = alert.changes && alert.changes.length > 0 ? alert.changes : [alert.summary];
     const subRoutes: DailyBusSubRoute[] = [];
-    const seenSubRouteKeys = new Set<string>();
+    const subRouteByPairKey = new Map<string, DailyBusSubRoute>();
 
     for (const item of items) {
       const busSubEntries = extractDailyBusSubEntries(item, validTrainSet);
@@ -998,10 +998,19 @@ export async function enrichAlertsWithCorridorsAndRoads(
         const stopNames = stopIndices.map((idx) => bundle.stops[idx].name);
         const firstId = stopIds[0];
         const lastId = stopIds[stopIds.length - 1];
-        const dedupKey = `${firstId}|${lastId}|${[...foundTrains].sort().join(',')}`;
-        if (seenSubRouteKeys.has(dedupKey)) continue;
-        seenSubRouteKeys.add(dedupKey);
         const pairKey = firstId < lastId ? `${firstId}|${lastId}` : `${lastId}|${firstId}`;
+
+        // Merge trains sharing the exact same daily bus corridor (e.g. 4802-4807 Rijeka <-> Permani)
+        // into one clean corridor entry instead of 6 duplicate buttons on the map picker!
+        const existingSub = subRouteByPairKey.get(pairKey);
+        if (existingSub) {
+          for (const tn of foundTrains) {
+            if (!existingSub.trainNumbers.includes(tn)) {
+              existingSub.trainNumbers.push(tn);
+            }
+          }
+          continue;
+        }
 
         let busGeom: BusRouteCacheEntry | null | undefined;
         const reused = byEndpointPair.get(pairKey);
@@ -1025,8 +1034,8 @@ export async function enrichAlertsWithCorridorsAndRoads(
         }
 
         if (busGeom && busGeom.coords.length >= 2) {
-          subRoutes.push({
-            trainNumbers: foundTrains,
+          const created: DailyBusSubRoute = {
+            trainNumbers: [...foundTrains],
             corridorStopIds: stopIds,
             corridorStopNames: stopNames,
             busRouteCoords: busGeom.coords,
@@ -1035,7 +1044,9 @@ export async function enrichAlertsWithCorridorsAndRoads(
               : {}),
             busDistanceKm: busGeom.distanceKm,
             busDurationMin: busGeom.durationMin,
-          });
+          };
+          subRoutes.push(created);
+          subRouteByPairKey.set(pairKey, created);
           busRoutesResolved++;
         }
       }

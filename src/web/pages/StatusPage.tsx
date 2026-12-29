@@ -17,6 +17,7 @@ import { formatRelativeMinutes } from '../../lib/i18n';
 import {
   classifyBulletTrainRoles,
   extractAlertTrainInsights,
+  extractExplicitBulletStartDateMD,
   isAlertExpiredOnDate,
   isAlertUpcomingOnDate,
   isDailyBulletFinished,
@@ -1065,6 +1066,15 @@ export function StatusPage() {
                         const key = computeDailyItemKey(raw);
                         const meta = alert.itemMeta?.[key];
                         const scope = meta?.scope ?? classifyDailyNoticeScope(raw);
+                        const explicitBulletMD = extractExplicitBulletStartDateMD(raw);
+                        const [, todayMoStr, todayDayStr] = clock.dateStr.split('-');
+                        const todayMD =
+                          Number.parseInt(todayMoStr, 10) * 100 +
+                          Number.parseInt(todayDayStr, 10);
+                        const isFutureBullet =
+                          explicitBulletMD !== null &&
+                          !Number.isNaN(todayMD) &&
+                          explicitBulletMD !== todayMD;
                         const isPast =
                           scope !== 'recurring' &&
                           scope !== 'station_info' &&
@@ -1078,6 +1088,7 @@ export function StatusPage() {
                           raw,
                           origIdx,
                           scope,
+                          isFutureBullet,
                           isPast,
                           isFresh,
                           addedHHMM,
@@ -1132,6 +1143,11 @@ export function StatusPage() {
                           {!item.isFresh && item.addedHHMM && item.scope === 'breaking' && (
                             <span className="mr-1.5 inline-block align-baseline mono text-[10px] font-medium px-1 py-0 rounded border border-[var(--border)] text-[var(--fg-subtle)]">
                               {item.addedHHMM}
+                            </span>
+                          )}
+                          {item.isFutureBullet && (
+                            <span className="mr-1.5 inline-block align-baseline text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0 rounded border border-[var(--border-strong)] bg-[var(--surface-subtle)] text-[var(--fg-muted)]">
+                              {lang === 'hr' ? 'Najavljeno' : 'Upcoming'}
                             </span>
                           )}
                           {item.isPast && (

@@ -15,6 +15,11 @@ import {
   Wind,
   X,
 } from 'lucide-react';
+import {
+  CVD_MODES,
+  getPunctualityPalette,
+  type CvdMode,
+} from '../../lib/transit/punctuality';
 import { useApp, type ThemeMode, type ThemePalette } from '../context/AppContext';
 
 interface SettingsModalProps {
@@ -74,6 +79,62 @@ const PALETTES: Array<{
   },
 ];
 
+const CVD_OPTIONS: Array<{
+  id: CvdMode;
+  shortHr: string;
+  shortEn: string;
+  labelHr: string;
+  labelEn: string;
+  descHr: string;
+  descEn: string;
+}> = [
+  {
+    id: 'off',
+    shortHr: 'Off',
+    shortEn: 'Off',
+    labelHr: 'Isključeno',
+    labelEn: 'Off',
+    descHr: 'Standardna skala (zelena · narančasta · crvena).',
+    descEn: 'Standard scale (green · orange · red).',
+  },
+  {
+    id: 'deuteranopia',
+    shortHr: 'Deut.',
+    shortEn: 'Deut.',
+    labelHr: 'Deuteranopija',
+    labelEn: 'Deuteranopia',
+    descHr: 'Sljepoća na zelenu · plava, zlatna i magenta (Okabe-Ito).',
+    descEn: 'Green-blind · blue, gold, and magenta (Okabe-Ito).',
+  },
+  {
+    id: 'protanopia',
+    shortHr: 'Prot.',
+    shortEn: 'Prot.',
+    labelHr: 'Protanopija',
+    labelEn: 'Protanopia',
+    descHr: 'Sljepoća na crvenu · svijetla cijan, žuta i ljubičasta.',
+    descEn: 'Red-blind · high-luminance cyan, yellow, and violet.',
+  },
+  {
+    id: 'tritanopia',
+    shortHr: 'Trit.',
+    shortEn: 'Trit.',
+    labelHr: 'Tritanopija',
+    labelEn: 'Tritanopia',
+    descHr: 'Sljepoća na plavu i žutu · tirkizna i koraljno-crvena.',
+    descEn: 'Blue-yellow blind · teal-cyan and coral-crimson.',
+  },
+  {
+    id: 'achromatopsia',
+    shortHr: 'Mono',
+    shortEn: 'Mono',
+    labelHr: 'Akromatopsija',
+    labelEn: 'Achromatopsia',
+    descHr: 'Potpuna sljepoća na boje · čisti monokromatski kontrast.',
+    descEn: 'Full color blindness · stepped monochrome luminance.',
+  },
+];
+
 export function SettingsModal({ open, onClose }: SettingsModalProps) {
   const {
     lang,
@@ -87,8 +148,8 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
     setReducedMotion,
     glassEnabled,
     setGlassEnabled,
-    colorblindMode,
-    setColorblindMode,
+    cvdMode,
+    setCvdMode,
     highContrast,
     setHighContrast,
     largeText,
@@ -323,22 +384,101 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
             </div>
           </section>
 
-          {/* 4. Accessibility (Colorblind, High Contrast, Large Text) */}
+          {/* 4. Accessibility (Color Vision Slider, High Contrast, Large Text) */}
           <section className="flex flex-col gap-2">
             <span className="text-xs font-semibold text-[var(--fg-muted)]">
               {isHr ? 'Pristupačnost i čitljivost' : 'Accessibility & readability'}
             </span>
             <div className="flex flex-col gap-2">
-              {renderToggleRow({
-                id: 'colorblind',
-                icon: Eye,
-                title: isHr ? 'Prilagođene boje (daltonizam)' : 'Colorblind-safe palette',
-                desc: isHr
-                  ? 'Okabe-Ito skala (plava / zlatna / magenta) na karti, kašnjenjima i presjedanjima.'
-                  : 'Okabe-Ito scale (blue / gold / magenta) for map pins, delays, and transfer gauges.',
-                checked: colorblindMode,
-                onToggle: () => setColorblindMode(!colorblindMode),
-              })}
+              {(() => {
+                const cvdIdx = Math.max(0, CVD_MODES.indexOf(cvdMode));
+                const activeCvd = CVD_OPTIONS[cvdIdx] ?? CVD_OPTIONS[0];
+                const previewPal = getPunctualityPalette(theme === 'dark', cvdMode);
+                return (
+                  <div className="p-3 rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--bg)]/60 flex flex-col gap-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <Eye
+                          size={15}
+                          strokeWidth={1.85}
+                          className="text-[var(--fg-muted)] shrink-0"
+                          aria-hidden="true"
+                        />
+                        <label
+                          htmlFor="cvd-mode-slider"
+                          className="text-xs font-semibold text-[var(--fg)] truncate"
+                        >
+                          {isHr ? 'Prilagodba boja' : 'Color vision'}
+                        </label>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className="inline-flex items-center gap-1" aria-hidden="true">
+                          <span
+                            className="w-2.5 h-2.5 rounded-full border border-[var(--border-strong)]"
+                            style={{ backgroundColor: previewPal.on_time }}
+                          />
+                          <span
+                            className="w-2.5 h-2.5 rounded-full border border-[var(--border-strong)]"
+                            style={{ backgroundColor: previewPal.bus }}
+                          />
+                          <span
+                            className="w-2.5 h-2.5 rounded-full border border-[var(--border-strong)]"
+                            style={{ backgroundColor: previewPal.severe_delay }}
+                          />
+                        </span>
+                        <span className="text-[11px] font-semibold text-[var(--accent-text)]">
+                          {isHr ? activeCvd.labelHr : activeCvd.labelEn}
+                        </span>
+                      </div>
+                    </div>
+
+                    <input
+                      id="cvd-mode-slider"
+                      type="range"
+                      min={0}
+                      max={CVD_MODES.length - 1}
+                      step={1}
+                      value={cvdIdx}
+                      aria-valuetext={isHr ? activeCvd.labelHr : activeCvd.labelEn}
+                      onChange={(e) => {
+                        const next = CVD_MODES[Number(e.target.value)] ?? 'off';
+                        setCvdMode(next);
+                      }}
+                      className="cvd-slider"
+                    />
+
+                    <div className="grid grid-cols-5 gap-1">
+                      {CVD_OPTIONS.map((opt, idx) => {
+                        const selected = idx === cvdIdx;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => setCvdMode(opt.id)}
+                            className={`text-[10px] py-0.5 rounded cursor-pointer transition-colors ${
+                              idx === 0
+                                ? 'text-left'
+                                : idx === CVD_OPTIONS.length - 1
+                                  ? 'text-right'
+                                  : 'text-center'
+                            } ${
+                              selected
+                                ? 'font-bold text-[var(--fg)]'
+                                : 'text-[var(--fg-subtle)] hover:text-[var(--fg-muted)]'
+                            }`}
+                          >
+                            {isHr ? opt.shortHr : opt.shortEn}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <p className="text-[11px] text-[var(--fg-subtle)] leading-snug m-0">
+                      {isHr ? activeCvd.descHr : activeCvd.descEn}
+                    </p>
+                  </div>
+                );
+              })()}
 
               {renderToggleRow({
                 id: 'high-contrast',

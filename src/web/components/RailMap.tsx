@@ -22,7 +22,9 @@ import type { ActiveMapTrain } from '../../lib/transit/position';
 import {
   classifyPunctuality,
   formatPunctualityText,
+  getActiveCvdMode,
   getPunctualityPalette,
+  type CvdMode,
 } from '../../lib/transit/punctuality';
 import type {
   BusBoardingPoint,
@@ -1139,13 +1141,11 @@ export function RailMap({
   };
 
   const [webglFailed, setWebglFailed] = useState(false);
-  const [cvdSafe, setCvdSafe] = useState<boolean>(() =>
-    typeof document !== 'undefined' && document.documentElement.getAttribute('data-cvd') === 'safe',
-  );
+  const [cvdMode, setCvdMode] = useState<CvdMode>(() => getActiveCvdMode());
   useEffect(() => {
     if (typeof document === 'undefined' || typeof MutationObserver === 'undefined') return;
     const obs = new MutationObserver(() => {
-      setCvdSafe(document.documentElement.getAttribute('data-cvd') === 'safe');
+      setCvdMode(getActiveCvdMode());
     });
     obs.observe(document.documentElement, { attributes: true, attributeFilter: ['data-cvd'] });
     return () => obs.disconnect();
@@ -1510,7 +1510,7 @@ export function RailMap({
       mapRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [theme, cvdSafe]);
+  }, [theme, cvdMode]);
 
   // Granular per-source GeoJSON updates: 1-second train motion ONLY touches `active-trains`
   // instead of re-uploading and re-tiling the 22,000-vertex rail network every second!
@@ -1724,7 +1724,7 @@ export function RailMap({
         )}
       </div>
       {showLegend && (() => {
-        const pal = getPunctualityPalette(theme === 'dark', cvdSafe);
+        const pal = getPunctualityPalette(theme === 'dark', cvdMode);
         const focusedTrain = selectedTrainNumber
           ? trains.find((tr) => tr.trainNumber === selectedTrainNumber) ?? null
           : null;

@@ -117,7 +117,10 @@
           if (palette !== 'default') document.documentElement.setAttribute('data-palette', palette);
           if (glass === 'off') document.documentElement.setAttribute('data-glass', 'off');
           if (motion === 'reduced') document.documentElement.setAttribute('data-motion', 'reduced');
-          if (cvd === 'safe') document.documentElement.setAttribute('data-cvd', 'safe');
+          if (cvd === 'safe') cvd = 'deuteranopia';
+          if (cvd === 'deuteranopia' || cvd === 'protanopia' || cvd === 'tritanopia' || cvd === 'achromatopsia') {
+            document.documentElement.setAttribute('data-cvd', cvd);
+          }
           if (contrast === 'high') document.documentElement.setAttribute('data-contrast', 'high');
           if (textSize === 'large') document.documentElement.setAttribute('data-text-size', 'large');
           var colors = {

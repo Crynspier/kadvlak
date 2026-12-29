@@ -227,7 +227,9 @@
   backdrop-filter: none !important;
 }
 
-/* Okabe-Ito colorblind-safe semantic status tokens (deuteranopia, protanopia & tritanopia) */
+/* Color-vision deficiency (CVD) profiles: deuteranopia, protanopia, tritanopia, achromatopsia */
+[data-cvd="deuteranopia"][data-theme="dark"],
+:root:not([data-theme="light"])[data-cvd="deuteranopia"],
 [data-cvd="safe"][data-theme="dark"],
 :root:not([data-theme="light"])[data-cvd="safe"] {
   --status-ok: #38bdf8;
@@ -238,13 +240,87 @@
   --status-danger-soft: rgba(244, 114, 182, 0.18);
 }
 
+[data-cvd="deuteranopia"][data-theme="light"],
 [data-cvd="safe"][data-theme="light"] {
   --status-ok: #0072b2;
   --status-ok-soft: rgba(0, 114, 178, 0.12);
-  --status-warn: #9a5b00;
-  --status-warn-soft: rgba(154, 91, 0, 0.13);
+  --status-warn: #b45309;
+  --status-warn-soft: rgba(180, 83, 9, 0.13);
   --status-danger: #9b2c78;
   --status-danger-soft: rgba(155, 44, 120, 0.13);
+}
+
+[data-cvd="protanopia"][data-theme="dark"],
+:root:not([data-theme="light"])[data-cvd="protanopia"] {
+  --status-ok: #56b4e9;
+  --status-ok-soft: rgba(86, 180, 233, 0.16);
+  --status-warn: #fde047;
+  --status-warn-soft: rgba(253, 224, 71, 0.16);
+  --status-danger: #f0abfc;
+  --status-danger-soft: rgba(240, 171, 252, 0.18);
+}
+
+[data-cvd="protanopia"][data-theme="light"] {
+  --status-ok: #0369a1;
+  --status-ok-soft: rgba(3, 105, 161, 0.12);
+  --status-warn: #a16207;
+  --status-warn-soft: rgba(161, 98, 7, 0.13);
+  --status-danger: #86198f;
+  --status-danger-soft: rgba(134, 25, 143, 0.13);
+}
+
+[data-cvd="tritanopia"][data-theme="dark"],
+:root:not([data-theme="light"])[data-cvd="tritanopia"] {
+  --status-ok: #2dd4bf;
+  --status-ok-soft: rgba(45, 212, 191, 0.16);
+  --status-warn: #fb923c;
+  --status-warn-soft: rgba(251, 146, 60, 0.16);
+  --status-danger: #fb7185;
+  --status-danger-soft: rgba(251, 113, 133, 0.18);
+}
+
+[data-cvd="tritanopia"][data-theme="light"] {
+  --status-ok: #0f766e;
+  --status-ok-soft: rgba(15, 118, 110, 0.12);
+  --status-warn: #c2410c;
+  --status-warn-soft: rgba(194, 65, 12, 0.13);
+  --status-danger: #be123c;
+  --status-danger-soft: rgba(190, 18, 60, 0.13);
+}
+
+[data-cvd="achromatopsia"][data-theme="dark"],
+:root:not([data-theme="light"])[data-cvd="achromatopsia"] {
+  --accent: #e4e4e7;
+  --accent-hover: #ffffff;
+  --accent-text: #ffffff;
+  --accent-fg: #09090b;
+  --accent-soft: rgba(228, 228, 231, 0.15);
+  --accent-border: rgba(228, 228, 231, 0.45);
+  --status-ok: #d4d4d8;
+  --status-ok-soft: rgba(212, 212, 216, 0.14);
+  --status-warn: #a1a1aa;
+  --status-warn-soft: rgba(161, 161, 170, 0.16);
+  --status-danger: #ffffff;
+  --status-danger-soft: rgba(255, 255, 255, 0.18);
+}
+
+[data-cvd="achromatopsia"][data-theme="light"] {
+  --accent: #18181b;
+  --accent-hover: #09090b;
+  --accent-text: #09090b;
+  --accent-fg: #ffffff;
+  --accent-soft: rgba(24, 24, 27, 0.1);
+  --accent-border: rgba(24, 24, 27, 0.36);
+  --status-ok: #52525b;
+  --status-ok-soft: rgba(82, 82, 91, 0.11);
+  --status-warn: #3f3f46;
+  --status-warn-soft: rgba(63, 63, 70, 0.12);
+  --status-danger: #09090b;
+  --status-danger-soft: rgba(9, 9, 11, 0.13);
+}
+
+[data-cvd="achromatopsia"] .maplibregl-canvas {
+  filter: grayscale(1) contrast(1.06);
 }
 
 /* High contrast mode for low vision & bright outdoor sunlight on station platforms */
@@ -638,6 +714,43 @@ html[data-text-size="large"] {
 
 .swap-icon {
   transition: transform 240ms var(--ease-out-expo);
+}
+
+.cvd-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 5px;
+  border-radius: 9999px;
+  background: var(--border-strong);
+  outline: none;
+  cursor: pointer;
+}
+
+.cvd-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 9999px;
+  background: var(--accent);
+  border: 2px solid var(--bg);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+  transition: transform 140ms var(--ease-out-expo);
+}
+
+.cvd-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.12);
+}
+
+.cvd-slider::-moz-range-thumb {
+  width: 16px;
+  height: 16px;
+  border-radius: 9999px;
+  background: var(--accent);
+  border: 2px solid var(--bg);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+  transition: transform 140ms var(--ease-out-expo);
 }
 
 @keyframes sheet-backdrop-in {

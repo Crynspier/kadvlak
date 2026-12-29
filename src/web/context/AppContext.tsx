@@ -4,6 +4,7 @@ import { COPY, type Lang } from '../../lib/i18n';
 import { mergeLiveState, type LiveState } from '../../lib/realtime/liveMerge';
 import { getZagrebNow, type ZagrebClock } from '../../lib/transit/calendar';
 import { findNearestStops, type NearestStopResult } from '../../lib/transit/position';
+import { normalizeCvdMode, type CvdMode } from '../../lib/transit/punctuality';
 import type { RailSegmentsMap } from '../../lib/transit/geometry';
 import type {
   LearnedProfilesBundle,
@@ -99,8 +100,8 @@ interface AppContextValue {
   setReducedMotion: (reduced: boolean) => void;
   glassEnabled: boolean;
   setGlassEnabled: (enabled: boolean) => void;
-  colorblindMode: boolean;
-  setColorblindMode: (enabled: boolean) => void;
+  cvdMode: CvdMode;
+  setCvdMode: (mode: CvdMode) => void;
   highContrast: boolean;
   setHighContrast: (enabled: boolean) => void;
   largeText: boolean;
@@ -217,11 +218,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       return true;
     }
   });
-  const [colorblindMode, setColorblindModeState] = useState<boolean>(() => {
+  const [cvdMode, setCvdModeState] = useState<CvdMode>(() => {
     try {
-      return localStorage.getItem(CVD_KEY) === 'safe';
+      return normalizeCvdMode(localStorage.getItem(CVD_KEY));
     } catch {
-      return false;
+      return 'off';
     }
   });
   const [highContrast, setHighContrastState] = useState<boolean>(() => {
@@ -374,10 +375,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
-  const setColorblindMode = useCallback((enabled: boolean) => {
-    setColorblindModeState(enabled);
+  const setCvdMode = useCallback((mode: CvdMode) => {
+    setCvdModeState(mode);
     try {
-      localStorage.setItem(CVD_KEY, enabled ? 'safe' : 'off');
+      localStorage.setItem(CVD_KEY, mode);
     } catch {
       // ignore
     }
@@ -418,7 +419,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     else root.setAttribute('data-glass', 'off');
     if (reducedMotion) root.setAttribute('data-motion', 'reduced');
     else root.removeAttribute('data-motion');
-    if (colorblindMode) root.setAttribute('data-cvd', 'safe');
+    if (cvdMode !== 'off') root.setAttribute('data-cvd', cvdMode);
     else root.removeAttribute('data-cvd');
     if (highContrast) root.setAttribute('data-contrast', 'high');
     else root.removeAttribute('data-contrast');
@@ -436,7 +437,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           : THEME_META_COLORS[theme][palette],
       );
     }
-  }, [theme, palette, glassEnabled, reducedMotion, colorblindMode, highContrast, largeText, lang]);
+  }, [theme, palette, glassEnabled, reducedMotion, cvdMode, highContrast, largeText, lang]);
 
   // Online/offline listeners
   useEffect(() => {
@@ -964,8 +965,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setReducedMotion,
     glassEnabled,
     setGlassEnabled,
-    colorblindMode,
-    setColorblindMode,
+    cvdMode,
+    setCvdMode,
     highContrast,
     setHighContrast,
     largeText,

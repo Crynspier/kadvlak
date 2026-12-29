@@ -48,44 +48,149 @@ export interface PunctualityPalette {
   unconfirmedPassed: string;
 }
 
-export function isColorblindModeActive(): boolean {
+export type CvdMode = 'off' | 'deuteranopia' | 'protanopia' | 'tritanopia' | 'achromatopsia';
+
+export const CVD_MODES: readonly CvdMode[] = [
+  'off',
+  'deuteranopia',
+  'protanopia',
+  'tritanopia',
+  'achromatopsia',
+] as const;
+
+export function normalizeCvdMode(raw: string | null | undefined): CvdMode {
+  if (raw === 'safe' || raw === 'deuteranopia') return 'deuteranopia';
+  if (raw === 'protanopia' || raw === 'tritanopia' || raw === 'achromatopsia') return raw;
+  return 'off';
+}
+
+export function getActiveCvdMode(): CvdMode {
   const doc = (
     globalThis as {
       document?: { documentElement?: { getAttribute?: (name: string) => string | null } };
     }
   ).document;
-  return doc?.documentElement?.getAttribute?.('data-cvd') === 'safe';
+  return normalizeCvdMode(doc?.documentElement?.getAttribute?.('data-cvd'));
+}
+
+export function isColorblindModeActive(): boolean {
+  return getActiveCvdMode() !== 'off';
 }
 
 /**
- * Returns semantic punctuality colors.
- * When `colorblind` is active (or `<html data-cvd="safe">`), uses the scientifically validated
- * Okabe-Ito blue/gold/vermilion/magenta scale so on-time vs delayed vs bus remain clearly
- * distinguishable across deuteranopia, protanopia, and tritanopia.
+ * Returns semantic punctuality colors tailored to the active color vision profile:
+ * - off: standard emerald / amber / orange / red scale
+ * - deuteranopia (green-blind): Okabe-Ito sky-blue / gold / vermilion / magenta
+ * - protanopia (red-blind): high-luminance cyan / bright yellow / violet so reds never turn black
+ * - tritanopia (blue-yellow blind): teal-cyan vs coral-crimson (avoids blue-green & yellow-violet confusion)
+ * - achromatopsia (monochrome): stepped luminance grayscale with high contrast
  */
-export function getPunctualityPalette(isDark: boolean, colorblind?: boolean): PunctualityPalette {
-  const useCvd = colorblind ?? isColorblindModeActive();
-  if (useCvd) {
+export function getPunctualityPalette(
+  isDark: boolean,
+  cvd?: CvdMode | boolean,
+): PunctualityPalette {
+  const mode: CvdMode =
+    cvd === undefined
+      ? getActiveCvdMode()
+      : typeof cvd === 'boolean'
+        ? cvd
+          ? 'deuteranopia'
+          : 'off'
+        : cvd;
+
+  if (mode === 'deuteranopia') {
     return isDark
       ? {
-          bus: '#F0E442',
-          early: '#56B4E9',
-          on_time: '#009E73',
+          bus: '#F0C929',
+          early: '#7DD3FC',
+          on_time: '#38BDF8',
           minor_delay: '#E69F00',
           moderate_delay: '#D55E00',
-          severe_delay: '#CC79A7',
-          estimated: '#56B4E9',
+          severe_delay: '#F472B6',
+          estimated: '#60A5FA',
           unconfirmedPassed: '#64748B',
         }
       : {
           bus: '#B45309',
-          early: '#0072B2',
+          early: '#0284C7',
           on_time: '#0072B2',
           minor_delay: '#C27803',
           moderate_delay: '#C84B00',
           severe_delay: '#9B2C78',
           estimated: '#1D4ED8',
           unconfirmedPassed: '#94A3B8',
+        };
+  }
+
+  if (mode === 'protanopia') {
+    return isDark
+      ? {
+          bus: '#FDE047',
+          early: '#93C5FD',
+          on_time: '#56B4E9',
+          minor_delay: '#FDBA74',
+          moderate_delay: '#E879F9',
+          severe_delay: '#F0ABFC',
+          estimated: '#60A5FA',
+          unconfirmedPassed: '#64748B',
+        }
+      : {
+          bus: '#A16207',
+          early: '#0284C7',
+          on_time: '#0369A1',
+          minor_delay: '#C2410C',
+          moderate_delay: '#86198F',
+          severe_delay: '#701A75',
+          estimated: '#1D4ED8',
+          unconfirmedPassed: '#94A3B8',
+        };
+  }
+
+  if (mode === 'tritanopia') {
+    return isDark
+      ? {
+          bus: '#FB923C',
+          early: '#5EEAD4',
+          on_time: '#2DD4BF',
+          minor_delay: '#F97316',
+          moderate_delay: '#F43F5E',
+          severe_delay: '#FB7185',
+          estimated: '#38BDF8',
+          unconfirmedPassed: '#64748B',
+        }
+      : {
+          bus: '#C2410C',
+          early: '#0D9488',
+          on_time: '#0F766E',
+          minor_delay: '#EA580C',
+          moderate_delay: '#BE123C',
+          severe_delay: '#9F1239',
+          estimated: '#0F766E',
+          unconfirmedPassed: '#94A3B8',
+        };
+  }
+
+  if (mode === 'achromatopsia') {
+    return isDark
+      ? {
+          bus: '#CBD5E1',
+          early: '#E2E8F0',
+          on_time: '#D4D4D8',
+          minor_delay: '#A1A1AA',
+          moderate_delay: '#F4F4F5',
+          severe_delay: '#FFFFFF',
+          estimated: '#94A3B8',
+          unconfirmedPassed: '#52525B',
+        }
+      : {
+          bus: '#3F3F46',
+          early: '#52525B',
+          on_time: '#52525B',
+          minor_delay: '#3F3F46',
+          moderate_delay: '#18181B',
+          severe_delay: '#09090B',
+          estimated: '#71717A',
+          unconfirmedPassed: '#A1A1AA',
         };
   }
 
@@ -115,9 +220,9 @@ export function getPunctualityPalette(isDark: boolean, colorblind?: boolean): Pu
 export function getPunctualityHex(
   tone: PunctualityTone,
   isDark: boolean,
-  colorblind?: boolean,
+  cvd?: CvdMode | boolean,
 ): string {
-  return getPunctualityPalette(isDark, colorblind)[tone];
+  return getPunctualityPalette(isDark, cvd)[tone];
 }
 
 export function formatPunctualityText(

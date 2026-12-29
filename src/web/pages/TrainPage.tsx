@@ -2258,25 +2258,56 @@ export function TrainPage() {
                 </button>
               )}
 
-              {snapshot.timeline.map((stop, idx) => {
+              {(() => {
+                const primaryMutation = trainLiveMutation.mutations[0] ?? null;
+                const handoverPos =
+                  primaryMutation?.transferStopId
+                    ? snapshot.timeline.findIndex(
+                        (s) => s.stopId === primaryMutation.transferStopId,
+                      )
+                    : -1;
+                return snapshot.timeline.map((stop, idx) => {
                 const isBeforeScope = Boolean(scopeRange && idx < scopeRange.startPos);
                 const isAfterScope = Boolean(scopeRange && idx > scopeRange.endPos);
                 const outOfScope = isBeforeScope || isAfterScope;
                 if (isBeforeScope && !showBeforeStops) return null;
                 if (isAfterScope && !showAfterStops) return null;
 
-                const isPassed = stop.status === 'passed';
-                const isCurrent = stop.status === 'current';
+                const isSuperseded = Boolean(
+                  primaryMutation &&
+                    ((primaryMutation.kind === 'replaced_whole_leg') ||
+                      ((primaryMutation.kind === 'split_bus_then_train' ||
+                        primaryMutation.kind === 'split_midroute_pickup') &&
+                        handoverPos >= 0 &&
+                        idx > handoverPos) ||
+                      (primaryMutation.kind === 'split_train_then_bus' &&
+                        handoverPos >= 0 &&
+                        idx < handoverPos)),
+                );
+                const isFirstSuperseded =
+                  isSuperseded &&
+                  ((handoverPos >= 0 &&
+                    (primaryMutation?.kind === 'split_bus_then_train' ||
+                      primaryMutation?.kind === 'split_midroute_pickup') &&
+                    idx === handoverPos + 1) ||
+                    (idx === 0 &&
+                      (primaryMutation?.kind === 'split_train_then_bus' ||
+                        primaryMutation?.kind === 'replaced_whole_leg')));
+
+                const isPassed = !isSuperseded && stop.status === 'passed';
+                const isCurrent = !isSuperseded && stop.status === 'current';
                 const isFinalStop = idx === snapshot.timeline.length - 1;
                 const isBoard = Boolean(scopeRange && idx === scopeRange.startPos);
                 const isAlight = Boolean(scopeRange && idx === scopeRange.endPos);
-                const isBusStop = busStopIds.has(stop.stopId);
+                const isBusStop = !isSuperseded && busStopIds.has(stop.stopId);
                 const shownEstMin = isFinalStop ? stop.estimatedArrMin : stop.estimatedDepMin;
                 const shownSchedMin = isFinalStop ? stop.scheduledArrMin : stop.scheduledDepMin;
-                const shownDelayMin = Math.round(shownEstMin - shownSchedMin);
-                const isConfirmedReached = Boolean(stop.confirmed && (isPassed || isCurrent));
+                const shownDelayMin = isSuperseded ? 0 : Math.round(shownEstMin - shownSchedMin);
+                const isConfirmedReached = Boolean(
+                  !isSuperseded && stop.confirmed && (isPassed || isCurrent),
+                );
                 const isUnconfirmedPast = Boolean(
-                  isPassed && !stop.confirmed && snapshot.isLiveConfirmed,
+                  !isSuperseded && isPassed && !stop.confirmed && snapshot.isLiveConfirmed,
                 );
                 const hasLaterConfirmedDelay =
                   isUnconfirmedPast &&
@@ -2310,10 +2341,13 @@ export function TrainPage() {
                 // like layover recovery +7m -> +4m, boarding/alighting stops, and final destination)
                 // so long lists stay clean instead of repeating "+4m" on every single row!
                 const showDelayDetail =
+                  !isSuperseded &&
                   shownDelayMin !== 0 &&
                   (isConfirmedReached || delayChangedHere || isFinalStop || isBoard || isAlight);
 
-                const stopToneColor = isConfirmedReached
+                const stopToneColor = isSuperseded
+                  ? null
+                  : isConfirmedReached
                   ? getPunctualityHex(
                       classifyPunctuality(stop.delayMin, true, false),
                       theme === 'dark',
@@ -2329,13 +2363,17 @@ export function TrainPage() {
                   <div
                     key={`${stop.stopId}-${idx}`}
                     className={`grid grid-cols-[60px_22px_1fr_auto] gap-2.5 items-stretch ${
-                      outOfScope ? 'opacity-50' : ''
+                      outOfScope || isSuperseded ? 'opacity-50' : ''
                     }`}
                   >
                     <div
                       className="py-2 mono text-right"
                       title={
-                        hasLaterConfirmedDelay
+                        isSuperseded && primaryMutation?.replacementTrainNumber
+                          ? lang === 'hr'
+                            ? `Vlak ${snapshot.trainNumber} danas ne vozi na ovoj dionici (nastavak vlakom ${primaryMutation.replacementTrainNumber})`
+                            : `Train ${snapshot.trainNumber} does not run on this section today (replaced by train ${primaryMutation.replacementTrainNumber})`
+                          : hasLaterConfirmedDelay
                           ? lang === 'hr'
                             ? `Samo po voznom redu (${formatMinutesHHMM(shownSchedMin)}): HŽPP nije potvrdio stvarni prolazak na ovoj stanici`
                             : `Timetable time only (${formatMinutesHHMM(shownSchedMin)}): HŽPP did not confirm this stop`
@@ -2352,14 +2390,20 @@ export function TrainPage() {
                     >
                       <div
                         className={`text-sm font-semibold ${
-                          isCurrent
-                            ? 'text-[var(--accent-text)]'
-                            : isPassed
-                              ? 'text-[var(--fg-subtle)]'
-                              : 'text-[var(--fg)]'
+                          isSuperseded
+                            ? 'line-through text-[var(--fg-subtle)]'
+                            : isCurrent
+                              ? 'text-[var(--accent-text)]'
+                              : isPassed
+                                ? 'text-[var(--fg-subtle)]'
+                                : 'text-[var(--fg)]'
                         }`}
                       >
-                        {isEstimatedPast ? `~${formatMinutesHHMM(shownEstMin)}` : formatMinutesHHMM(shownEstMin)}
+                        {isSuperseded
+                          ? formatMinutesHHMM(shownSchedMin)
+                          : isEstimatedPast
+                            ? `~${formatMinutesHHMM(shownEstMin)}`
+                            : formatMinutesHHMM(shownEstMin)}
                       </div>
                       {showDelayDetail ? (
                         <div className="flex items-center justify-end gap-1 text-[11px]">
@@ -2405,7 +2449,7 @@ export function TrainPage() {
                           backgroundColor:
                             idx === 0
                               ? 'transparent'
-                              : outOfScope
+                              : outOfScope || isSuperseded
                                 ? 'var(--border)'
                                 : isBusStop
                                   ? 'var(--status-warn)'
@@ -2417,23 +2461,26 @@ export function TrainPage() {
                       <div
                         className="w-2.5 h-2.5 rounded-full shrink-0 border-2"
                         style={{
-                          borderColor: outOfScope
-                            ? 'var(--border-strong)'
-                            : isConfirmedReached && stopToneColor
-                              ? stopToneColor
-                              : isBusStop
-                                ? 'var(--status-warn)'
-                                : isCurrent || isPassed || isBoard || isAlight
-                                  ? 'var(--accent)'
-                                  : 'var(--border-strong)',
-                          backgroundColor:
-                            isConfirmedReached && stopToneColor
-                              ? stopToneColor
-                              : isCurrent || isBoard || isAlight
-                                ? isBusStop
+                          borderColor:
+                            outOfScope || isSuperseded
+                              ? 'var(--border-strong)'
+                              : isConfirmedReached && stopToneColor
+                                ? stopToneColor
+                                : isBusStop
                                   ? 'var(--status-warn)'
-                                  : 'var(--accent)'
-                                : 'var(--bg)',
+                                  : isCurrent || isPassed || isBoard || isAlight
+                                    ? 'var(--accent)'
+                                    : 'var(--border-strong)',
+                          backgroundColor:
+                            isSuperseded
+                              ? 'var(--bg)'
+                              : isConfirmedReached && stopToneColor
+                                ? stopToneColor
+                                : isCurrent || isBoard || isAlight
+                                  ? isBusStop
+                                    ? 'var(--status-warn)'
+                                    : 'var(--accent)'
+                                  : 'var(--bg)',
                         }}
                       />
                       <div
@@ -2442,7 +2489,12 @@ export function TrainPage() {
                           backgroundColor:
                             idx === snapshot.timeline.length - 1
                               ? 'transparent'
-                              : outOfScope
+                              : outOfScope ||
+                                  isSuperseded ||
+                                  (handoverPos >= 0 &&
+                                    (primaryMutation?.kind === 'split_bus_then_train' ||
+                                      primaryMutation?.kind === 'split_midroute_pickup') &&
+                                    idx === handoverPos)
                                 ? 'var(--border)'
                                 : isBusStop
                                   ? 'var(--status-warn)'
@@ -2467,6 +2519,16 @@ export function TrainPage() {
                         >
                           {stop.stopName}
                         </Link>
+                        {isFirstSuperseded && primaryMutation?.replacementTrainNumber && (
+                          <Link
+                            to={`/vlak/${encodeURIComponent(primaryMutation.replacementTrainNumber)}?date=${encodeURIComponent(dateStr)}`}
+                            className="mono text-[10px] font-semibold px-1.5 py-0.5 rounded border border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-text)] hover:underline shrink-0"
+                          >
+                            {lang === 'hr'
+                              ? `Ne vozi · vlak ${primaryMutation.replacementTrainNumber} →`
+                              : `Not running · train ${primaryMutation.replacementTrainNumber} →`}
+                          </Link>
+                        )}
                         {trainLiveMutation.mutations.some(
                           (m) => m.transferStopId === stop.stopId,
                         ) && (
@@ -2582,7 +2644,8 @@ export function TrainPage() {
                     </div>
                   </div>
                 );
-              })}
+              });
+              })()}
 
               {scopeRange && scopeRange.endPos < snapshot.timeline.length - 1 && (
                 <button

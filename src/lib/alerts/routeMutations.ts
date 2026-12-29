@@ -30,6 +30,7 @@ import {
 export type LiveRouteMutationKind =
   | 'replaced_whole_leg'
   | 'split_train_then_bus'
+  | 'split_bus_then_train'
   | 'split_midroute_pickup'
   | 'split_replacement_then_original'
   | 'cancelled_no_replacement';
@@ -64,6 +65,8 @@ interface RawTrainSwapDirective {
   sourceTrain: string;
   targetTrain: string;
   thenBus: boolean;
+  /** True for "bus_to_train" notices: source train is a bus up to the handover stop, then passengers continue on targetTrain */
+  isBusToTrain?: boolean;
   isBreaking: boolean;
   firstSeenMs: number;
   firstSeenAt?: string;
@@ -215,16 +218,31 @@ function collectActiveSwapDirectives(
       };
       const insights = extractAlertTrainInsights(singleAlert);
       for (const chip of insights.chips) {
-        if (chip.kind !== 'replaced_by_train' || !chip.targetTrainNumber) continue;
-        const { rawFromName, rawToName } = extractSegmentNamesFromBullet(
-          bullet,
-          chip.trainNumber,
-        );
+        if (
+          (chip.kind !== 'replaced_by_train' && chip.kind !== 'bus_to_train') ||
+          !chip.targetTrainNumber
+        ) {
+          continue;
+        }
+        const isBusToTrain = chip.kind === 'bus_to_train';
+        // For bus_to_train ("932 Bjelovar 08:51 - Gradec stj. 09:27 ... vlakom 2232 Gradec stj. 10:42 - Zagreb GK 11:37"),
+        // the ONWARD TRAIN replacement segment is the target train's segment (Gradec -> Zagreb GK), or if omitted,
+        // starts at the end of the bus segment (rawToName of sourceTrain)!
+        let { rawFromName, rawToName } = isBusToTrain
+          ? extractSegmentNamesFromBullet(bullet, chip.targetTrainNumber)
+          : extractSegmentNamesFromBullet(bullet, chip.trainNumber);
+        if (isBusToTrain && !rawFromName) {
+          const busSeg = extractSegmentNamesFromBullet(bullet, chip.trainNumber);
+          if (busSeg.rawToName) {
+            rawFromName = busSeg.rawToName;
+          }
+        }
         rawList.push({
           alertId: alert.id,
           sourceTrain: chip.trainNumber,
           targetTrain: chip.targetTrainNumber,
           thenBus: Boolean(chip.thenBus),
+          isBusToTrain,
           isBreaking,
           firstSeenMs: Number.isNaN(firstSeenMs) ? 0 : firstSeenMs,
           firstSeenAt: meta?.firstSeenAt,
@@ -369,6 +387,92 @@ function trySplitLegByDirective(
   const srcFromId = bundle.stops[srcFromIdx]?.id;
   const srcToId = bundle.stops[srcToIdx]?.id;
   if (!srcFromId || !srcToId) return null;
+
+  // Case 0: bus_to_train (e.g. 932 is BUS Bjelovar -> Gradec, then onward TRAIN 2232 Gradec -> Zagreb GK)
+  if (directive.isBusToTrain && directive.fromStopIdx !== null) {
+    const handoverIdx = directive.fromStopIdx;
+    const handoverStop = bundle.stops[handoverIdx];
+    const srcHandoverPos = srcSlice.indexOf(handoverIdx);
+
+    // If passenger's entire requested slice finishes AT or BEFORE handoverIdx (e.g. Bjelovar -> Gradec),
+    // it stays purely on Bus 932 (no onward train leg needed).
+    if (srcHandoverPos === srcSlice.length - 1) {
+      return null;
+    }
+
+    // If passenger starts BEFORE handoverIdx and continues AFTER handoverIdx (e.g. Bjelovar -> Zagreb GK),
+    // split automatically into Leg 1 = Bus 932 (from -> Gradec) + Leg 2 = Train 2232 (Gradec -> to)!
+    if (handoverStop && srcHandoverPos > 0 && srcHandoverPos < srcSlice.length - 1) {
+      const part1BusLeg = resolveJourneyLegSpec(
+        bundle,
+        {
+          trainNumber: leg.spec.trainNumber,
+          fromStopId: srcFromId,
+          toStopId: handoverStop.id,
+        },
+        dateStr,
+      );
+      const part2TrainChain = resolveChainedTarget(
+        bundle,
+        directives,
+        leg.spec.trainNumber,
+        handoverIdx,
+        srcToIdx,
+        dateStr,
+      );
+      if (part1BusLeg && part2TrainChain) {
+        return {
+          legs: [part1BusLeg, part2TrainChain.targetLeg],
+          mutation: {
+            kind: 'split_bus_then_train',
+            originalTrainNumber: leg.spec.trainNumber,
+            replacementTrainNumber: part2TrainChain.finalTrain,
+            chain: part2TrainChain.chain,
+            transferStopId: handoverStop.id,
+            transferStopName: handoverStop.name,
+            firstSeenAt: part2TrainChain.directive.firstSeenAt,
+            alertId: part2TrainChain.directive.alertId,
+            note: part2TrainChain.directive.note,
+            summaryHr: `Vlak ${leg.spec.trainNumber} do ${handoverStop.name} vozi kao zamjenski autobus, a od ${handoverStop.name} ruta je automatski nastavljena vlakom ${part2TrainChain.finalTrain}.`,
+            summaryEn: `Train ${leg.spec.trainNumber} runs as a replacement bus to ${handoverStop.name}, and from ${handoverStop.name} the route automatically continues on train ${part2TrainChain.finalTrain}.`,
+          },
+        };
+      }
+    }
+
+    // If passenger boards AT or AFTER handoverIdx (e.g. Gradec -> Zagreb GK or Vrbovec -> Zagreb GK),
+    // swap directly onto the onward train 2232!
+    const srcTrip = leg.trip;
+    const tripHandoverPos = srcTrip.s.indexOf(handoverIdx);
+    const tripBoardPos = srcTrip.s.indexOf(srcFromIdx);
+    if (tripHandoverPos >= 0 && tripBoardPos >= tripHandoverPos) {
+      const directOnward = resolveChainedTarget(
+        bundle,
+        directives,
+        leg.spec.trainNumber,
+        srcFromIdx,
+        srcToIdx,
+        dateStr,
+      );
+      if (directOnward) {
+        return {
+          legs: [directOnward.targetLeg],
+          mutation: {
+            kind: 'replaced_whole_leg',
+            originalTrainNumber: leg.spec.trainNumber,
+            replacementTrainNumber: directOnward.finalTrain,
+            chain: directOnward.chain,
+            firstSeenAt: directOnward.directive.firstSeenAt,
+            alertId: directOnward.directive.alertId,
+            note: directOnward.directive.note,
+            summaryHr: `Od ${handoverStop?.name ?? ''} putnici vlaka ${leg.spec.trainNumber} nastavljaju vlakom ${directOnward.finalTrain}: ruta je automatski ažurirana.`,
+            summaryEn: `From ${handoverStop?.name ?? ''} passengers of train ${leg.spec.trainNumber} continue on train ${directOnward.finalTrain}: route automatically updated.`,
+          },
+        };
+      }
+    }
+    return null;
+  }
 
   // Case 1: Full requested slice is directly covered by the replacement train (following any chain)
   const fullChain = resolveChainedTarget(
@@ -764,13 +868,22 @@ export function applyLiveMutationsToJourneyOptions(
 
     // Build mutated legs
     const newLegs = applied.legs.map((rl) => resolvedLegToJourneyLeg(bundle, rl, alerts, dateStr));
-    // For split_train_then_bus, ensure bus flag is set on the bus continuation leg
+    // For split_train_then_bus / split_bus_then_train, ensure bus flag is set on the bus leg only
     for (const m of applied.mutations) {
       if (m.kind === 'split_train_then_bus' && m.transferStopId) {
         for (const nl of newLegs) {
           if (
             nl.trainNumber === m.originalTrainNumber &&
             bundle.stops[nl.fromStopIdx]?.id === m.transferStopId
+          ) {
+            nl.hasReplacementBus = true;
+          }
+        }
+      } else if (m.kind === 'split_bus_then_train' && m.transferStopId) {
+        for (const nl of newLegs) {
+          if (
+            nl.trainNumber === m.originalTrainNumber &&
+            bundle.stops[nl.toStopIdx]?.id === m.transferStopId
           ) {
             nl.hasReplacementBus = true;
           }

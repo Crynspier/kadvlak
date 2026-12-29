@@ -448,7 +448,9 @@ export function RoutePage() {
     const legCancellations = journey.legs.map((leg) => {
       const handledBySplit = journey.liveMutations?.some(
         (m) =>
-          (m.kind === 'split_train_then_bus' || m.kind === 'split_midroute_pickup') &&
+          (m.kind === 'split_train_then_bus' ||
+            m.kind === 'split_bus_then_train' ||
+            m.kind === 'split_midroute_pickup') &&
           m.originalTrainNumber === leg.trainNumber,
       );
       if (handledBySplit) return null;

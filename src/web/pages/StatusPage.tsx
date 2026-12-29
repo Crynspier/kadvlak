@@ -11,6 +11,7 @@ import {
   Map as MapIcon,
   Search,
   Star,
+  TrainFront,
   Wrench,
 } from 'lucide-react';
 import { formatRelativeMinutes } from '../../lib/i18n';
@@ -1201,20 +1202,7 @@ export function StatusPage() {
                         <div className="flex flex-col gap-2.5">
                           {visiblePrimary.length > 0 && (
                             <div className="flex flex-col gap-1.5">
-                              {upcomingItems.length > 0 && (
-                            <div className="flex flex-col gap-1.5">
-                              <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--fg-subtle)]">
-                                {lang === 'hr' ? 'Najavljeno (idući dani)' : 'Upcoming (next days)'}
-                              </div>
-                              <ul className="m-0 pl-5 flex flex-col gap-1.5 text-xs sm:text-sm text-[var(--fg-muted)] leading-relaxed">
-                                {upcomingItems.map((item) => (
-                                  <li key={item.origIdx}>{renderLinkedBullet(item.raw)}</li>
-                                ))}
-                              </ul>
-                            </div>
-                          )}
-
-                          {recurringItems.length > 0 && (
+                              {recurringItems.length > 0 && (
                                 <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--fg-subtle)]">
                                   {breakingActive.length > 0 || breakingPast.length > 0
                                     ? lang === 'hr'
@@ -1584,6 +1572,7 @@ export function StatusPage() {
                                   }
                                   className="mono text-xs font-semibold inline-flex items-center gap-1 text-[var(--accent-text)] hover:underline"
                                 >
+                                  <TrainFront size={11} strokeWidth={2} className="shrink-0" aria-hidden="true" />
                                   <span>{chip.targetTrainNumber}</span>
                                   {renderLiveTag(chip.targetTrainNumber)}
                                 </Link>

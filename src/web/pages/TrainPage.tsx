@@ -2480,6 +2480,11 @@ export function TrainPage() {
                                   ? `Presjedanje: ${m.replacementTrainNumber} → bus`
                                   : `Transfer: ${m.replacementTrainNumber} → bus`;
                               }
+                              if (m.kind === 'split_bus_then_train') {
+                                return lang === 'hr'
+                                  ? `Presjedanje: bus → vlak ${m.replacementTrainNumber}`
+                                  : `Transfer: bus → train ${m.replacementTrainNumber}`;
+                              }
                               return lang === 'hr'
                                 ? `Nastavak vlakom ${m.replacementTrainNumber}`
                                 : `Continue on train ${m.replacementTrainNumber}`;

@@ -1207,5 +1207,33 @@ describe('semantic Croatian daily-notice train classification', () => {
     expect(matchAlertsForTripOnDate(miniBundle, miniBundle.trips[0], [0, 1], [daily], '2026-12-31')).toHaveLength(1);
     const dec31Bullet = daily.changes!.find((c) => c.includes('4802'))!;
     expect(isDailyBulletFinished(dec31Bullet, 18 * 60, 30, '2026-12-29')).toBe(false);
+
+    // 4. bus_to_train (932 bus Bjelovar->Gradec + onward train 2232 Gradec->Zagreb GK) auto-splits on the fly!
+    const b932Bundle: ScheduleBundle = {
+      version: 'test',
+      generatedAt: '2026-12-29T00:00:00Z',
+      sourceLastModified: null,
+      stops: [
+        { id: 'bj', name: 'Bjelovar', lat: 45.899, lon: 16.842 },
+        { id: 'gr', name: 'Gradec', lat: 45.915, lon: 16.485 },
+        { id: 'zg', name: 'Zagreb Glavni kolodvor', lat: 45.804, lon: 15.978 },
+      ],
+      routes: [{ id: 'r1', name: 'BJ-ZG' }],
+      trips: [
+        { n: '932', r: 0, b: 1, w: 1, s: [0, 1, 2], a: [531, 568, 623], d: [531, 568, 623], c: [[20261201, 20270131, 127]], km: 85 },
+        { n: '2232', r: 0, b: 1, w: 1, s: [1, 2], a: [642, 697], d: [642, 697], c: [[20261201, 20270131, 127]], km: 45 },
+      ],
+    };
+    const leg932 = resolveJourneyLegSpec(
+      b932Bundle,
+      { trainNumber: '932', fromStopId: 'bj', toStopId: 'zg' },
+      '2026-12-29',
+    )!;
+    const mut932 = applyLiveMutationsToJourneyLegs(b932Bundle, [leg932], [daily], '2026-12-29');
+    expect(mut932.mutations).toHaveLength(1);
+    expect(mut932.mutations[0].kind).toBe('split_bus_then_train');
+    expect(mut932.legs.map((l) => l.spec.trainNumber)).toEqual(['932', '2232']);
+    expect(mut932.legs[0].spec.toStopId).toBe('gr');
+    expect(mut932.legs[1].spec.fromStopId).toBe('gr');
   });
 });

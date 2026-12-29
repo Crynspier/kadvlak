@@ -2,7 +2,7 @@ import type { DailyNoticeItemMeta, DailyNoticeScope } from '../transit/types';
 import { formatNoticeText } from './hzppParser';
 
 const BREAKING_SCOPE_RE =
-  /\b(?:izvanredn\w*\s+doga[dđ]aj\w*|prekid\w*\s+promet\w*|zastoj\w*|nezgod\w*|nalet\w*|iskliznu[cć]\w*|ote[zž]an\w*\s+promet\w*|mogu[cć]a\s+su\s+ka[sš]njenj\w*|ka[sš]njenj\w*\s+vlakova\s+na\s+podru[cč]ju|kvar\w*\s+(?:infrastruktur\w*|kontaktne\s+mre[zž]e|signalno|napajanj\w*\s+mre[zž]e)|obustavljen\w*\s+promet)/i;
+  /\b(?:izvanredn\w*\s+doga[dđ]aj\w*|prekid\w*\s+promet\w*|promet\w*[^.]{0,60}?\b(?:u\s+prekidu|obustavljen\w*)|u\s+prekidu\s+do\s+opoziva|zastoj\w*|nezgod\w*|nalet\w*|iskliznu[cć]\w*|ote[zž]an\w*\s+promet\w*|mogu[cć]a\s+su\s+ka[sš]njenj\w*|ka[sš]njenj\w*\s+vlakova\s+na\s+podru[cč]ju|kvar\w*\s+(?:infras?truktur\w*|kontaktne\s+mre[zž]e|signalno|napajanj\w*\s+mre[zž]e)|obustavljen\w*\s+promet)/i;
 
 const STATION_INFO_RE =
   /\b(?:putni[cč]ka\s+blagajn\w*|blagajn\w*|prodaj\w*\s+(?:prijevoznih\s+)?karat\w*|ne\s+ispostavlja\s+prijevozne\s+karte|kartomat\w*|[cč]ekaonic\w*|kolodvorsk\w*\s+zgrad\w*)\b/i;
@@ -139,7 +139,8 @@ export function formatNoticeDisplayText(raw: string): string {
   // Tidy minor HŽPP copy typos without changing meaning (avoid ASCII \b before non-ASCII 'ć')
   out = out
     .replace(/(^|\s)će\s+bit\s+(prevezen|otkazan|uveden|supstituir)/gi, '$1će biti $2')
-    .replace(/\bOd\s+(\d{1,2})\s+do\s+(\d{1,2}\.)/g, 'Od $1. do $2');
+    .replace(/\bOd\s+(\d{1,2})\s+do\s+(\d{1,2}\.)/g, 'Od $1. do $2')
+    .replace(/\binfratruktur(a|e|i|u|om)\b/gi, 'infrastruktur$1');
 
   return out;
 }

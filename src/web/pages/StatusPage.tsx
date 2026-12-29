@@ -18,10 +18,11 @@ import { formatRelativeMinutes } from '../../lib/i18n';
 import {
   classifyBulletTrainRoles,
   extractAlertTrainInsights,
-  extractExplicitBulletStartDateMD,
   isAlertExpiredOnDate,
   isAlertUpcomingOnDate,
   isDailyBulletFinished,
+  resolveAlertLinkDateStr,
+  resolveDailyBulletDateStr,
   type AlertTrainChip,
   type AlertTrainChipKind,
   type InlineTrainRole,
@@ -922,7 +923,7 @@ export function StatusPage() {
                 <article
                   key={alert.id}
                   id={`status-alert-${alert.id}`}
-                  className={`hairline-row cv-auto py-3.5 px-2 flex flex-col gap-2 transition-colors ${
+                  className={`hairline-row py-3.5 px-2 flex flex-col gap-2 transition-colors ${
                     isSelected ? 'bg-[var(--surface)]' : ''
                   } ${
                     focusAlertParam === alert.id
@@ -1000,9 +1001,15 @@ export function StatusPage() {
                     const isExpanded = expandedAlertIds.has(alert.id);
                     const allowedTrainSet = new Set(alert.trainNumbers);
                     const nowMs = Date.now();
+                    const buildTrainHref = (trainNum: string, targetDateStr?: string): string =>
+                      targetDateStr && targetDateStr !== clock.dateStr
+                        ? `/vlak/${encodeURIComponent(trainNum)}?date=${encodeURIComponent(targetDateStr)}`
+                        : `/vlak/${encodeURIComponent(trainNum)}`;
+
                     const renderInlineTokens = (
                       text: string,
                       roles: Map<string, InlineTrainRole>,
+                      targetDateStr?: string,
                     ) => {
                       const tokenRe =
                         /\(\d{2}:\d{2}[–-]\d{2}:\d{2}\)|\b([01]?\d|2[0-3]):([0-5]\d)\b|(?<![\d.:])\b(\d{3,5})\b(?![\d:]|\.\d)/g;
@@ -1055,7 +1062,7 @@ export function StatusPage() {
                         ) : (
                           <Link
                             key={`${p.value}-${p.key}`}
-                            to={`/vlak/${encodeURIComponent(p.value)}`}
+                            to={buildTrainHref(p.value, targetDateStr)}
                             className={`mono font-semibold hover:underline ${roleClass(roles.get(p.value))}`}
                           >
                             {p.value}
@@ -1066,6 +1073,11 @@ export function StatusPage() {
 
                     const renderLinkedBullet = (rawText: string) => {
                       const text = formatNoticeDisplayText(rawText);
+                      const bulletDateStr = resolveAlertLinkDateStr(
+                        alert,
+                        rawText,
+                        clock.dateStr,
+                      );
                       const roles =
                         allowedTrainSet.size > 0
                           ? classifyBulletTrainRoles(text, alert.trainNumbers)
@@ -1084,10 +1096,12 @@ export function StatusPage() {
                         if (entries.length > 0) {
                           return (
                             <>
-                              <span>{renderInlineTokens(introPart, roles)}</span>
+                              <span>{renderInlineTokens(introPart, roles, bulletDateStr)}</span>
                               <div className="mt-1 pl-2.5 border-l-2 border-[var(--border)] flex flex-col gap-0.5">
                                 {entries.map((entry, idx) => (
-                                  <div key={idx}>{renderInlineTokens(entry, roles)}</div>
+                                  <div key={idx}>
+                                    {renderInlineTokens(entry, roles, bulletDateStr)}
+                                  </div>
                                 ))}
                               </div>
                             </>
@@ -1095,7 +1109,7 @@ export function StatusPage() {
                         }
                       }
 
-                      return renderInlineTokens(text, roles);
+                      return renderInlineTokens(text, roles, bulletDateStr);
                     };
 
                     if (alert.category === 'daily') {
@@ -1103,19 +1117,22 @@ export function StatusPage() {
                         const key = computeDailyItemKey(raw);
                         const meta = alert.itemMeta?.[key];
                         const scope = meta?.scope ?? classifyDailyNoticeScope(raw);
-                        const explicitBulletMD = extractExplicitBulletStartDateMD(raw);
-                        const [, todayMoStr, todayDayStr] = clock.dateStr.split('-');
-                        const todayMD =
-                          Number.parseInt(todayMoStr, 10) * 100 +
-                          Number.parseInt(todayDayStr, 10);
-                        const isFutureBullet =
-                          explicitBulletMD !== null &&
-                          !Number.isNaN(todayMD) &&
-                          explicitBulletMD !== todayMD;
+                        const bulletDateStr = resolveDailyBulletDateStr(
+                          raw,
+                          alert.title,
+                          clock.dateStr,
+                        );
+                        const isFutureBullet = bulletDateStr > clock.dateStr;
                         const isPast =
                           scope !== 'recurring' &&
                           scope !== 'station_info' &&
-                          isDailyBulletFinished(raw, clock.minutesOfDay, 30, clock.dateStr);
+                          isDailyBulletFinished(
+                            raw,
+                            clock.minutesOfDay,
+                            30,
+                            clock.dateStr,
+                            alert.title,
+                          );
                         const isFresh = isRecentlyAddedToday(meta, nowMs, 90);
                         const addedHHMM = meta?.isNewToday
                           ? formatZagrebTimeHHMM(meta.firstSeenAt)
@@ -1508,6 +1525,15 @@ export function StatusPage() {
 
                         const renderChip = (chip: AlertTrainChip, idx: number) => {
                           const key = `${chip.kind}-${chip.trainNumber}-${chip.targetTrainNumber ?? ''}-${idx}`;
+                          const chipDateStr = resolveAlertLinkDateStr(
+                            alert,
+                            chip.note,
+                            clock.dateStr,
+                          );
+                          const chipHref = (tn: string) =>
+                            chipDateStr !== clock.dateStr
+                              ? `/vlak/${encodeURIComponent(tn)}?date=${encodeURIComponent(chipDateStr)}`
+                              : `/vlak/${encodeURIComponent(tn)}`;
                           if (chip.kind === 'replaced_by_train' && chip.targetTrainNumber) {
                             return (
                               <span
@@ -1516,7 +1542,7 @@ export function StatusPage() {
                                 className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-[var(--border)] bg-[var(--bg)]"
                               >
                                 <Link
-                                  to={`/vlak/${encodeURIComponent(chip.trainNumber)}`}
+                                  to={chipHref(chip.trainNumber)}
                                   title={
                                     lang === 'hr'
                                       ? `Vlak ${chip.trainNumber} izostaje (klikni za detalje)`
@@ -1530,7 +1556,7 @@ export function StatusPage() {
                                   →
                                 </span>
                                 <Link
-                                  to={`/vlak/${encodeURIComponent(chip.targetTrainNumber)}`}
+                                  to={chipHref(chip.targetTrainNumber)}
                                   title={
                                     lang === 'hr'
                                       ? `Zamjenski vlak ${chip.targetTrainNumber} umjesto ${chip.trainNumber}`
@@ -1570,7 +1596,7 @@ export function StatusPage() {
                                 className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-[var(--status-warn)]/40 bg-[var(--bg)]"
                               >
                                 <Link
-                                  to={`/vlak/${encodeURIComponent(chip.trainNumber)}`}
+                                  to={chipHref(chip.trainNumber)}
                                   title={
                                     lang === 'hr'
                                       ? `Zamjenski autobus umjesto vlaka ${chip.trainNumber}`
@@ -1585,7 +1611,7 @@ export function StatusPage() {
                                   →
                                 </span>
                                 <Link
-                                  to={`/vlak/${encodeURIComponent(chip.targetTrainNumber)}`}
+                                  to={chipHref(chip.targetTrainNumber)}
                                   title={
                                     lang === 'hr'
                                       ? `Presjedanje na vlak ${chip.targetTrainNumber}`
@@ -1609,7 +1635,7 @@ export function StatusPage() {
                                 className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-[var(--border)] bg-[var(--bg)]"
                               >
                                 <Link
-                                  to={`/vlak/${encodeURIComponent(chip.trainNumber)}`}
+                                  to={chipHref(chip.trainNumber)}
                                   className="mono text-xs font-semibold text-[var(--accent-text)] hover:underline"
                                 >
                                   {chip.trainNumber}
@@ -1618,7 +1644,7 @@ export function StatusPage() {
                                   +
                                 </span>
                                 <Link
-                                  to={`/vlak/${encodeURIComponent(chip.targetTrainNumber)}`}
+                                  to={chipHref(chip.targetTrainNumber)}
                                   className="mono text-xs font-semibold text-[var(--accent-text)] hover:underline"
                                 >
                                   {chip.targetTrainNumber}
@@ -1631,7 +1657,7 @@ export function StatusPage() {
                             return (
                               <Link
                                 key={key}
-                                to={`/vlak/${encodeURIComponent(chip.trainNumber)}`}
+                                to={chipHref(chip.trainNumber)}
                                 title={chip.note}
                                 className="mono text-xs font-semibold px-2 py-0.5 rounded border bg-[var(--status-danger-soft)] border-[var(--status-danger)]/40 text-[var(--status-danger)] line-through hover:border-[var(--status-danger)] transition-colors"
                               >
@@ -1644,7 +1670,7 @@ export function StatusPage() {
                             return (
                               <Link
                                 key={key}
-                                to={`/vlak/${encodeURIComponent(chip.trainNumber)}`}
+                                to={chipHref(chip.trainNumber)}
                                 title={chip.note}
                                 className="mono text-xs font-semibold px-2 py-0.5 rounded border inline-flex items-center gap-1 bg-[var(--status-danger-soft)] border-[var(--status-danger)]/40 text-[var(--status-danger)] hover:border-[var(--status-danger)] transition-colors"
                               >
@@ -1660,7 +1686,7 @@ export function StatusPage() {
                             return (
                               <Link
                                 key={key}
-                                to={`/vlak/${encodeURIComponent(chip.trainNumber)}`}
+                                to={chipHref(chip.trainNumber)}
                                 title={chip.note}
                                 className="mono text-xs font-semibold px-2 py-0.5 rounded border inline-flex items-center gap-1 bg-[var(--status-warn-soft)] border-[var(--status-warn)]/40 text-[var(--status-warn)] hover:border-[var(--status-warn)] transition-colors"
                               >
@@ -1673,7 +1699,7 @@ export function StatusPage() {
                           return (
                             <Link
                               key={key}
-                              to={`/vlak/${encodeURIComponent(chip.trainNumber)}`}
+                              to={chipHref(chip.trainNumber)}
                               title={chip.note}
                               className="mono text-xs font-semibold px-2 py-0.5 rounded border inline-flex items-center gap-1 bg-[var(--bg)] border-[var(--border)] text-[var(--accent-text)] hover:border-[var(--border-strong)] transition-colors"
                             >

@@ -468,7 +468,7 @@ export function RoutePage() {
     return (
       <div
         key={journey.id}
-        className={`hairline-row cv-auto ${isPast ? 'opacity-65' : ''}`}
+        className={`hairline-row ${isPast ? 'opacity-65' : ''}`}
       >
         <button
           type="button"

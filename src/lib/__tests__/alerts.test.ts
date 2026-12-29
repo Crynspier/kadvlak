@@ -11,6 +11,8 @@ import {
   isAlertReplacementBusForTrain,
   isDailyBulletFinished,
   matchAlertsForTripOnDate,
+  resolveAlertLinkDateStr,
+  resolveDailyBulletDateStr,
 } from '../alerts/alertMatcher';
 import {
   classifyDailyNoticeScope,
@@ -1235,5 +1237,97 @@ describe('semantic Croatian daily-notice train classification', () => {
     expect(mut932.legs.map((l) => l.spec.trainNumber)).toEqual(['932', '2232']);
     expect(mut932.legs[0].spec.toStopId).toBe('gr');
     expect(mut932.legs[1].spec.fromStopId).toBe('gr');
+  });
+
+  it('classifies line stoppages ("promet vlakova u prekidu do opoziva") as breaking and tidies HŽPP infratrukturi typo', () => {
+    const raw =
+      'Zbog tehničkih poteškoća na infratrukturi u kolodvoru Banova Jaruga, promet vlakova u prekidu do opoziva.';
+    expect(classifyDailyNoticeScope(raw)).toBe('breaking');
+    expect(
+      classifyDailyNoticeScope('Promet vlakova na dionici Kutina – Novska je obustavljen.'),
+    ).toBe('breaking');
+    expect(formatNoticeDisplayText(raw)).toBe(
+      'Zbog tehničkih poteškoća na infrastrukturi u kolodvoru Banova Jaruga, promet vlakova u prekidu do opoziva.',
+    );
+  });
+
+  it('parses multi-date "U dane 24., 28., 29., 30. i 31.12.2026. te 04., 05., 07., i 08.01.2027.", resolves exact bullet target dates, and marks yesterday evening bullets finished past midnight', () => {
+    const title = 'Dnevne obavijesti za 29. prosinca 2026.';
+    const b2107 = 'Putnici sljedećih vlakova bit će prevezeni autobusima: 2107 Kutina 22:01 – Banova Jaruga 22:11';
+    const b795 = 'Dana 30. prosinca, zbog tehničkih poteškoća putnici sljedećih vlakova bit će prevezeni autobusima: 795 Varaždin 05:02 – Koprivnica 05:47';
+    const b4802 = 'Dana 31. prosinca, zbog tehničkih poteškoća putnici sljedećih vlakova bit će prevezeni autobusima: 4802 Rijeka 10:30 – Permani stj. 11:19';
+    const b5201 = 'U dane 24., 28., 29., 30. i 31.12.2026. te 04., 05., 07., i 08.01.2027. putnici vlaka 5201 Sunja 15:15 – Novska 16:05 bit će prevezeni zamjenskim autobusom.';
+    const bBanova = 'Zbog tehničkih poteškoća na infratrukturi u kolodvoru Banova Jaruga, promet vlakova u prekidu do opoziva.';
+
+    // 1. Target date resolution for clickable train links at 00:08 on Dec 30
+    expect(resolveDailyBulletDateStr(b4802, title, '2026-12-30')).toBe('2026-12-31');
+    expect(resolveDailyBulletDateStr(b795, title, '2026-12-30')).toBe('2026-12-30');
+    expect(resolveDailyBulletDateStr(b2107, title, '2026-12-30')).toBe('2026-12-29');
+    expect(resolveDailyBulletDateStr(b5201, title, '2026-12-30')).toBe('2026-12-30');
+
+    // 2. Past-midnight finish detection: yesterday's 22:11 bullet is finished at 00:08 on Dec 30,
+    // while today's 05:02, tomorrow's Dec 31, and open-ended Banova Jaruga outage stay active!
+    expect(isDailyBulletFinished(b2107, 8, 30, '2026-12-30', title)).toBe(true);
+    expect(isDailyBulletFinished(b795, 8, 30, '2026-12-30', title)).toBe(false);
+    expect(isDailyBulletFinished(b4802, 8, 30, '2026-12-30', title)).toBe(false);
+    expect(isDailyBulletFinished(bBanova, 8, 30, '2026-12-30', title)).toBe(false);
+
+    // 3. Train 5201 "U dane ..." multi-month enumeration matches Dec 30 & Jan 4, not Dec 25 or Jan 2
+    const alert5201: ServiceAlert = {
+      id: 'hzpp-daily-5201',
+      category: 'daily',
+      title,
+      corridor: 'Sunja – Novska',
+      summary: b5201,
+      changes: [b5201],
+      isReplacementBus: true,
+      delayMinutes: null,
+      trainNumbers: ['5201'],
+      stopNames: ['Sunja', 'Novska'],
+      validFrom: null,
+      validTo: null,
+      timeWindow: null,
+      sourceUrl: 'https://www.hzpp.hr/stanje-u-prometu',
+      lastSeenAt: '2026-12-29T22:00:00Z',
+    };
+    const mini5201: ScheduleBundle = {
+      version: 'test',
+      generatedAt: '2026-12-29T00:00:00Z',
+      sourceLastModified: null,
+      stops: [
+        { id: 'su', name: 'Sunja', lat: 45.367, lon: 16.567 },
+        { id: 'no', name: 'Novska', lat: 45.341, lon: 16.976 },
+      ],
+      routes: [{ id: 'r1', name: 'SU-NO' }],
+      trips: [
+        { n: '5201', r: 0, b: 0, w: 0, s: [0, 1], a: [915, 965], d: [915, 965], c: [[20261201, 20270131, 127]], km: 40 },
+      ],
+    };
+    expect(matchAlertsForTripOnDate(mini5201, mini5201.trips[0], [0, 1], [alert5201], '2026-12-30')).toHaveLength(1);
+    expect(matchAlertsForTripOnDate(mini5201, mini5201.trips[0], [0, 1], [alert5201], '2026-12-31')).toHaveLength(1);
+    expect(matchAlertsForTripOnDate(mini5201, mini5201.trips[0], [0, 1], [alert5201], '2026-12-25')).toHaveLength(0);
+    expect(matchAlertsForTripOnDate(mini5201, mini5201.trips[0], [0, 1], [alert5201], '2027-01-02')).toHaveLength(0);
+
+    // 4. Long works intro ("Novska - Sunja ... umjesto vlakova: 5004 ...; 5003 ...; 5201 ...")
+    // classifies ALL 3 inline train numbers as 'bus' AND links upcoming works chips to validFrom (2027-01-11)
+    const novskaText =
+      'Zbog radova pruga Velika Gorica - Sisak - Novska bit će zatvorena za promet između kolodvora Novska, Hrvatska Dubica i Sunja od 11. do 29. siječnja 2027., osim subotom i nedjeljom, od 09:00 do 16:00 sati. U tim razdobljima putnike će na relaciji Novska - Sunja i obratno prevoziti autobusi umjesto vlakova: 5004 Novska 11:00 – Sunja 11:51 - Zagreb GK 13:08; 5003 Zagreb GK 11:14 – Sunja 12:36 - Novska 13:26; 5201 Sunja 15:15 – Novska 16:05.';
+    const novskaRoles = classifyBulletTrainRoles(novskaText, ['5004', '5003', '5201']);
+    expect(novskaRoles.get('5004')).toBe('bus');
+    expect(novskaRoles.get('5003')).toBe('bus');
+    expect(novskaRoles.get('5201')).toBe('bus');
+    const novskaAlert: ServiceAlert = {
+      ...alert5201,
+      id: 'hzpp-works-novska',
+      category: 'works',
+      title: 'Novska - Sunja (11. - 29.1.)',
+      summary: novskaText,
+      changes: [novskaText],
+      trainNumbers: ['5004', '5003', '5201'],
+      validFrom: '11.',
+      validTo: '29.1.',
+      timeWindow: '09:00 – 16:00',
+    };
+    expect(resolveAlertLinkDateStr(novskaAlert, novskaText, '2026-12-30')).toBe('2027-01-11');
   });
 });

@@ -1,5 +1,5 @@
-import { Suspense, useEffect, type ReactNode } from 'react';
-import { BrowserRouter, Route, Routes, useLocation } from 'react-router-dom';
+import { Suspense, useEffect, useRef, type ReactNode } from 'react';
+import { BrowserRouter, Route, Routes, useLocation, useNavigationType } from 'react-router-dom';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Footer } from './components/Footer';
 import { MobileBottomNav } from './components/MobileBottomNav';
@@ -43,6 +43,8 @@ const NotFoundPage = lazyWithRetry(() =>
   import('./pages/NotFoundPage').then((m) => ({ default: m.NotFoundPage })),
 );
 
+const scrollPositionsByKey = new Map<string, number>();
+
 function PageTransition({ children }: { children: ReactNode }) {
   const { pathname } = useLocation();
   return (
@@ -53,10 +55,54 @@ function PageTransition({ children }: { children: ReactNode }) {
 }
 
 function AnimatedRoutes() {
-  const { pathname } = useLocation();
+  const location = useLocation();
+  const navigationType = useNavigationType();
+  const activeKeyRef = useRef(location.key);
+
+  // Let React manage scroll restoration cleanly instead of browser POP fighting lazy mounts
   useEffect(() => {
+    if (typeof window !== 'undefined' && 'scrollRestoration' in window.history) {
+      const prev = window.history.scrollRestoration;
+      window.history.scrollRestoration = 'manual';
+      return () => {
+        window.history.scrollRestoration = prev;
+      };
+    }
+  }, []);
+
+  // Continuously record the current route's scroll position keyed by history entry key
+  useEffect(() => {
+    activeKeyRef.current = location.key;
+    const saveScroll = () => {
+      scrollPositionsByKey.set(activeKeyRef.current, window.scrollY);
+    };
+    window.addEventListener('scroll', saveScroll, { passive: true });
+    return () => {
+      saveScroll();
+      window.removeEventListener('scroll', saveScroll);
+    };
+  }, [location.key]);
+
+  useEffect(() => {
+    if (navigationType === 'POP') {
+      const savedY = scrollPositionsByKey.get(location.key);
+      if (savedY !== undefined) {
+        let raf2 = 0;
+        const raf1 = window.requestAnimationFrame(() => {
+          window.scrollTo({ top: savedY, left: 0, behavior: 'auto' });
+          raf2 = window.requestAnimationFrame(() => {
+            window.scrollTo({ top: savedY, left: 0, behavior: 'auto' });
+          });
+        });
+        return () => {
+          window.cancelAnimationFrame(raf1);
+          if (raf2) window.cancelAnimationFrame(raf2);
+        };
+      }
+      return;
+    }
     window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
-  }, [pathname]);
+  }, [location.key, location.pathname, navigationType]);
 
   return (
     <Suspense fallback={<PageSkeleton />}>

@@ -262,6 +262,144 @@ export function extractExplicitBulletStartDateMD(raw: string): number | null {
   return toMonthDayNum(mIdx + 1, day);
 }
 
+/**
+ * Extracts explicit calendar dates from Croatian "U dane ..." enumerations:
+ * e.g. "U dane 24., 28., 29., 30. i 31.12.2026. te 04., 05., 07., i 08.01.2027. putnici..."
+ * or "U dane 24., 28. i 29. prosinca..."
+ */
+function extractListedDatesMD(raw: string): number[] {
+  const m = raw.match(
+    /\bu\s+dane\s+([\s\S]+?)(?=\b(?:putnici|vlak\w*|autobus\w*|izostaj\w*|ne\s+prometuj\w*|zbog|od\s+ponedjeljka)\b|$)/i,
+  );
+  if (!m) return [];
+  const clause = m[1];
+  const out = new Set<number>();
+
+  // Form A: numeric day lists ending with DD.MM.[YYYY.] (e.g. "24., 28., 29., 30. i 31.12.2026.")
+  const numGroupRe =
+    /((?:\d{1,2}\s*\.\s*(?:,\s*|\s+i\s+|\s*,\s*i\s+|\s+)+)*)(\d{1,2})\s*\.\s*(\d{1,2})\s*\.(?:\s*20\d{2}\.?)?/g;
+  let nm: RegExpExecArray | null;
+  while ((nm = numGroupRe.exec(clause)) !== null) {
+    const month = Number.parseInt(nm[3], 10);
+    const lastDay = Number.parseInt(nm[2], 10);
+    if (month < 1 || month > 12) continue;
+    if (lastDay >= 1 && lastDay <= 31) out.add(toMonthDayNum(month, lastDay));
+    const priorDays = nm[1].match(/\d{1,2}/g) ?? [];
+    for (const ds of priorDays) {
+      const d = Number.parseInt(ds, 10);
+      if (d >= 1 && d <= 31) out.add(toMonthDayNum(month, d));
+    }
+  }
+
+  // Form B: named-month lists (e.g. "24., 28. i 29. prosinca")
+  const normClause = normalizeCroatianText(clause);
+  const namedGroupRe = /(\d{1,2}(?:\s*(?:i\s+)?\d{1,2})*)\s+([a-z]+)/g;
+  let lm: RegExpExecArray | null;
+  while ((lm = namedGroupRe.exec(normClause)) !== null) {
+    const mIdx = HR_MONTH_STEMS.findIndex((stem) => lm![2].startsWith(stem));
+    if (mIdx < 0) continue;
+    const days = lm[1].match(/\d{1,2}/g) ?? [];
+    for (const ds of days) {
+      const d = Number.parseInt(ds, 10);
+      if (d >= 1 && d <= 31) out.add(toMonthDayNum(mIdx + 1, d));
+    }
+  }
+
+  return Array.from(out);
+}
+
+/**
+ * Parses the date in a daily-notice heading ("Dnevne obavijesti za 29. prosinca 2026.")
+ * into a canonical `YYYY-MM-DD` string relative to `refDateStr`.
+ */
+export function extractDailyAlertHeadingDateStr(
+  alertTitle: string,
+  refDateStr: string,
+): string | null {
+  const [ryStr, rmStr, rdStr] = refDateStr.split('-');
+  const refY = Number.parseInt(ryStr, 10);
+  const refM = Number.parseInt(rmStr, 10);
+  const refD = Number.parseInt(rdStr, 10);
+  if (Number.isNaN(refY) || Number.isNaN(refM) || Number.isNaN(refD)) return null;
+
+  const normTitle = normalizeCroatianText(alertTitle);
+  const dm = normTitle.match(/za\s+(\d{1,2})\s+([a-z]+)(?:\s+(\d{4}))?/);
+  if (!dm) return null;
+  const day = Number.parseInt(dm[1], 10);
+  const mIdx = HR_MONTH_STEMS.findIndex((stem) => dm[2].startsWith(stem));
+  if (mIdx < 0 || day < 1 || day > 31) return null;
+  const month = mIdx + 1;
+  const year = dm[3]
+    ? Number.parseInt(dm[3], 10)
+    : inferYearNearRef(month, day, refY, refM, refD);
+  return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+/**
+ * Resolves the exact `YYYY-MM-DD` service date a daily-notice bullet refers to so clicking any
+ * train link ("Dana 31. prosinca ... 4802", "Dana 30. prosinca ... 795", or yesterday's
+ * overnight "2107") opens `/vlak/:id?date=YYYY-MM-DD` on the day the replacement actually runs.
+ */
+export function resolveDailyBulletDateStr(
+  bulletRaw: string,
+  alertTitle: string,
+  todayDateStr: string,
+): string {
+  const [tyStr, tmStr, tdStr] = todayDateStr.split('-');
+  const refY = Number.parseInt(tyStr, 10);
+  const refM = Number.parseInt(tmStr, 10);
+  const refD = Number.parseInt(tdStr, 10);
+  if (Number.isNaN(refY) || Number.isNaN(refM) || Number.isNaN(refD)) return todayDateStr;
+
+  // 1. Explicit single-day prefix ("Dana 31. prosinca...") -> always link to that exact date
+  const explicitMD = extractExplicitBulletStartDateMD(bulletRaw);
+  if (explicitMD !== null) {
+    const month = Math.floor(explicitMD / 100);
+    const day = explicitMD % 100;
+    const year = inferYearNearRef(month, day, refY, refM, refD);
+    return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  }
+
+  // 2. Recurring / multi-day bullets ("od ponedjeljka do petka", "Od 14 do 31.", "U dane ...") -> today
+  if (RECURRING_BULLET_RE.test(bulletRaw)) {
+    return todayDateStr;
+  }
+
+  // 3. Undated single-day bullet inside "Dnevne obavijesti za 29. prosinca 2026." -> heading date
+  const headingDate = extractDailyAlertHeadingDateStr(alertTitle, todayDateStr);
+  return headingDate ?? todayDateStr;
+}
+
+/**
+ * Resolves the target `YYYY-MM-DD` service date when clicking a train link inside any alert card
+ * (daily or upcoming works), so clicking e.g. `5003` inside upcoming `Novska - Sunja (11. - 29.1.)`
+ * opens `/vlak/5003?date=2027-01-11` where the replacement bus is actually active.
+ */
+export function resolveAlertLinkDateStr(
+  alert: ServiceAlert,
+  bulletRaw: string,
+  todayDateStr: string,
+): string {
+  if (alert.category === 'daily') {
+    return resolveDailyBulletDateStr(bulletRaw, alert.title, todayDateStr);
+  }
+  const [tyStr, tmStr, tdStr] = todayDateStr.split('-');
+  const refY = Number.parseInt(tyStr, 10);
+  const refM = Number.parseInt(tmStr, 10);
+  const refD = Number.parseInt(tdStr, 10);
+  if (Number.isNaN(refY) || Number.isNaN(refM) || Number.isNaN(refD)) return todayDateStr;
+
+  const bounds = resolveAlertDateBounds(alert, refY, refM, refD);
+  const todayYMD = toYmdNum(refY, refM, refD);
+  if (bounds?.startYMD && bounds.startYMD > todayYMD) {
+    const sy = Math.floor(bounds.startYMD / 10000);
+    const sm = Math.floor((bounds.startYMD % 10000) / 100);
+    const sd = bounds.startYMD % 100;
+    return `${String(sy).padStart(4, '0')}-${String(sm).padStart(2, '0')}-${String(sd).padStart(2, '0')}`;
+  }
+  return todayDateStr;
+}
+
 function dailyBulletAppliesToDate(
   raw: string,
   queryMonth: number,
@@ -279,18 +417,19 @@ function dailyBulletAppliesToDate(
     return explicitStartMD === queryMD;
   }
 
-  // 1. Explicit date mention: "29. prosinca" or "29.12." or "U dane 24., 28., 29., 30. i 31.12."
+  // 1. Explicit date list: "U dane 24., 28., 29., 30. i 31.12.2026. te 04., 05., 07., i 08.01.2027."
+  const listedDates = extractListedDatesMD(raw);
+  if (listedDates.length > 0) {
+    return listedDates.includes(queryMD);
+  }
+
+  // 2. Explicit single date mention: "29. prosinca" or "29.12."
   if (monthStem) {
     const explicitNamedRe = new RegExp(`\\b${queryDay}\\s+${monthStem}[a-z]*\\b`);
     if (explicitNamedRe.test(norm)) return true;
   }
   const explicitNumRe = new RegExp(`(?<!\\d)0?${queryDay}\\s*\\.\\s*0?${queryMonth}\\b`);
   if (explicitNumRe.test(raw)) return true;
-  const listDatesMatch = raw.match(/\bu\s+dane\s+([^.;]+)/i);
-  if (listDatesMatch) {
-    const segmentRe = new RegExp(`\\b0?${queryDay}\\.(?:\\s*,|\\s+i|\\s*0?${queryMonth}\\.)`);
-    if (segmentRe.test(listDatesMatch[1])) return true;
-  }
 
   // 2. Multi-day range inside bullet (e.g. "Od 14 do 31. prosinca, izuzev vikenda i blagdana")
   const subRanges = extractExplicitSubRanges(norm);
@@ -890,7 +1029,7 @@ function splitBulletIntroAndEntries(
   allowed: Set<string>,
 ): { intro: string; entries: string[] } {
   const colonIdx = bullet.search(/(?<!\d):\s+/);
-  if (colonIdx > 3 && colonIdx <= 260) {
+  if (colonIdx > 3 && colonIdx <= 460) {
     const intro = bullet.slice(0, colonIdx).trim();
     const rest = bullet.slice(colonIdx + 1).trim();
     const entries = rest
@@ -898,7 +1037,7 @@ function splitBulletIntroAndEntries(
       .map((s) => s.trim())
       .filter(Boolean)
       .flatMap((s) => splitIndependentSentences(s, allowed));
-    if (entries.length > 0) {
+    if (entries.length > 0 && extractCandidateTrainNums(rest, allowed).length > 0) {
       return { intro, entries };
     }
   }
@@ -1414,18 +1553,19 @@ export function isDailyBulletFinished(
   nowMinutesOfDay: number,
   graceMin = 30,
   todayDateStr?: string,
+  alertTitle?: string,
 ): boolean {
   if (!bullet || RECURRING_BULLET_RE.test(bullet)) return false;
-  // Never mark an advance future-dated bullet (e.g. "Dana 31. prosinca..." viewed on Dec 29) as finished!
-  const explicitMD = extractExplicitBulletStartDateMD(bullet);
-  if (explicitMD !== null && todayDateStr) {
-    const [, mStr, dStr] = todayDateStr.split('-');
-    const tm = Number.parseInt(mStr, 10);
-    const td = Number.parseInt(dStr, 10);
-    if (!Number.isNaN(tm) && !Number.isNaN(td) && explicitMD !== toMonthDayNum(tm, td)) {
-      return false;
-    }
+
+  const bulletDateStr = todayDateStr
+    ? resolveDailyBulletDateStr(bullet, alertTitle ?? '', todayDateStr)
+    : null;
+
+  // Never mark an advance future-dated bullet (e.g. "Dana 31. prosinca..." viewed on Dec 29/30) as finished!
+  if (bulletDateStr && todayDateStr && bulletDateStr > todayDateStr) {
+    return false;
   }
+
   const formatted = formatNoticeText(bullet);
   const re = /\b([01]?\d|2[0-3]):([0-5]\d)\b/g;
   let latestMin = -1;
@@ -1435,6 +1575,14 @@ export function isDailyBulletFinished(
     if (mins > latestMin) latestMin = mins;
   }
   if (latestMin < 0) return false;
+
+  // If this timed bullet belonged to yesterday's digest (e.g. Dec 29 22:11 viewed at 00:08 on Dec 30),
+  // it is already finished unless it's a post-midnight arrival (00:00–03:30) still within grace window.
+  if (bulletDateStr && todayDateStr && bulletDateStr < todayDateStr) {
+    if (latestMin < 210 && nowMinutesOfDay - latestMin <= graceMin) return false;
+    return true;
+  }
+
   // Don't mark early-morning (00:00–03:30) overnight arrivals as finished if it's still late evening
   if (latestMin < 210 && nowMinutesOfDay >= 1080) return false;
   return nowMinutesOfDay - latestMin > graceMin;

@@ -169,40 +169,63 @@ function serializeConfirmedStopsJson(map: Record<string, ConfirmedStopRecord>): 
 }
 
 /**
- * Loads today's accumulated confirmed-station trails from D1 so even on a cold Worker isolate,
- * every active train immediately displays its full color-coded trail of confirmed passed stops.
+ * Loads accumulated confirmed-station trails from D1 so even on a cold Worker isolate,
+ * every active train (including overnight trains from `prevServiceDate` still running past 00:00)
+ * immediately displays its full color-coded trail of confirmed passed stops.
  */
 export async function loadTodayConfirmedTrailsFromD1(
   db: D1Database | undefined,
   serviceDate: string,
-): Promise<Record<string, Record<string, ConfirmedStopRecord>>> {
-  const out: Record<string, Record<string, ConfirmedStopRecord>> = {};
-  if (!db) return out;
+  prevServiceDate?: string,
+): Promise<{
+  today: Record<string, Record<string, ConfirmedStopRecord>>;
+  prev: Record<string, Record<string, ConfirmedStopRecord>>;
+}> {
+  const today: Record<string, Record<string, ConfirmedStopRecord>> = {};
+  const prev: Record<string, Record<string, ConfirmedStopRecord>> = {};
+  if (!db) return { today, prev };
   const ready = await ensureLearnedSchema(db);
-  if (!ready) return out;
+  if (!ready) return { today, prev };
 
   try {
-    const res = await db
-      .prepare(
-        `SELECT train_number, confirmed_stops_json
-         FROM live_train_state
-         WHERE service_date = ?`,
-      )
-      .bind(serviceDate)
-      .all();
+    const res = prevServiceDate
+      ? await db
+          .prepare(
+            `SELECT train_number, service_date, confirmed_stops_json
+             FROM live_train_state
+             WHERE service_date IN (?, ?)`,
+          )
+          .bind(serviceDate, prevServiceDate)
+          .all()
+      : await db
+          .prepare(
+            `SELECT train_number, service_date, confirmed_stops_json
+             FROM live_train_state
+             WHERE service_date = ?`,
+          )
+          .bind(serviceDate)
+          .all();
     for (const r of res.results ?? []) {
-      const row = r as { train_number?: unknown; confirmed_stops_json?: string | null };
+      const row = r as {
+        train_number?: unknown;
+        service_date?: unknown;
+        confirmed_stops_json?: string | null;
+      };
       const tn = String(row.train_number ?? '');
+      const sd = String(row.service_date ?? '');
       if (!tn) continue;
       const trail = parseConfirmedStopsJson(row.confirmed_stops_json);
-      if (Object.keys(trail).length > 0) {
-        out[tn] = trail;
+      if (Object.keys(trail).length === 0) continue;
+      if (sd === serviceDate) {
+        today[tn] = trail;
+      } else if (prevServiceDate && sd === prevServiceDate) {
+        prev[tn] = trail;
       }
     }
   } catch {
     // Non-fatal
   }
-  return out;
+  return { today, prev };
 }
 
 interface ExistingSegRow {

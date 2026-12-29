@@ -266,62 +266,76 @@ async function getCachedLiveTelemetry(
 
     const updatedAt = new Date().toISOString();
 
-    // Sync today's confirmed-station trails from D1 on every 45s refresh (keeps all Cloudflare PoPs in sync!)
+    // Sync today's (and overnight yesterday's) confirmed-station trails from D1 on every 45s refresh
     if (Object.keys(live).length > 0) {
+      const prevDateStr = addDaysToDateStr(clock.dateStr, -1);
       if (cachedTrailsDate !== clock.dateStr) {
-        cachedTrailsByTrain = {};
+        // Keep yesterday's overnight trail keys alive past 00:00; prune anything older
+        const keepPrefix1 = `${clock.dateStr}|`;
+        const keepPrefix2 = `${prevDateStr}|`;
+        for (const k of Object.keys(cachedTrailsByTrain)) {
+          if (!k.startsWith(keepPrefix1) && !k.startsWith(keepPrefix2)) {
+            delete cachedTrailsByTrain[k];
+          }
+        }
         cachedTrailsDate = clock.dateStr;
       }
       const dbTrails = env.DB
-        ? await loadTodayConfirmedTrailsFromD1(env.DB, clock.dateStr)
-        : {};
+        ? await loadTodayConfirmedTrailsFromD1(
+            env.DB,
+            clock.dateStr,
+            clock.minutesOfDay < 780 ? prevDateStr : undefined,
+          )
+        : { today: {}, prev: {} };
       const b = bundleForLearning ?? (await getWorkerScheduleBundle(env, originUrl));
-      const prevDateStr = addDaysToDateStr(clock.dateStr, -1);
       for (const [tn, item] of Object.entries(live)) {
-        const existingTrail: Record<string, ConfirmedStopRecord> = {
-          ...(dbTrails[tn] ?? {}),
-          ...(cachedTrailsByTrain[tn] ?? {}),
-        };
-        if (b && item.confirmedStopName && item.delayMinutes !== null) {
-          let m = findTripForTrainOnDate(b, tn, clock.dateStr);
-          let effNowMin = clock.minutesOfDay;
-          if (clock.minutesOfDay < 780) {
-            const prevM = findTripForTrainOnDate(b, tn, prevDateStr);
-            if (
-              prevM &&
-              prevM.activeToday &&
-              prevM.trip.a[prevM.trip.a.length - 1] >= 1440 &&
-              clock.minutesOfDay + 1440 <= prevM.trip.a[prevM.trip.a.length - 1] + 180
-            ) {
-              const todayStart = m && m.activeToday ? m.trip.d[0] : Infinity;
-              if (clock.minutesOfDay < todayStart - 30) {
-                m = prevM;
-                effNowMin = clock.minutesOfDay + 1440;
-              }
+        let m = b ? findTripForTrainOnDate(b, tn, clock.dateStr) : null;
+        let effNowMin = clock.minutesOfDay;
+        let isOvernight = false;
+        if (b && clock.minutesOfDay < 780) {
+          const prevM = findTripForTrainOnDate(b, tn, prevDateStr);
+          if (
+            prevM &&
+            prevM.activeToday &&
+            prevM.trip.a[prevM.trip.a.length - 1] >= 1440 &&
+            clock.minutesOfDay + 1440 <= prevM.trip.a[prevM.trip.a.length - 1] + 180
+          ) {
+            const todayStart = m && m.activeToday ? m.trip.d[0] : Infinity;
+            if (clock.minutesOfDay < todayStart - 30) {
+              m = prevM;
+              effNowMin = clock.minutesOfDay + 1440;
+              isOvernight = true;
             }
           }
-          if (m && m.activeToday) {
-            const matched = matchHzppStationToStop(item.confirmedStopName, b, m.trip.s);
-            if (matched && matched.tripPos >= 0) {
-              const prevRec = existingTrail[matched.stopId];
-              const stabilizedDelay = stabilizeSameStationDelay(
-                prevRec?.delayMin,
-                item.delayMinutes,
-                m.trip.d[matched.tripPos],
-                effNowMin,
-              );
-              if (stabilizedDelay !== null) {
-                item.delayMinutes = stabilizedDelay;
-                existingTrail[matched.stopId] = {
-                  delayMin: stabilizedDelay,
-                  observedMin: prevRec?.observedMin ?? effNowMin,
-                };
-              }
+        }
+        const effServiceDate = isOvernight ? prevDateStr : clock.dateStr;
+        const cacheKey = `${effServiceDate}|${tn}`;
+        const dbTrailForTrain = isOvernight ? dbTrails.prev[tn] : dbTrails.today[tn];
+        const existingTrail: Record<string, ConfirmedStopRecord> = {
+          ...(dbTrailForTrain ?? {}),
+          ...(cachedTrailsByTrain[cacheKey] ?? {}),
+        };
+        if (b && item.confirmedStopName && item.delayMinutes !== null && m && m.activeToday) {
+          const matched = matchHzppStationToStop(item.confirmedStopName, b, m.trip.s);
+          if (matched && matched.tripPos >= 0) {
+            const prevRec = existingTrail[matched.stopId];
+            const stabilizedDelay = stabilizeSameStationDelay(
+              prevRec?.delayMin,
+              item.delayMinutes,
+              m.trip.d[matched.tripPos],
+              effNowMin,
+            );
+            if (stabilizedDelay !== null) {
+              item.delayMinutes = stabilizedDelay;
+              existingTrail[matched.stopId] = {
+                delayMin: stabilizedDelay,
+                observedMin: prevRec?.observedMin ?? effNowMin,
+              };
             }
           }
         }
         if (Object.keys(existingTrail).length > 0) {
-          cachedTrailsByTrain[tn] = existingTrail;
+          cachedTrailsByTrain[cacheKey] = existingTrail;
           item.confirmedStops = existingTrail;
         }
       }

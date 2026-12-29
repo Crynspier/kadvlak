@@ -372,9 +372,9 @@ function buildStructuredChangesWithAudit(
       continue;
     }
 
-    // Train-schedule bullet directly following a ":" intro (e.g. "5826 Šibenik 14.27 - Perković 14.56" or "vlak 971...")
+    // Train-schedule bullet directly following a ":" intro (e.g. "5826 Šibenik 14.27 - Perković 14.56" or "932 Bjelovar 8.51 - Gradec... - Putnici vlaka 932 nastavljaju...")
     const isShortTrainBullet =
-      /^(?:vlak\s+)?\d{3,5}\s+[A-ZČĆŽŠĐ]/i.test(cleaned) && cleaned.length <= 140;
+      /^(?:vlak\s+)?\d{3,5}\s+[A-ZČĆŽŠĐ]/i.test(cleaned) && cleaned.length <= 260;
     if (activeColonIntro && isShortTrainBullet) {
       groupedTrainLines.push(cleaned);
       continue;

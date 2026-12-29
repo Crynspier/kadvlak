@@ -1157,4 +1157,55 @@ describe('semantic Croatian daily-notice train classification', () => {
     const diags = inspectAlertParseDiagnostics(alerts, null, undefined, audits);
     expect(diags.some((d) => d.kind === 'dropped_content')).toBe(false);
   });
+
+  it('handles Dec 29 live edge cases: long 932->2232 bus-to-train bullets, Zabok same-number transfer, and advance Dana 31. prosinca isolation', () => {
+    const html = `
+      <h2>Stanje u prometu</h2>
+      <h3>Dnevne obavijesti za 29. prosinca 2026.</h3>
+      <p>Zbog tehničkih poteškoća, putnici sljedećih vlakova bit će prevezeni autobusima:</p>
+      <p>932 Bjelovar 8.51 – Gradec stajalište 9.27 - Putnici vlaka 932 nastavljaju putovanje od Gradeca do Zagreb GK vlakom 2232 Gradec stj. 10.42- Zagreb GK 11.37.</p>
+      <p>5805 Knin 08.02 – Perković 09.01</p>
+      <p>5802 Perković 09.02 – Knin 10.04</p>
+      <p>Zbog tehničkih poteškoća putnici vlakova 3003 i 3000 na relaciji Varaždin – Zagreb GK – Varaždin presjedaju u kolodvoru Zabok te nastavljaju putovanje vlakovima istih brojeva.</p>
+      <p>Dana 31. prosinca, zbog tehničkih poteškoća putnici sljedećih vlakova bit će prevezeni autobusima:</p>
+      <p>4802 Rijeka 10.30 – Permani stj. 11.19</p>
+    `;
+    const alerts = parseHzppInfoHtml(html);
+    expect(alerts).toHaveLength(1);
+    const daily = alerts[0];
+    const insights = extractAlertTrainInsights(daily);
+
+    // 1. Long 932->2232 line no longer breaks colon intro: 5805 and 5802 stay classified as 'bus', 932 -> 2232 as 'bus_to_train'
+    expect(insights.chips.some((c) => c.kind === 'bus' && c.trainNumber === '5805')).toBe(true);
+    expect(insights.chips.some((c) => c.kind === 'bus' && c.trainNumber === '5802')).toBe(true);
+    expect(
+      insights.chips.some(
+        (c) => c.kind === 'bus_to_train' && c.trainNumber === '932' && c.targetTrainNumber === '2232',
+      ),
+    ).toBe(true);
+
+    // 2. Same-number transfer at Zabok (3003, 3000) classifies cleanly as 'modified' (zero unclassified_train!)
+    expect(insights.chips.some((c) => c.kind === 'modified' && c.trainNumber === '3003')).toBe(true);
+    expect(insights.chips.some((c) => c.kind === 'modified' && c.trainNumber === '3000')).toBe(true);
+    expect(insights.chips.some((c) => c.kind === 'affected')).toBe(false);
+
+    // 3. Advance "Dana 31. prosinca ... 4802" must NOT match train 4802 on Dec 29, MUST match on Dec 31, and must NOT dim as "Prošlo" on Dec 29!
+    const miniBundle: ScheduleBundle = {
+      version: 'test',
+      generatedAt: '2026-12-29T00:00:00Z',
+      sourceLastModified: null,
+      stops: [
+        { id: 'ri', name: 'Rijeka', lat: 45.327, lon: 14.442 },
+        { id: 'pe', name: 'Permani', lat: 45.411, lon: 14.316 },
+      ],
+      routes: [{ id: 'r1', name: 'RI-PE' }],
+      trips: [
+        { n: '4802', r: 0, b: 0, w: 0, s: [0, 1], a: [630, 679], d: [630, 679], c: [[20261201, 20270131, 127]], km: 20 },
+      ],
+    };
+    expect(matchAlertsForTripOnDate(miniBundle, miniBundle.trips[0], [0, 1], [daily], '2026-12-29')).toHaveLength(0);
+    expect(matchAlertsForTripOnDate(miniBundle, miniBundle.trips[0], [0, 1], [daily], '2026-12-31')).toHaveLength(1);
+    const dec31Bullet = daily.changes!.find((c) => c.includes('4802'))!;
+    expect(isDailyBulletFinished(dec31Bullet, 18 * 60, 30, '2026-12-29')).toBe(false);
+  });
 });

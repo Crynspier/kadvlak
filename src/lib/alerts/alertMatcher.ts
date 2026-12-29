@@ -248,6 +248,20 @@ function parseTimeWindowMinutes(timeWindow: string | null | undefined): [number,
   return [start, end];
 }
 
+/**
+ * Extracts an explicit single calendar date from bullets prefixed with "Dana 31. prosinca..."
+ * (e.g. when HŽPP announces Dec 31 buses two days early inside Dec 29's daily digest).
+ */
+function extractExplicitBulletStartDateMD(raw: string): number | null {
+  const norm = normalizeCroatianText(raw);
+  const m = norm.match(/^dana\s+(\d{1,2})\s+([a-z]+)/);
+  if (!m) return null;
+  const day = Number.parseInt(m[1], 10);
+  const mIdx = HR_MONTH_STEMS.findIndex((stem) => m[2].startsWith(stem));
+  if (mIdx < 0 || day < 1 || day > 31) return null;
+  return toMonthDayNum(mIdx + 1, day);
+}
+
 function dailyBulletAppliesToDate(
   raw: string,
   queryMonth: number,
@@ -259,7 +273,13 @@ function dailyBulletAppliesToDate(
   const queryMD = toMonthDayNum(queryMonth, queryDay);
   const monthStem = HR_MONTH_STEMS[queryMonth - 1];
 
-  // 1. Explicit date mention: "Dana 29. prosinca" or "29.12." or "U dane 24., 28., 29., 30. i 31.12."
+  // 0. If bullet starts with an explicit single date ("Dana 31. prosinca..."), it applies ONLY to that date!
+  const explicitStartMD = extractExplicitBulletStartDateMD(raw);
+  if (explicitStartMD !== null) {
+    return explicitStartMD === queryMD;
+  }
+
+  // 1. Explicit date mention: "29. prosinca" or "29.12." or "U dane 24., 28., 29., 30. i 31.12."
   if (monthStem) {
     const explicitNamedRe = new RegExp(`\\b${queryDay}\\s+${monthStem}[a-z]*\\b`);
     if (explicitNamedRe.test(norm)) return true;
@@ -299,8 +319,8 @@ function dailyBulletAppliesToDate(
 /**
  * Checks whether any bullet inside a HŽPP daily digest explicitly covers `queryDate`
  * (e.g. HŽPP adds "Dana 29. prosinca..." at 16:45 on Dec 28 and keeps the heading as
- * "Dnevne obavijesti za 28. prosinca 2026." until ~06:00 AM on Dec 29, alongside
- * standing "od ponedjeljka do petka" / multi-day buses).
+ * "Dnevne obavijesti za 28. prosinca 2026." until ~06:00 AM on Dec 29, OR announces
+ * "Dana 31. prosinca..." two days in advance inside Dec 29's daily digest).
  */
 function dailyBulletsCoverDate(
   alert: ServiceAlert,
@@ -319,9 +339,11 @@ function dailyBulletsCoverDate(
 }
 
 /**
- * When a daily notice carries yesterday's heading overnight (`dateStr` != heading date),
- * narrows `changes` to ONLY the bullets that explicitly cover `dateStr` so undated
- * cancellations from yesterday (e.g. 2313 on Dec 28) never leak onto today (Dec 29).
+ * Scopes a daily notice's bullets strictly to `dateStr`:
+ * - When `dateStr` matches the heading date, excludes any bullet explicitly dated for a DIFFERENT
+ *   day (e.g. "Dana 31. prosinca ... 4802-4807" announced early inside Dec 29's digest).
+ * - When `dateStr` differs from the heading date (overnight carry-over or advance "Dana 31." lookup),
+ *   keeps ONLY bullets that explicitly cover `dateStr`.
  */
 function scopeDailyAlertToDate(alert: ServiceAlert, dateStr: string): ServiceAlert | null {
   if (alert.category !== 'daily') return alert;
@@ -331,21 +353,40 @@ function scopeDailyAlertToDate(alert: ServiceAlert, dateStr: string): ServiceAle
   if (Number.isNaN(Number.parseInt(yStr, 10)) || Number.isNaN(queryMonth) || Number.isNaN(queryDay)) {
     return alert;
   }
-  const normTitle = normalizeCroatianText(alert.title);
-  const dm = normTitle.match(/za\s+(\d{1,2})\s+([a-z]+)/);
-  if (!dm) return alert;
-  const day = Number.parseInt(dm[1], 10);
-  const mIdx = HR_MONTH_STEMS.findIndex((stem) => dm[2].startsWith(stem));
-  if (mIdx < 0 || (mIdx + 1 === queryMonth && day === queryDay)) {
-    return alert;
-  }
-  const { weekdayBit } = parseDateStr(dateStr);
+  const queryMD = toMonthDayNum(queryMonth, queryDay);
   const bullets =
     alert.changes && alert.changes.length > 0
       ? alert.changes
       : alert.summary
         ? [alert.summary]
         : [];
+
+  const normTitle = normalizeCroatianText(alert.title);
+  const dm = normTitle.match(/za\s+(\d{1,2})\s+([a-z]+)/);
+  let headingMatchesDate = true;
+  if (dm) {
+    const day = Number.parseInt(dm[1], 10);
+    const mIdx = HR_MONTH_STEMS.findIndex((stem) => dm[2].startsWith(stem));
+    if (mIdx >= 0) {
+      headingMatchesDate = mIdx + 1 === queryMonth && day === queryDay;
+    }
+  }
+
+  if (headingMatchesDate) {
+    const filtered = bullets.filter((b) => {
+      const explicitMD = extractExplicitBulletStartDateMD(b);
+      return explicitMD === null || explicitMD === queryMD;
+    });
+    if (filtered.length === bullets.length) return alert;
+    if (filtered.length === 0) return null;
+    return {
+      ...alert,
+      changes: filtered,
+      summary: filtered[0],
+    };
+  }
+
+  const { weekdayBit } = parseDateStr(dateStr);
   const validBullets = bullets.filter((b) =>
     dailyBulletAppliesToDate(b, queryMonth, queryDay, weekdayBit),
   );
@@ -393,10 +434,11 @@ export function isAlertActiveOnDateAndTime(
           (Date.UTC(queryYear, queryMonth - 1, queryDay) - Date.UTC(year, mIdx, day)) / 86_400_000,
         );
         if (
-          Math.abs(diffDays) <= 1 &&
+          diffDays >= -1 &&
+          diffDays <= 3 &&
           dailyBulletsCoverDate(alert, queryYear, queryMonth, queryDay, weekdayBit)
         ) {
-          // Valid overnight carry-over (e.g. 00:00-06:00 before HŽPP renames the heading)
+          // Valid overnight carry-over (00:00-06:00) or advance "Dana 31. prosinca..." announcement
         } else {
           return false;
         }
@@ -793,12 +835,12 @@ const DIRECT_TRAIN_SWAP_RE =
 const COUPLED_TRAIN_RE =
   /\b(?:spojen\w*\s+(?:s|sa)\s+vlakom|u\s+sastavu\s+vlaka|priklju[cč]en\w*\s+vlaku)\s+((?:\d{3,5}(?:\s*(?:,|i|\/)\s*)?)+)/i;
 const CONNECTING_TRAIN_RE =
-  /(?:presjedaj\w*\s+(?:na|u)|prelaz\w*\s+(?:na|u)|nastavljaj\w*\s+(?:putovanje\s+)?|dalje\s+(?:putuju\s+)?)\s*vlak(?:om|a|u|ove)?\s+((?:\d{3,5}(?:\s*(?:,|i|\/)\s*)?)+)/i;
+  /(?:presjedaj\w*\s+(?:na|u)|prelaz\w*\s+(?:na|u)|nastavljaj\w*\s+(?:putovanje\s+)?(?:[^.;]{0,60}?\s+)?|nastavit\s+[cć]e\s+(?:putovanje\s+)?(?:[^.;]{0,60}?\s+)?|dalje\s+(?:putuju\s+)?)\s*vlak(?:om|a|u|ove)?\s+((?:\d{3,5}(?:\s*(?:,|i|\/)\s*)?)+)/i;
 const THEN_BUS_RE =
   /(?:presjedaj\w*[^.;]{0,45}\b(?:autobus\w*|\bbus\b)|zamjensk\w*\s+autobus)/i;
 const DELAY_KEYWORD_RE = /\b(?:kasni\w*|ka[sš]njenj\w*|zaka[sš]njenj\w*)\b/i;
 const MODIFIED_KEYWORD_RE =
-  /\b(?:skra[cć]en\w*|ne\s+zaustavlja\w*|izmijenjen\w*|preusmjeren\w*|posebn\w*\s+vozn\w*)\b/i;
+  /\b(?:skra[cć]en\w*|ne\s+zaustavlja\w*|izmijenjen\w*|preusmjeren\w*|posebn\w*\s+vozn\w*|presjedaj\w*\s+u\s+(?:kolodvoru|stajali[sš]tu))\b/i;
 
 function extractCandidateTrainNums(text: string, allowed: Set<string>): string[] {
   const out: string[] = [];
@@ -1370,8 +1412,19 @@ export function isDailyBulletFinished(
   bullet: string,
   nowMinutesOfDay: number,
   graceMin = 30,
+  todayDateStr?: string,
 ): boolean {
   if (!bullet || RECURRING_BULLET_RE.test(bullet)) return false;
+  // Never mark an advance future-dated bullet (e.g. "Dana 31. prosinca..." viewed on Dec 29) as finished!
+  const explicitMD = extractExplicitBulletStartDateMD(bullet);
+  if (explicitMD !== null && todayDateStr) {
+    const [, mStr, dStr] = todayDateStr.split('-');
+    const tm = Number.parseInt(mStr, 10);
+    const td = Number.parseInt(dStr, 10);
+    if (!Number.isNaN(tm) && !Number.isNaN(td) && explicitMD !== toMonthDayNum(tm, td)) {
+      return false;
+    }
+  }
   const formatted = formatNoticeText(bullet);
   const re = /\b([01]?\d|2[0-3]):([0-5]\d)\b/g;
   let latestMin = -1;

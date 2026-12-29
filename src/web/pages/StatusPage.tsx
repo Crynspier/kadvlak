@@ -1068,7 +1068,7 @@ export function StatusPage() {
                         const isPast =
                           scope !== 'recurring' &&
                           scope !== 'station_info' &&
-                          isDailyBulletFinished(raw, clock.minutesOfDay);
+                          isDailyBulletFinished(raw, clock.minutesOfDay, 30, clock.dateStr);
                         const isFresh = isRecentlyAddedToday(meta, nowMs, 90);
                         const addedHHMM = meta?.isNewToday
                           ? formatZagrebTimeHHMM(meta.firstSeenAt)

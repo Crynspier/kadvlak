@@ -10,7 +10,6 @@ import {
   Bus,
   Check,
   ChevronDown,
-  ChevronUp,
   Clock,
   Copy,
   ExternalLink,
@@ -133,6 +132,7 @@ export function TrainPage() {
   const [tab, setTab] = useState<'stops' | 'history'>('stops');
   const [historyWindow, setHistoryWindow] = useState<'7d' | '30d'>('30d');
   const [alertsExpanded, setAlertsExpanded] = useState(false);
+  const [consistExpanded, setConsistExpanded] = useState(false);
   const [trainLiveFallback, setTrainLiveFallback] = useState<LiveTrainTelemetry | null>(null);
   const [history, setHistory] = useState<TrainDelayHistory | null>(null);
   const [copied, setCopied] = useState(false);
@@ -216,6 +216,7 @@ export function TrainPage() {
     setHistory(null);
     setTab('stops');
     setAlertsExpanded(false);
+    setConsistExpanded(false);
 
     // Only fetch single-train live fallback when shared /api/live cache doesn't already have it
     if (isToday && !liveByTrain[trainId]) {
@@ -1908,39 +1909,46 @@ export function TrainPage() {
                         ? 'Detalji obavijesti'
                         : 'Notice details'}
               </span>
-              {alertsExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+              <ChevronDown
+                size={14}
+                className="chevron-rotate shrink-0"
+                data-open={alertsExpanded}
+                aria-hidden="true"
+              />
             </button>
           </div>
 
-          {alertsExpanded && (
-            <div className="pt-2 border-t border-[var(--border)] flex flex-col gap-3 text-xs text-[var(--fg)]">
-              {snapshot.alerts.map((alert) => (
-                <div key={alert.id} className="flex flex-col gap-1.5">
-                  <div className="font-semibold text-[var(--status-warn)]">
-                    {alert.title}
-                    {alert.category !== 'daily' && alert.timeWindow ? ` (${alert.timeWindow})` : ''}
-                  </div>
-                  <p className="text-[var(--fg-muted)] leading-relaxed m-0">
-                    {formatNoticeDisplayText(getAlertSummaryForTrain(alert, snapshot.trainNumber))}
-                  </p>
-                  {alert.busStopLocations && alert.busStopLocations.length > 0 && (
-                    <div className="mt-0.5">
-                      <div className="font-medium text-[var(--fg)] mb-1">
-                        {lang === 'hr'
-                          ? 'Mjesta zaustavljanja zamjenskog autobusa:'
-                          : 'Replacement bus boarding locations:'}
-                      </div>
-                      <ul className="m-0 pl-4 flex flex-col gap-0.5 text-[11px] text-[var(--fg-muted)] leading-relaxed">
-                        {alert.busStopLocations.map((loc, idx) => (
-                          <li key={idx}>{loc}</li>
-                        ))}
-                      </ul>
+          <div className="collapsible-grid" data-open={alertsExpanded}>
+            <div className="collapsible-inner">
+              <div className="pt-2 border-t border-[var(--border)] flex flex-col gap-3 text-xs text-[var(--fg)]">
+                {snapshot.alerts.map((alert) => (
+                  <div key={alert.id} className="flex flex-col gap-1.5">
+                    <div className="font-semibold text-[var(--status-warn)]">
+                      {alert.title}
+                      {alert.category !== 'daily' && alert.timeWindow ? ` (${alert.timeWindow})` : ''}
                     </div>
-                  )}
-                </div>
-              ))}
+                    <p className="text-[var(--fg-muted)] leading-relaxed m-0">
+                      {formatNoticeDisplayText(getAlertSummaryForTrain(alert, snapshot.trainNumber))}
+                    </p>
+                    {alert.busStopLocations && alert.busStopLocations.length > 0 && (
+                      <div className="mt-0.5">
+                        <div className="font-medium text-[var(--fg)] mb-1">
+                          {lang === 'hr'
+                            ? 'Mjesta zaustavljanja zamjenskog autobusa:'
+                            : 'Replacement bus boarding locations:'}
+                        </div>
+                        <ul className="m-0 pl-4 flex flex-col gap-0.5 text-[11px] text-[var(--fg-muted)] leading-relaxed">
+                          {alert.busStopLocations.map((loc, idx) => (
+                            <li key={idx}>{loc}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
             </div>
-          )}
+          </div>
         </section>
       )}
 
@@ -2077,12 +2085,18 @@ export function TrainPage() {
               </div>
 
               {consistUnits.length > 0 && (
-                <details className="pt-2.5 border-t border-[var(--border)] group">
-                  <summary className="list-none inline-flex items-center gap-1.5 cursor-pointer text-xs font-semibold text-[var(--accent-text)] hover:underline select-none">
+                <div className="pt-2.5 border-t border-[var(--border)]">
+                  <button
+                    type="button"
+                    onClick={() => setConsistExpanded((v) => !v)}
+                    aria-expanded={consistExpanded}
+                    className="inline-flex items-center gap-1.5 cursor-pointer text-xs font-semibold text-[var(--accent-text)] hover:underline select-none"
+                  >
                     <ChevronDown
                       size={14}
                       strokeWidth={2}
-                      className="-rotate-90 transition-transform group-open:rotate-0 shrink-0"
+                      className="chevron-rotate shrink-0"
+                      data-open={consistExpanded}
                       aria-hidden="true"
                     />
                     <span>
@@ -2092,39 +2106,43 @@ export function TrainPage() {
                             consistUnits.length === 1 ? 'unit' : 'units'
                           })`}
                     </span>
-                  </summary>
-                  <div className="mt-2.5 flex flex-col gap-1.5">
-                    {consistUnits.map((unit) => (
-                      <div
-                        key={`${unit.index}-${unit.code}-${unit.uicCode ?? ''}`}
-                        className="px-3 py-2 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)] flex items-center justify-between gap-3 text-xs"
-                      >
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <span className="mono text-[11px] font-bold text-[var(--fg)] w-6 h-6 rounded-full bg-[var(--surface-subtle)] border border-[var(--border)] inline-flex items-center justify-center shrink-0">
-                            {unit.index}
-                          </span>
-                          <div className="min-w-0">
-                            <div className="font-semibold text-[var(--fg)] truncate">
-                              <span className="mono">{unit.code}</span>
-                              <span className="font-normal text-[var(--fg-muted)]">
-                                {' · '}
-                                {lang === 'hr' ? unit.roleHr : unit.roleEn}
+                  </button>
+                  <div className="collapsible-grid" data-open={consistExpanded}>
+                    <div className="collapsible-inner">
+                      <div className="mt-2.5 flex flex-col gap-1.5">
+                        {consistUnits.map((unit) => (
+                          <div
+                            key={`${unit.index}-${unit.code}-${unit.uicCode ?? ''}`}
+                            className="px-3 py-2 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)] flex items-center justify-between gap-3 text-xs"
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <span className="mono text-[11px] font-bold text-[var(--fg)] w-6 h-6 rounded-full bg-[var(--surface-subtle)] border border-[var(--border)] inline-flex items-center justify-center shrink-0">
+                                {unit.index}
                               </span>
-                            </div>
-                            {unit.uicCode && (
-                              <div className="mono text-[11px] text-[var(--fg-subtle)] mt-0.5">
-                                UIC {unit.uicCode}
+                              <div className="min-w-0">
+                                <div className="font-semibold text-[var(--fg)] truncate">
+                                  <span className="mono">{unit.code}</span>
+                                  <span className="font-normal text-[var(--fg-muted)]">
+                                    {' · '}
+                                    {lang === 'hr' ? unit.roleHr : unit.roleEn}
+                                  </span>
+                                </div>
+                                {unit.uicCode && (
+                                  <div className="mono text-[11px] text-[var(--fg-subtle)] mt-0.5">
+                                    UIC {unit.uicCode}
+                                  </div>
+                                )}
                               </div>
-                            )}
+                            </div>
+                            <span className="px-2 py-0.5 rounded bg-[var(--surface)] border border-[var(--border)] text-[11px] font-medium text-[var(--fg-muted)] shrink-0">
+                              {lang === 'hr' ? unit.tagHr : unit.tagEn}
+                            </span>
                           </div>
-                        </div>
-                        <span className="px-2 py-0.5 rounded bg-[var(--surface)] border border-[var(--border)] text-[11px] font-medium text-[var(--fg-muted)] shrink-0">
-                          {lang === 'hr' ? unit.tagHr : unit.tagEn}
-                        </span>
+                        ))}
                       </div>
-                    ))}
+                    </div>
                   </div>
-                </details>
+                </div>
               )}
             </div>
           );
@@ -2196,7 +2214,7 @@ export function TrainPage() {
           </div>
 
           {tab === 'stops' && (
-            <div className="flex flex-col">
+            <div key="train-tab-stops" className="card-reveal flex flex-col">
               {incomingTurnaround && (!scopeRange || scopeRange.startPos === 0 || showBeforeStops) && (
                 <Link
                   to={`/vlak/${encodeURIComponent(incomingTurnaround.trainNumber)}?date=${encodeURIComponent(dateStr)}`}
@@ -2705,7 +2723,7 @@ export function TrainPage() {
                     key: 'd16_30',
                     label: '+16-30 min',
                     pct: activeDist.buckets.d16_30,
-                    barColor: '#f97316',
+                    barColor: getPunctualityHex('minor_delay', theme === 'dark'),
                   },
                   {
                     key: 'd30Plus',
@@ -2717,7 +2735,7 @@ export function TrainPage() {
               : [];
 
             return (
-              <div className="flex flex-col gap-4">
+              <div key="train-tab-history" className="card-reveal flex flex-col gap-4">
                 <p className="text-xs text-[var(--fg-subtle)]">{t.historyNoticeOnlyNote}</p>
 
                 {activeDist && activeDist.sampleCount > 0 && (

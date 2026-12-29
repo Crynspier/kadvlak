@@ -461,7 +461,10 @@ export function MapPage() {
         {/* Side / Bottom Live Inspector */}
         <aside className="flex flex-col gap-3">
           {selected ? (
-            <div className="p-4 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--surface)] flex flex-col gap-2.5">
+            <div
+              key={selected.trainNumber}
+              className="card-reveal p-4 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--surface)] flex flex-col gap-2.5"
+            >
               <div className="flex items-center justify-between gap-2">
                 <span className="mono text-sm font-bold px-2 py-0.5 rounded bg-[var(--accent)] text-[var(--accent-fg)]">
                   {selected.category} {selected.trainNumber}

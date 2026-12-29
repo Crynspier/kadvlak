@@ -221,6 +221,12 @@
   backdrop-filter: none !important;
 }
 
+[data-glass="off"] .sheet-backdrop,
+[data-contrast="high"] .sheet-backdrop {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
 /* Okabe-Ito colorblind-safe semantic status tokens (deuteranopia, protanopia & tritanopia) */
 [data-cvd="safe"][data-theme="dark"],
 :root:not([data-theme="light"])[data-cvd="safe"] {
@@ -475,16 +481,47 @@ html[data-text-size="large"] {
 @keyframes page-enter-in {
   from {
     opacity: 0;
-    transform: translateY(4px);
+    transform: translateY(6px);
   }
   to {
     opacity: 1;
-    transform: translateY(0);
+    transform: none;
   }
 }
 
 .page-enter {
-  animation: page-enter-in 170ms var(--ease-out-expo) both;
+  animation: page-enter-in 200ms var(--ease-out-expo) both;
+}
+
+@keyframes dropdown-enter-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.99);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.dropdown-enter {
+  transform-origin: top center;
+  animation: dropdown-enter-in 140ms var(--ease-out-expo) both;
+}
+
+@keyframes card-reveal-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.card-reveal {
+  animation: card-reveal-in 190ms var(--ease-out-expo) both;
 }
 
 @keyframes live-pulse-ring {

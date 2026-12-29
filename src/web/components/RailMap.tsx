@@ -1278,19 +1278,19 @@ export function RailMap({
           ? Number(rawDelay)
           : null;
       const curLang = latestProps.current.lang;
-      const lightPal = getPunctualityPalette(false);
+      const popupPal = getPunctualityPalette(latestProps.current.theme === 'dark');
       const tone = classifyPunctuality(delayVal, true, false);
       if (popupRef.current) popupRef.current.remove();
       popupRef.current = new maplibregl.Popup({ closeButton: false, offset: 10, maxWidth: '280px' })
         .setLngLat(coords)
         .setHTML(
-          `<div style="font-family:var(--font-sans);font-size:12px;color:#111214;padding:2px 4px;line-height:1.35;">` +
+          `<div style="font-family:var(--font-sans);font-size:12px;color:var(--fg);padding:2px 4px;line-height:1.35;">` +
             `<div><strong>${name}</strong></div>` +
-            `<div style="margin-top:3px;font-size:11px;font-weight:600;color:${lightPal[tone]};">` +
+            `<div style="margin-top:3px;font-size:11px;font-weight:600;color:${popupPal[tone]};">` +
             `${curLang === 'hr' ? 'Prolaz potvrđen' : 'Pass-through confirmed'} · ${escapeHtml(
               formatPunctualityText(delayVal, true, curLang),
             )}</div>` +
-            `<div style="margin-top:2px;font-size:11px;color:#64748B;">${
+            `<div style="margin-top:2px;font-size:11px;color:var(--fg-muted);">${
               curLang === 'hr'
                 ? 'Brzi vlak prolazi bez zaustavljanja'
                 : 'Express train passes without stopping'
@@ -1322,10 +1322,10 @@ export function RailMap({
           ? Number(rawDelay)
           : null;
       const curLang = latestProps.current.lang;
-      const lightPal = getPunctualityPalette(false);
+      const popupPal = getPunctualityPalette(latestProps.current.theme === 'dark');
       const tone = isConfirmed ? classifyPunctuality(delayVal, true, false) : 'estimated';
       const statusHtml = isConfirmed
-        ? `<div style="margin-top:3px;font-size:11px;font-weight:600;color:${lightPal[tone]};">` +
+        ? `<div style="margin-top:3px;font-size:11px;font-weight:600;color:${popupPal[tone]};">` +
           `${curLang === 'hr' ? 'Potvrđeno' : 'Confirmed'} · ${escapeHtml(
             formatPunctualityText(delayVal, true, curLang),
           )}</div>`
@@ -1333,11 +1333,11 @@ export function RailMap({
       const stationHref = stopId ? `/kolodvor/${encodeURIComponent(stopId)}` : '';
       const mapsHref = `https://www.google.com/maps/dir/?api=1&destination=${coords[1].toFixed(6)},${coords[0].toFixed(6)}`;
       const actionsHtml = stopId
-        ? `<div style="margin-top:6px;padding-top:5px;border-top:1px solid #E2E8F0;display:flex;align-items:center;gap:10px;font-size:11px;font-weight:600;">` +
-          `<a href="${stationHref}" data-kadvlak-station-id="${escapeHtml(stopId)}" style="color:#1D4ED8;text-decoration:none;">${
+        ? `<div style="margin-top:6px;padding-top:5px;border-top:1px solid var(--border);display:flex;align-items:center;gap:10px;font-size:11px;font-weight:600;">` +
+          `<a href="${stationHref}" data-kadvlak-station-id="${escapeHtml(stopId)}" style="color:var(--accent-text);text-decoration:none;">${
             curLang === 'hr' ? 'Otvori kolodvor →' : 'Open station →'
           }</a>` +
-          `<a href="${mapsHref}" target="_blank" rel="noopener noreferrer" style="color:#475569;text-decoration:none;">${
+          `<a href="${mapsHref}" target="_blank" rel="noopener noreferrer" style="color:var(--fg-muted);text-decoration:none;">${
             curLang === 'hr' ? 'Upute ↗' : 'Directions ↗'
           }</a>` +
           `</div>`
@@ -1346,17 +1346,17 @@ export function RailMap({
       popupRef.current = new maplibregl.Popup({ closeButton: false, offset: 10, maxWidth: '280px' })
         .setLngLat(coords)
         .setHTML(
-          `<div style="font-family:var(--font-sans);font-size:12px;color:#111214;padding:2px 4px;line-height:1.35;">` +
+          `<div style="font-family:var(--font-sans);font-size:12px;color:var(--fg);padding:2px 4px;line-height:1.35;">` +
             `<div><strong>${name}</strong>${
               timeLabel ? ` <span style="font-family:var(--font-mono);margin-left:6px;">${timeLabel}</span>` : ''
             }</div>` +
             statusHtml +
             (busNote
-              ? `<div style="margin-top:4px;font-size:11px;color:#92400E;"><strong>${
+              ? `<div style="margin-top:4px;font-size:11px;color:var(--status-warn);"><strong>${
                   curLang === 'hr' ? 'Autobus (HŽPP):' : 'Bus (HŽPP):'
                 }</strong> ${busNote}</div>`
               : busMode === 'forecourt'
-                ? `<div style="margin-top:4px;font-size:11px;color:#92400E;">${
+                ? `<div style="margin-top:4px;font-size:11px;color:var(--status-warn);">${
                     curLang === 'hr'
                       ? 'Autobus: procijenjeno kod kolodvora (HŽPP nije objavio točnu lokaciju).'
                       : 'Bus: estimated at station forecourt (no exact HŽPP pickup note).'
@@ -1397,13 +1397,13 @@ export function RailMap({
       popupRef.current = new maplibregl.Popup({ closeButton: false, offset: 10, maxWidth: '260px' })
         .setLngLat(coords)
         .setHTML(
-          `<div style="font-family:var(--font-sans);font-size:12px;color:#111214;padding:2px 4px;line-height:1.35;">` +
+          `<div style="font-family:var(--font-sans);font-size:12px;color:var(--fg);padding:2px 4px;line-height:1.35;">` +
             `<div style="font-weight:700;">${name}</div>` +
             `<div style="margin-top:6px;display:flex;align-items:center;gap:10px;font-size:11px;font-weight:600;">` +
-            `<a href="${stationHref}" data-kadvlak-station-id="${escapeHtml(stopId)}" style="color:#1D4ED8;text-decoration:none;">${
+            `<a href="${stationHref}" data-kadvlak-station-id="${escapeHtml(stopId)}" style="color:var(--accent-text);text-decoration:none;">${
               curLang === 'hr' ? 'Otvori kolodvor →' : 'Open station →'
             }</a>` +
-            `<a href="${mapsHref}" target="_blank" rel="noopener noreferrer" style="color:#475569;text-decoration:none;">${
+            `<a href="${mapsHref}" target="_blank" rel="noopener noreferrer" style="color:var(--fg-muted);text-decoration:none;">${
               curLang === 'hr' ? 'Upute ↗' : 'Directions ↗'
             }</a>` +
             `</div>` +
@@ -1456,14 +1456,14 @@ export function RailMap({
       popupRef.current = new maplibregl.Popup({ closeButton: false, offset: 10, maxWidth: '280px' })
         .setLngLat(coords)
         .setHTML(
-          `<div style="font-family:var(--font-sans);font-size:12px;color:#111214;padding:2px 4px;line-height:1.35;">` +
+          `<div style="font-family:var(--font-sans);font-size:12px;color:var(--fg);padding:2px 4px;line-height:1.35;">` +
             `<div style="font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:0.03em;color:${
-              hasOfficialNote ? '#B45309' : '#64748B'
+              hasOfficialNote ? 'var(--status-warn)' : 'var(--fg-subtle)'
             };">${titleLabel}</div>` +
             `<div style="font-weight:700;margin-top:2px;">${name}</div>` +
-            `<div style="margin-top:3px;font-size:11px;color:#334155;">${note || fallbackNote}</div>` +
+            `<div style="margin-top:3px;font-size:11px;color:var(--fg-muted);">${note || fallbackNote}</div>` +
             `<div style="margin-top:6px;font-size:11px;font-weight:600;">` +
-            `<a href="${mapsHref}" target="_blank" rel="noopener noreferrer" style="color:#1D4ED8;text-decoration:none;">${
+            `<a href="${mapsHref}" target="_blank" rel="noopener noreferrer" style="color:var(--accent-text);text-decoration:none;">${
               curLang === 'hr' ? 'Upute do stajališta busa ↗' : 'Directions to bus stop ↗'
             }</a>` +
             `</div>` +
@@ -1714,7 +1714,7 @@ export function RailMap({
             onClick={onClearSelection}
             aria-label={lang === 'hr' ? 'Poništi fokus vlaka' : 'Clear train focus'}
             title={lang === 'hr' ? 'Poništi fokus i vrati pregled cijele karte' : 'Clear focus and reset map view'}
-            className="absolute top-2.5 left-2.5 z-10 inline-flex items-center gap-1.5 min-h-[34px] px-2.5 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg)]/95 text-xs font-semibold text-[var(--fg)] hover:border-[var(--accent)] hover:text-[var(--accent-text)] cursor-pointer transition-colors"
+            className="glass-sheet card-reveal absolute top-2.5 left-2.5 z-10 inline-flex items-center gap-1.5 min-h-[34px] px-2.5 rounded-[var(--radius-sm)] border border-[var(--border-strong)] text-xs font-semibold text-[var(--fg)] hover:border-[var(--accent)] hover:text-[var(--accent-text)] cursor-pointer transition-colors"
           >
             <X size={14} strokeWidth={2.2} aria-hidden="true" />
             <span>
@@ -1724,7 +1724,7 @@ export function RailMap({
         )}
       </div>
       {showLegend && (() => {
-        const pal = getPunctualityPalette(theme === 'dark');
+        const pal = getPunctualityPalette(theme === 'dark', cvdSafe);
         const focusedTrain = selectedTrainNumber
           ? trains.find((tr) => tr.trainNumber === selectedTrainNumber) ?? null
           : null;
@@ -1798,10 +1798,10 @@ export function RailMap({
                 <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1">
                   <span className="inline-flex items-center gap-1.5">
                     <span className="inline-flex items-center gap-0.5">
-                      <span className="w-2 h-2 rounded-full bg-[#38BDF8] inline-block" />
-                      <span className="w-2 h-2 rounded-full bg-[#2FB36D] inline-block" />
-                      <span className="w-2 h-2 rounded-full bg-[#F97316] inline-block" />
-                      <span className="w-2 h-2 rounded-full bg-[#EF4444] inline-block" />
+                      <span className="w-2 h-2 rounded-full inline-block" style={{ backgroundColor: pal.early }} />
+                      <span className="w-2 h-2 rounded-full inline-block" style={{ backgroundColor: pal.on_time }} />
+                      <span className="w-2 h-2 rounded-full inline-block" style={{ backgroundColor: pal.minor_delay }} />
+                      <span className="w-2 h-2 rounded-full inline-block" style={{ backgroundColor: pal.moderate_delay }} />
                     </span>
                     {lang === 'hr'
                       ? 'Potvrđene stanice (ranije · na vrijeme · kasni)'
@@ -1810,7 +1810,7 @@ export function RailMap({
                   {stops.length > 0 && (
                     <>
                       <span className="inline-flex items-center gap-1.5">
-                        <span className="w-2 h-2 rounded-full bg-[#64748B] inline-block" />
+                        <span className="w-2 h-2 rounded-full inline-block" style={{ backgroundColor: pal.unconfirmedPassed }} />
                         {lang === 'hr' ? 'Prođena (nepotvrđena)' : 'Passed (unconfirmed)'}
                       </span>
                       <span className="inline-flex items-center gap-1.5">
@@ -1821,7 +1821,7 @@ export function RailMap({
                   )}
                   {hasBusRouteLegend && (
                     <span className="inline-flex items-center gap-1.5">
-                      <span className="w-4 border-t-2 border-[#E5A00D] inline-block" />
+                      <span className="w-4 border-t-2 inline-block" style={{ borderColor: pal.bus }} />
                       {lang === 'hr' ? 'Ruta zamjenskog autobusa' : 'Replacement bus route'}
                     </span>
                   )}
@@ -1846,29 +1846,29 @@ export function RailMap({
                     {lang === 'hr' ? 'Vlakovi i potvrđene stanice:' : 'Trains & confirmed stops:'}
                   </span>
                   <span className="inline-flex items-center gap-1.5">
-                    <span className="w-2.5 h-2.5 rounded-full bg-[#38BDF8] inline-block" />
+                    <span className="w-2.5 h-2.5 rounded-full inline-block" style={{ backgroundColor: pal.early }} />
                     {lang === 'hr' ? 'Ranije (<0)' : 'Early (<0)'}
                   </span>
                   <span className="inline-flex items-center gap-1.5">
-                    <span className="w-2.5 h-2.5 rounded-full bg-[#2FB36D] inline-block" />
+                    <span className="w-2.5 h-2.5 rounded-full inline-block" style={{ backgroundColor: pal.on_time }} />
                     {lang === 'hr' ? 'Na vrijeme (0)' : 'On time (0)'}
                   </span>
                   <span className="inline-flex items-center gap-1.5">
                     <span className="inline-flex items-center gap-0.5">
-                      <span className="w-2 h-2 rounded-full bg-[#F97316] inline-block" />
-                      <span className="w-2 h-2 rounded-full bg-[#EF4444] inline-block" />
-                      <span className="w-2 h-2 rounded-full bg-[#F43F5E] inline-block" />
+                      <span className="w-2 h-2 rounded-full inline-block" style={{ backgroundColor: pal.minor_delay }} />
+                      <span className="w-2 h-2 rounded-full inline-block" style={{ backgroundColor: pal.moderate_delay }} />
+                      <span className="w-2 h-2 rounded-full inline-block" style={{ backgroundColor: pal.severe_delay }} />
                     </span>
                     {lang === 'hr'
                       ? 'Kašnjenje (+1–5 / +6–15 / +15+)'
                       : 'Delay (+1–5 / +6–15 / +15+)'}
                   </span>
                   <span className="inline-flex items-center gap-1.5">
-                    <span className="w-2.5 h-2.5 rounded-full bg-[#3B82F6] inline-block" />
+                    <span className="w-2.5 h-2.5 rounded-full inline-block" style={{ backgroundColor: pal.estimated }} />
                     {lang === 'hr' ? 'Procjena (po voznom redu)' : 'Timetable estimate'}
                   </span>
                   <span className="inline-flex items-center gap-1.5">
-                    <span className="w-2.5 h-2.5 rounded-full bg-[var(--status-warn)] inline-block" />
+                    <span className="w-2.5 h-2.5 rounded-full inline-block" style={{ backgroundColor: pal.bus }} />
                     {lang === 'hr' ? 'Zamjenski bus' : 'Replacement bus'}
                   </span>
                 </div>
@@ -1885,7 +1885,7 @@ export function RailMap({
                     )}
                     {hasBusRouteLegend && (
                       <span className="inline-flex items-center gap-1.5">
-                        <span className="w-4 border-t-2 border-[#E5A00D] inline-block" />
+                        <span className="w-4 border-t-2 inline-block" style={{ borderColor: pal.bus }} />
                         {lang === 'hr' ? 'Ruta zamjenskog autobusa' : 'Replacement bus route'}
                       </span>
                     )}

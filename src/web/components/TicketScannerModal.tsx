@@ -304,8 +304,8 @@ export default function TicketScannerModal({
         }
       }}
     >
-      <div className="sheet-panel glass-sheet w-full sm:max-w-md rounded-t-[var(--radius-lg)] sm:rounded-[var(--radius-lg)] border border-[var(--border-strong)] p-4 sm:p-5 flex flex-col gap-4 max-h-[90vh] overflow-y-auto">
-        <div className="flex items-center justify-between gap-2 pb-3 border-b border-[var(--border)]">
+      <div className="sheet-panel glass-sheet w-full sm:max-w-md max-h-[90svh] overflow-y-auto rounded-t-[var(--radius-lg)] sm:rounded-[var(--radius-lg)] border border-[var(--border-strong)] flex flex-col">
+        <div className="sticky top-0 z-10 glass-bar px-4 py-3 border-b border-[var(--border)] flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <ScanLine size={17} strokeWidth={2} className="text-[var(--accent-text)]" aria-hidden="true" />
             <h2 className="text-base font-bold text-[var(--fg)]">
@@ -325,6 +325,7 @@ export default function TicketScannerModal({
           </button>
         </div>
 
+        <div className="p-4 sm:p-5 flex flex-col gap-4">
         <p className="text-xs text-[var(--fg-muted)] leading-relaxed m-0">
           {lang === 'hr'
             ? 'Skeniraj Aztec barkod kamerom ili učitaj HŽPP PDF kartu kako bi odmah otvorio točan vlak i svoju dionicu.'
@@ -472,24 +473,26 @@ export default function TicketScannerModal({
             </span>
           </button>
 
-          {showPaste && (
-            <form onSubmit={handlePasteSubmit} className="flex flex-col gap-2">
-              <textarea
-                rows={3}
-                value={pasteText}
-                onChange={(e) => setPasteText(e.target.value)}
-                placeholder={
-                  lang === 'hr'
-                    ? 'Npr. Broj vlaka: 4064, Zagreb Glavni kol. - Karlovac, 07.12.2026'
-                    : 'E.g. Train: 4064, Zagreb Glavni kol. - Karlovac, 07.12.2026'
-                }
-                className="field-input !h-auto py-2 text-xs"
-              />
-              <button type="submit" disabled={!pasteText.trim() || busy} className="btn-ghost !min-h-[34px] text-xs self-end">
-                {lang === 'hr' ? 'Prepoznaj' : 'Parse'}
-              </button>
-            </form>
-          )}
+          <div className="collapsible-grid" data-open={showPaste}>
+            <div className="collapsible-inner">
+              <form onSubmit={handlePasteSubmit} className="flex flex-col gap-2 pt-0.5">
+                <textarea
+                  rows={3}
+                  value={pasteText}
+                  onChange={(e) => setPasteText(e.target.value)}
+                  placeholder={
+                    lang === 'hr'
+                      ? 'Npr. Broj vlaka: 4064, Zagreb Glavni kol. - Karlovac, 07.12.2026'
+                      : 'E.g. Train: 4064, Zagreb Glavni kol. - Karlovac, 07.12.2026'
+                  }
+                  className="field-input !h-auto py-2 text-xs"
+                />
+                <button type="submit" disabled={!pasteText.trim() || busy} className="btn-ghost !min-h-[34px] text-xs self-end">
+                  {lang === 'hr' ? 'Prepoznaj' : 'Parse'}
+                </button>
+              </form>
+            </div>
+          </div>
 
           <div className="flex items-center gap-1.5 text-[11px] text-[var(--fg-subtle)] pt-1">
             <Lock size={11} strokeWidth={2} className="shrink-0" aria-hidden="true" />
@@ -499,6 +502,7 @@ export default function TicketScannerModal({
                 : '100% local on your device, never uploaded.'}
             </span>
           </div>
+        </div>
         </div>
       </div>
     </div>

@@ -247,6 +247,9 @@ export function StationPage() {
                   row.hasReplacementBus,
                 );
                 const statusColor = getPunctualityHex(tone, true);
+                const cancelColor = getPunctualityHex('severe_delay', true);
+                const urgentColor = getPunctualityHex('minor_delay', true);
+                const soonColor = getPunctualityHex('early', true);
                 const countdownMin = getCountdownMinutes(
                   row.timeMin,
                   row.estimatedTimeMin,
@@ -279,10 +282,9 @@ export function StationPage() {
 
                     <span
                       className={`mono text-xs sm:text-sm font-bold px-2 py-0.5 rounded text-center ${
-                        cancelInfo
-                          ? 'bg-[#F05A48]/20 text-[#F05A48] line-through'
-                          : 'bg-white/10 text-[#F8FAFC]'
+                        cancelInfo ? 'line-through bg-white/10' : 'bg-white/10 text-[#F8FAFC]'
                       }`}
+                      style={cancelInfo ? { color: cancelColor } : undefined}
                     >
                       {row.category} {row.trainNumber}
                     </span>
@@ -304,7 +306,7 @@ export function StationPage() {
 
                     <div className="flex flex-col items-end gap-0.5 text-right">
                       {cancelInfo ? (
-                        <div className="mono text-xs sm:text-sm font-bold text-[#F05A48]">
+                        <div className="mono text-xs sm:text-sm font-bold" style={{ color: cancelColor }}>
                           {cancelInfo.replacementTrain
                             ? `${lang === 'hr' ? 'Izostaje' : 'Cancelled'} → ${cancelInfo.replacementTrain}`
                             : lang === 'hr'
@@ -330,13 +332,15 @@ export function StationPage() {
                           </div>
                           {countdownMin !== null && (
                             <span
-                              className={`mono text-[11px] font-semibold ${
-                                countdownMin <= 10
-                                  ? 'text-[#F59E0B]'
-                                  : countdownMin <= 30
-                                    ? 'text-[#60A5FA]'
-                                    : 'text-[#94A3B8]'
-                              }`}
+                              className="mono text-[11px] font-semibold"
+                              style={{
+                                color:
+                                  countdownMin <= 10
+                                    ? urgentColor
+                                    : countdownMin <= 30
+                                      ? soonColor
+                                      : '#94A3B8',
+                              }}
                             >
                               {formatCountdownLabel(countdownMin)}
                             </span>
@@ -530,17 +534,22 @@ export function StationPage() {
       </div>
 
       {/* Departures / Arrivals Tabs */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)]">
-        <div role="tablist" className="flex items-center gap-1">
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[var(--border)]">
+        <div
+          role="tablist"
+          className="segmented-tabs"
+          data-index={tab === 'departures' ? 0 : 1}
+        >
+          <span className="segmented-thumb" aria-hidden="true" />
           <button
             type="button"
             role="tab"
             aria-selected={tab === 'departures'}
             onClick={() => setTab('departures')}
-            className={`px-3.5 py-2 text-sm font-semibold border-b-2 -mb-px cursor-pointer ${
+            className={`relative z-10 px-3.5 py-1.5 text-sm font-semibold cursor-pointer transition-colors ${
               tab === 'departures'
-                ? 'border-[var(--accent)] text-[var(--fg)]'
-                : 'border-transparent text-[var(--fg-muted)] hover:text-[var(--fg)]'
+                ? 'text-[var(--accent-fg)]'
+                : 'text-[var(--fg-muted)] hover:text-[var(--fg)]'
             }`}
           >
             {t.departures}
@@ -550,10 +559,10 @@ export function StationPage() {
             role="tab"
             aria-selected={tab === 'arrivals'}
             onClick={() => setTab('arrivals')}
-            className={`px-3.5 py-2 text-sm font-semibold border-b-2 -mb-px cursor-pointer ${
+            className={`relative z-10 px-3.5 py-1.5 text-sm font-semibold cursor-pointer transition-colors ${
               tab === 'arrivals'
-                ? 'border-[var(--accent)] text-[var(--fg)]'
-                : 'border-transparent text-[var(--fg-muted)] hover:text-[var(--fg)]'
+                ? 'text-[var(--accent-fg)]'
+                : 'text-[var(--fg-muted)] hover:text-[var(--fg)]'
             }`}
           >
             {t.arrivals}
@@ -564,7 +573,7 @@ export function StationPage() {
           <button
             type="button"
             onClick={() => setShowPast((p) => !p)}
-            className="text-xs text-[var(--fg-muted)] hover:text-[var(--fg)] py-2 cursor-pointer"
+            className="text-xs text-[var(--fg-muted)] hover:text-[var(--fg)] py-1.5 cursor-pointer transition-colors"
           >
             {showPast
               ? lang === 'hr'
@@ -579,13 +588,13 @@ export function StationPage() {
 
       {/* Timetable Rows */}
       {visibleRows.length === 0 ? (
-        <div className="py-8 text-sm text-[var(--fg-muted)]">
+        <div key={`${tab}-empty`} className="card-reveal py-8 text-sm text-[var(--fg-muted)]">
           {lang === 'hr'
             ? 'Nema polazaka ili dolazaka na odabrani datum.'
             : 'No departures or arrivals on the selected date.'}
         </div>
       ) : (
-        <div className="flex flex-col">
+        <div key={tab} className="card-reveal flex flex-col">
           {visibleRows.map((row) => {
             const effectiveMin = Math.max(row.timeMin, row.estimatedTimeMin);
             const passed = isPastDate || (isToday && effectiveMin < clock.minutesOfDay);

@@ -172,7 +172,7 @@ export function StationAutocomplete({
         <ul
           id={listId}
           role="listbox"
-          className="absolute left-0 right-0 top-[calc(100%+4px)] z-40 max-h-64 overflow-y-auto rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--surface)] py-1"
+          className="glass-sheet dropdown-enter absolute left-0 right-0 top-[calc(100%+4px)] z-40 max-h-64 overflow-y-auto rounded-[var(--radius-md)] border border-[var(--border-strong)] py-1"
         >
           {suggestions.map((item, i) => (
             <li

@@ -249,6 +249,7 @@ export function StatusPage() {
   const [selectedDailySubIdx, setSelectedDailySubIdx] = useState<number | null>(null);
   const [query, setQuery] = useState('');
   const [expandedAlertIds, setExpandedAlertIds] = useState<Set<string>>(() => new Set());
+  const [recurringOpenByAlert, setRecurringOpenByAlert] = useState<Record<string, boolean>>({});
 
   const toggleAlertExpanded = (id: string) => {
     setExpandedAlertIds((prev) => {
@@ -1277,39 +1278,55 @@ export function StatusPage() {
                             </div>
                           )}
 
-                          {recurringItems.length > 0 && (
-                            <details
-                              open={autoOpenRecurring}
-                              className="group rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface-subtle)]/60 px-2.5 py-2"
-                            >
-                              <summary className="list-none flex items-center justify-between gap-2 cursor-pointer select-none text-xs font-semibold text-[var(--fg)]">
-                                <span className="inline-flex items-center gap-1.5">
-                                  <Bus
-                                    size={13}
+                          {recurringItems.length > 0 && (() => {
+                            const isRecurringOpen =
+                              recurringOpenByAlert[alert.id] ?? autoOpenRecurring;
+                            return (
+                              <div className="rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface-subtle)]/60 px-2.5 py-2">
+                                <button
+                                  type="button"
+                                  aria-expanded={isRecurringOpen}
+                                  onClick={() =>
+                                    setRecurringOpenByAlert((prev) => ({
+                                      ...prev,
+                                      [alert.id]: !(prev[alert.id] ?? autoOpenRecurring),
+                                    }))
+                                  }
+                                  className="w-full flex items-center justify-between gap-2 cursor-pointer select-none text-xs font-semibold text-[var(--fg)] text-left"
+                                >
+                                  <span className="inline-flex items-center gap-1.5">
+                                    <Bus
+                                      size={13}
+                                      strokeWidth={2}
+                                      className="text-[var(--status-warn)] shrink-0"
+                                      aria-hidden="true"
+                                    />
+                                    <span>
+                                      {lang === 'hr'
+                                        ? `Stalni / višednevni zamjenski busevi (${recurringItems.length})`
+                                        : `Standing / multi-day replacement buses (${recurringItems.length})`}
+                                    </span>
+                                  </span>
+                                  <ChevronDown
+                                    size={14}
                                     strokeWidth={2}
-                                    className="text-[var(--status-warn)] shrink-0"
+                                    className="chevron-rotate text-[var(--fg-subtle)] shrink-0"
+                                    data-open={isRecurringOpen}
                                     aria-hidden="true"
                                   />
-                                  <span>
-                                    {lang === 'hr'
-                                      ? `Stalni / višednevni zamjenski busevi (${recurringItems.length})`
-                                      : `Standing / multi-day replacement buses (${recurringItems.length})`}
-                                  </span>
-                                </span>
-                                <ChevronDown
-                                  size={14}
-                                  strokeWidth={2}
-                                  className="text-[var(--fg-subtle)] transition-transform group-open:rotate-180 shrink-0"
-                                  aria-hidden="true"
-                                />
-                              </summary>
-                              <ul className="mt-2 mb-0 pl-4 flex flex-col gap-1.5 text-xs text-[var(--fg-muted)] leading-relaxed">
-                                {recurringItems.map((item) => (
-                                  <li key={item.origIdx}>{renderLinkedBullet(item.raw)}</li>
-                                ))}
-                              </ul>
-                            </details>
-                          )}
+                                </button>
+                                <div className="collapsible-grid" data-open={isRecurringOpen}>
+                                  <div className="collapsible-inner">
+                                    <ul className="mt-2 mb-0 pl-4 flex flex-col gap-1.5 text-xs text-[var(--fg-muted)] leading-relaxed">
+                                      {recurringItems.map((item) => (
+                                        <li key={item.origIdx}>{renderLinkedBullet(item.raw)}</li>
+                                      ))}
+                                    </ul>
+                                  </div>
+                                </div>
+                              </div>
+                            );
+                          })()}
 
                           {stationInfoItems.length > 0 && (
                             <div className="rounded-[var(--radius-sm)] border border-[var(--border)] px-2.5 py-1.5 flex flex-col gap-1">

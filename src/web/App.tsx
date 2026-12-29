@@ -1,4 +1,4 @@
-import { Suspense } from 'react';
+import { Suspense, useEffect, type ReactNode } from 'react';
 import { BrowserRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Footer } from './components/Footer';
@@ -43,27 +43,38 @@ const NotFoundPage = lazyWithRetry(() =>
   import('./pages/NotFoundPage').then((m) => ({ default: m.NotFoundPage })),
 );
 
-function AnimatedRoutes() {
+function PageTransition({ children }: { children: ReactNode }) {
   const { pathname } = useLocation();
   return (
     <div key={pathname} className="page-enter">
-      <Suspense fallback={<PageSkeleton />}>
-        <Routes>
-          <Route path="/" element={<HomePage />} />
-          <Route path="/relacija" element={<RoutePage />} />
-          <Route path="/planer" element={<CustomRoutePage />} />
-          <Route path="/putovanje" element={<JourneyPage />} />
-          <Route path="/vlak/:trainId" element={<TrainPage />} />
-          <Route path="/kolodvor/:stopId" element={<StationPage />} />
-          <Route path="/karta" element={<MapPage />} />
-          <Route path="/stanje" element={<StatusPage />} />
-          <Route path="/o-aplikaciji" element={<AboutPage />} />
-          <Route path="/pravna-napomena" element={<LegalPage />} />
-          <Route path="/privatnost" element={<PrivacyPage />} />
-          <Route path="*" element={<NotFoundPage />} />
-        </Routes>
-      </Suspense>
+      {children}
     </div>
+  );
+}
+
+function AnimatedRoutes() {
+  const { pathname } = useLocation();
+  useEffect(() => {
+    window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+  }, [pathname]);
+
+  return (
+    <Suspense fallback={<PageSkeleton />}>
+      <Routes>
+        <Route path="/" element={<PageTransition><HomePage /></PageTransition>} />
+        <Route path="/relacija" element={<PageTransition><RoutePage /></PageTransition>} />
+        <Route path="/planer" element={<PageTransition><CustomRoutePage /></PageTransition>} />
+        <Route path="/putovanje" element={<PageTransition><JourneyPage /></PageTransition>} />
+        <Route path="/vlak/:trainId" element={<PageTransition><TrainPage /></PageTransition>} />
+        <Route path="/kolodvor/:stopId" element={<PageTransition><StationPage /></PageTransition>} />
+        <Route path="/karta" element={<PageTransition><MapPage /></PageTransition>} />
+        <Route path="/stanje" element={<PageTransition><StatusPage /></PageTransition>} />
+        <Route path="/o-aplikaciji" element={<PageTransition><AboutPage /></PageTransition>} />
+        <Route path="/pravna-napomena" element={<PageTransition><LegalPage /></PageTransition>} />
+        <Route path="/privatnost" element={<PageTransition><PrivacyPage /></PageTransition>} />
+        <Route path="*" element={<PageTransition><NotFoundPage /></PageTransition>} />
+      </Routes>
+    </Suspense>
   );
 }
 

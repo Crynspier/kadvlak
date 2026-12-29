@@ -187,10 +187,10 @@ export function AlightAlarmModal({
     >
       <form
         onSubmit={handleSubmit}
-        className="sheet-panel glass-sheet w-full sm:max-w-md rounded-t-[var(--radius-lg)] sm:rounded-[var(--radius-lg)] border border-[var(--border-strong)] text-[var(--fg)] overflow-hidden flex flex-col"
+        className="sheet-panel glass-sheet w-full sm:max-w-md max-h-[90svh] overflow-y-auto rounded-t-[var(--radius-lg)] sm:rounded-[var(--radius-lg)] border border-[var(--border-strong)] text-[var(--fg)] flex flex-col"
       >
         {/* Header */}
-        <div className="px-4 py-3 border-b border-[var(--border)] flex items-center justify-between gap-2">
+        <div className="sticky top-0 z-10 glass-bar px-4 py-3 border-b border-[var(--border)] flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <AlarmClock size={16} strokeWidth={2} className="text-[var(--accent-text)] shrink-0" aria-hidden="true" />
             <h2 id="alight-alarm-title" className="text-sm font-bold m-0 truncate">

@@ -964,7 +964,10 @@ export function HomePage() {
           />
 
           {selectedMapTrain && (
-            <div className="px-3.5 py-2.5 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--surface)] text-xs flex flex-col gap-1.5">
+            <div
+              key={selectedMapTrain.trainNumber}
+              className="card-reveal px-3.5 py-2.5 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--surface)] text-xs flex flex-col gap-1.5"
+            >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2 min-w-0">
                   <span className="mono font-bold text-[var(--accent-text)]">

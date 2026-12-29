@@ -30,6 +30,7 @@ export function StationPage() {
     lang,
     t,
     theme,
+    cvdMode,
     schedule,
     scheduleLoading,
     alerts,
@@ -246,10 +247,10 @@ export function StationPage() {
                   row.isLiveConfirmed,
                   row.hasReplacementBus,
                 );
-                const statusColor = getPunctualityHex(tone, true);
-                const cancelColor = getPunctualityHex('severe_delay', true);
-                const urgentColor = getPunctualityHex('minor_delay', true);
-                const soonColor = getPunctualityHex('early', true);
+                const statusColor = getPunctualityHex(tone, true, cvdMode);
+                const cancelColor = getPunctualityHex('severe_delay', true, cvdMode);
+                const urgentColor = getPunctualityHex('minor_delay', true, cvdMode);
+                const soonColor = getPunctualityHex('early', true, cvdMode);
                 const countdownMin = getCountdownMinutes(
                   row.timeMin,
                   row.estimatedTimeMin,
@@ -604,7 +605,7 @@ export function StationPage() {
               row.isLiveConfirmed,
               row.hasReplacementBus,
             );
-            const toneColor = getPunctualityHex(tone, isDark);
+            const toneColor = getPunctualityHex(tone, isDark, cvdMode);
             const countdownMin = !passed
               ? getCountdownMinutes(row.timeMin, row.estimatedTimeMin, hasDelta)
               : null;

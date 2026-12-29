@@ -1,4 +1,4 @@
-import React, { createContext, startTransition, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, startTransition, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import { isAlertExpiredOnDate, isAlertUpcomingOnDate } from '../../lib/alerts/alertMatcher';
 import { COPY, type Lang } from '../../lib/i18n';
 import { mergeLiveState, type LiveState } from '../../lib/realtime/liveMerge';
@@ -331,6 +331,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const setThemeMode = useCallback((next: ThemeMode) => {
+    const resolved: Theme = next === 'system' ? getSystemTheme() : next;
+    if (typeof document !== 'undefined') {
+      document.documentElement.setAttribute('data-theme', resolved);
+    }
     setThemeModeState(next);
     try {
       localStorage.setItem(THEME_MODE_KEY, next);
@@ -349,6 +353,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, [theme, setThemeMode]);
 
   const setPalette = useCallback((next: ThemePalette) => {
+    if (typeof document !== 'undefined') {
+      if (next === 'default') document.documentElement.removeAttribute('data-palette');
+      else document.documentElement.setAttribute('data-palette', next);
+    }
     setPaletteState(next);
     try {
       localStorage.setItem(PALETTE_KEY, next);
@@ -358,6 +366,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const setReducedMotion = useCallback((reduced: boolean) => {
+    if (typeof document !== 'undefined') {
+      if (reduced) document.documentElement.setAttribute('data-motion', 'reduced');
+      else document.documentElement.removeAttribute('data-motion');
+    }
     setReducedMotionState(reduced);
     try {
       localStorage.setItem(MOTION_KEY, reduced ? 'reduced' : 'auto');
@@ -367,6 +379,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const setGlassEnabled = useCallback((enabled: boolean) => {
+    if (typeof document !== 'undefined') {
+      if (enabled) document.documentElement.removeAttribute('data-glass');
+      else document.documentElement.setAttribute('data-glass', 'off');
+    }
     setGlassEnabledState(enabled);
     try {
       localStorage.setItem(GLASS_KEY, enabled ? 'on' : 'off');
@@ -376,6 +392,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const setCvdMode = useCallback((mode: CvdMode) => {
+    if (typeof document !== 'undefined') {
+      if (mode !== 'off') document.documentElement.setAttribute('data-cvd', mode);
+      else document.documentElement.removeAttribute('data-cvd');
+    }
     setCvdModeState(mode);
     try {
       localStorage.setItem(CVD_KEY, mode);
@@ -385,6 +405,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const setHighContrast = useCallback((enabled: boolean) => {
+    if (typeof document !== 'undefined') {
+      if (enabled) document.documentElement.setAttribute('data-contrast', 'high');
+      else document.documentElement.removeAttribute('data-contrast');
+    }
     setHighContrastState(enabled);
     try {
       localStorage.setItem(CONTRAST_KEY, enabled ? 'high' : 'normal');
@@ -394,6 +418,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const setLargeText = useCallback((enabled: boolean) => {
+    if (typeof document !== 'undefined') {
+      if (enabled) document.documentElement.setAttribute('data-text-size', 'large');
+      else document.documentElement.removeAttribute('data-text-size');
+    }
     setLargeTextState(enabled);
     try {
       localStorage.setItem(TEXT_SIZE_KEY, enabled ? 'large' : 'normal');
@@ -410,7 +438,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return () => mq.removeEventListener('change', onChange);
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const root = document.documentElement;
     root.setAttribute('data-theme', theme);
     if (palette === 'default') root.removeAttribute('data-palette');

@@ -50,6 +50,7 @@ export function CustomRoutePage() {
     lang,
     t,
     theme,
+    cvdMode,
     schedule,
     railNetwork,
     railSegments,
@@ -1103,6 +1104,7 @@ export function CustomRoutePage() {
                                     color: getPunctualityHex(
                                       classifyPunctuality(liveDelay, true, false),
                                       theme === 'dark',
+                                      cvdMode,
                                     ),
                                   }}
                                 >

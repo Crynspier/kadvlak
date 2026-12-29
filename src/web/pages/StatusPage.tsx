@@ -228,6 +228,7 @@ export function StatusPage() {
     lang,
     t,
     theme,
+    cvdMode,
     schedule,
     railNetwork,
     railSegments,
@@ -729,7 +730,7 @@ export function StatusPage() {
             </div>
             <div
               className="mono text-lg font-bold"
-              style={{ color: getPunctualityHex('on_time', theme === 'dark') }}
+              style={{ color: getPunctualityHex('on_time', theme === 'dark', cvdMode) }}
             >
               {networkPulse.onTimePct !== null ? `${networkPulse.onTimePct}%` : '—'}
             </div>
@@ -751,6 +752,7 @@ export function StatusPage() {
                     ? getPunctualityHex(
                         classifyPunctuality(networkPulse.avgDelay, true, false),
                         theme === 'dark',
+                        cvdMode,
                       )
                     : 'var(--fg)',
               }}
@@ -783,6 +785,7 @@ export function StatusPage() {
                     color: getPunctualityHex(
                       classifyPunctuality(networkPulse.worst.delayMinutes, true, false),
                       theme === 'dark',
+                      cvdMode,
                     ),
                   }}
                 >
@@ -801,7 +804,7 @@ export function StatusPage() {
               <>
                 <div
                   className="text-sm font-semibold pt-1"
-                  style={{ color: getPunctualityHex('on_time', theme === 'dark') }}
+                  style={{ color: getPunctualityHex('on_time', theme === 'dark', cvdMode) }}
                 >
                   {lang === 'hr' ? 'Sve na vrijeme' : 'All on time'}
                 </div>
@@ -1482,6 +1485,7 @@ export function StatusPage() {
                                   color: getPunctualityHex(
                                     classifyPunctuality(live.delayMinutes, true, false),
                                     theme === 'dark',
+                                    cvdMode,
                                   ),
                                 }}
                               >

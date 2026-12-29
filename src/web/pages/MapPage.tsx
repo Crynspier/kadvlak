@@ -17,6 +17,7 @@ export function MapPage() {
     lang,
     t,
     theme,
+    cvdMode,
     schedule,
     railNetwork,
     railSegments,
@@ -667,7 +668,7 @@ export function MapPage() {
                     tr.isLiveConfirmed,
                     Boolean(tr.isCurrentlyBus),
                   );
-                  const toneHex = getPunctualityHex(tone, theme === 'dark');
+                  const toneHex = getPunctualityHex(tone, theme === 'dark', cvdMode);
                   return (
                     <button
                       key={tr.trainNumber}

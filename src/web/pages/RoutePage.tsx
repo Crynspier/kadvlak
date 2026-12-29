@@ -56,6 +56,7 @@ export function RoutePage() {
     lang,
     t,
     theme,
+    cvdMode,
     schedule,
     railNetwork,
     railSegments,
@@ -556,6 +557,7 @@ export function RoutePage() {
                             color: getPunctualityHex(
                               classifyPunctuality(liveDelay, true, false),
                               theme === 'dark',
+                              cvdMode,
                             ),
                           }}
                         >

@@ -129,6 +129,7 @@ export function JourneyPage() {
     lang,
     t,
     theme,
+    cvdMode,
     schedule,
     railNetwork,
     railSegments,
@@ -1146,6 +1147,7 @@ export function JourneyPage() {
                     ? getPunctualityHex(
                         classifyPunctuality(finalDelayMin, lastSnap.isLiveConfirmed, false),
                         theme === 'dark',
+                        cvdMode,
                       )
                     : 'var(--status-ok)',
               }}
@@ -1171,6 +1173,7 @@ export function JourneyPage() {
                   color: getPunctualityHex(
                     classifyPunctuality(finalDelayMin, lastSnap.isLiveConfirmed, false),
                     theme === 'dark',
+                    cvdMode,
                   ),
                 }}
               >
@@ -1379,6 +1382,7 @@ export function JourneyPage() {
                 ? getPunctualityHex(
                     classifyPunctuality(legDelayMin, snap.isLiveConfirmed, false),
                     theme === 'dark',
+                    cvdMode,
                   )
                 : null;
 
@@ -1465,6 +1469,7 @@ export function JourneyPage() {
                                   snap.isCurrentlyBus,
                                 ),
                                 theme === 'dark',
+                                cvdMode,
                               ),
                             }}
                           />
@@ -1653,11 +1658,13 @@ export function JourneyPage() {
                         ? getPunctualityHex(
                             classifyPunctuality(stop.delayMin, true, false),
                             theme === 'dark',
+                            cvdMode,
                           )
                         : shownDelayMin !== 0
                           ? getPunctualityHex(
                               classifyPunctuality(shownDelayMin, false, false),
                               theme === 'dark',
+                              cvdMode,
                             )
                           : null;
 
@@ -1983,6 +1990,7 @@ export function JourneyPage() {
                                       false,
                                     ),
                                     theme === 'dark',
+                                    cvdMode,
                                   ),
                                 }}
                               >
@@ -2044,6 +2052,7 @@ export function JourneyPage() {
                                       false,
                                     ),
                                     theme === 'dark',
+                                    cvdMode,
                                   ),
                                 }}
                               >
@@ -2233,6 +2242,7 @@ export function JourneyPage() {
                                             ? getPunctualityHex(
                                                 classifyPunctuality(st.delayMin, true, false),
                                                 theme === 'dark',
+                                                cvdMode,
                                               )
                                             : isPassedSt
                                               ? '#64748B'
@@ -2248,6 +2258,7 @@ export function JourneyPage() {
                                           color: getPunctualityHex(
                                             classifyPunctuality(st.delayMin, true, false),
                                             theme === 'dark',
+                                            cvdMode,
                                           ),
                                         }}
                                       >

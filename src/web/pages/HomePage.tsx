@@ -42,6 +42,7 @@ export function HomePage() {
     lang,
     t,
     theme,
+    cvdMode,
     schedule,
     railNetwork,
     railSegments,
@@ -1093,6 +1094,7 @@ export function HomePage() {
                             Boolean(train.isCurrentlyBus),
                           ),
                           theme === 'dark',
+                          cvdMode,
                         ),
                       }}
                       aria-hidden="true"
@@ -1123,6 +1125,7 @@ export function HomePage() {
                           color: getPunctualityHex(
                             classifyPunctuality(train.delayMinutes, train.isLiveConfirmed, false),
                             theme === 'dark',
+                            cvdMode,
                           ),
                         }}
                       >
@@ -1131,7 +1134,7 @@ export function HomePage() {
                     ) : train.isLiveConfirmed ? (
                       <span
                         className="mono text-xs font-semibold"
-                        style={{ color: getPunctualityHex('on_time', theme === 'dark') }}
+                        style={{ color: getPunctualityHex('on_time', theme === 'dark', cvdMode) }}
                       >
                         0m
                       </span>

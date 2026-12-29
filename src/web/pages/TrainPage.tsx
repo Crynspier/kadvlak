@@ -92,6 +92,7 @@ export function TrainPage() {
     lang,
     t,
     theme,
+    cvdMode,
     schedule,
     railNetwork,
     railSegments,
@@ -1646,6 +1647,7 @@ export function TrainPage() {
                 color: getPunctualityHex(
                   classifyPunctuality(snapshot.delayMinutes, snapshot.isLiveConfirmed, false),
                   theme === 'dark',
+                  cvdMode,
                 ),
               }}
             >
@@ -1654,7 +1656,7 @@ export function TrainPage() {
           ) : snapshot.delayMinutes !== null && snapshot.delayMinutes < 0 ? (
             <div
               className="mono text-lg font-bold"
-              style={{ color: getPunctualityHex('early', theme === 'dark') }}
+              style={{ color: getPunctualityHex('early', theme === 'dark', cvdMode) }}
             >
               {snapshot.delayMinutes} min{' '}
               <span className="text-xs font-medium">
@@ -1664,7 +1666,7 @@ export function TrainPage() {
           ) : snapshot.isLiveConfirmed && snapshot.delayMinutes === 0 ? (
             <div
               className="text-sm font-semibold pt-0.5"
-              style={{ color: getPunctualityHex('on_time', theme === 'dark') }}
+              style={{ color: getPunctualityHex('on_time', theme === 'dark', cvdMode) }}
             >
               {lang === 'hr' ? 'Na vrijeme (potvrđeno)' : 'On time (confirmed)'}
             </div>
@@ -2369,11 +2371,13 @@ export function TrainPage() {
                   ? getPunctualityHex(
                       classifyPunctuality(stop.delayMin, true, false),
                       theme === 'dark',
+                      cvdMode,
                     )
                   : shownDelayMin !== 0
                     ? getPunctualityHex(
                         classifyPunctuality(shownDelayMin, false, false),
                         theme === 'dark',
+                        cvdMode,
                       )
                     : null;
 
@@ -2723,7 +2727,7 @@ export function TrainPage() {
                     key: 'd16_30',
                     label: '+16-30 min',
                     pct: activeDist.buckets.d16_30,
-                    barColor: getPunctualityHex('minor_delay', theme === 'dark'),
+                    barColor: getPunctualityHex('minor_delay', theme === 'dark', cvdMode),
                   },
                   {
                     key: 'd30Plus',

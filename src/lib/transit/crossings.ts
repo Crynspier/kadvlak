@@ -2,6 +2,7 @@ import { matchHzppStationToStop } from '../realtime/hzppLive';
 import { computeBaselineDelayAtTarget } from '../realtime/learning';
 import { classifyTrainCategory, isTripActiveOnDate, parseDateStr } from './calendar';
 import type { TrainSnapshot } from './position';
+import { haversineKm } from './raptor';
 import type { CompactTrip, LiveTrainTelemetry, ScheduleBundle, TrainCategory } from './types';
 
 export type StationHoldReason =
@@ -930,6 +931,22 @@ export function resolveActiveHoldPin(
 ): ActiveHoldPin | null {
   if (!isToday || snapshot.runState === 'finished') return null;
 
+  // Fresh passenger GPS takes precedence over speculative timetable/HŽPP station holds:
+  // if a rider aboard this train is actively moving (>= 10 km/h) or already > 350 m past
+  // the held station, never freeze the train marker back at the station!
+  const pGps = snapshot.passengerGps;
+  const hasFreshPassengerGps = Boolean(
+    pGps &&
+      !Number.isNaN(Date.parse(pGps.updatedAt)) &&
+      Date.now() - Date.parse(pGps.updatedAt) <= 180_000,
+  );
+  if (hasFreshPassengerGps && pGps && pGps.speedKmh !== null && pGps.speedKmh >= 10) {
+    return null;
+  }
+  const gpsClearedStation = (stationLat: number, stationLon: number): boolean =>
+    hasFreshPassengerGps &&
+    haversineKm(snapshot.lat, snapshot.lon, stationLat, stationLon) > 0.35;
+
   // Determine whether an express train's passing-through HŽPP confirmation already sits past `pos`
   const passingStopPastPos = (pos: number): boolean => {
     if (
@@ -962,7 +979,8 @@ export function resolveActiveHoldPin(
     incomingTurnaround.isApproaching &&
     snapshot.timeline.length > 1 &&
     !snapshot.timeline.slice(1).some((st) => Boolean(st.confirmed)) &&
-    !passingStopPastPos(0)
+    !passingStopPastPos(0) &&
+    !gpsClearedStation(snapshot.timeline[0].lat, snapshot.timeline[0].lon)
   ) {
     const originEntry = snapshot.timeline[0];
     const originMaxHold = Math.max(originEntry.scheduledDepMin, originEntry.estimatedDepMin) + 30;
@@ -1005,6 +1023,7 @@ export function resolveActiveHoldPin(
 
     const entry = snapshot.timeline[pos];
     if (!entry) continue;
+    if (gpsClearedStation(entry.lat, entry.lon)) continue;
 
     const oppStillApproaching = opp.liveArrMin > nowMin - 1;
     const pushesPastDep = opp.liveArrMin > entry.estimatedDepMin - 1;

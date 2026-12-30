@@ -826,6 +826,7 @@ app.post('/api/passenger-gps', async (c) => {
       snappedLon: validated.snappedLon,
       distMeters: validated.distMeters,
       contributorCount,
+      passengerGps: freshAgg[validated.trainNumber] ?? null,
     },
     200,
     { 'Cache-Control': 'no-store' },
@@ -864,6 +865,25 @@ app.delete('/api/passenger-gps', async (c) => {
       ),
     ]);
     cachedPassengerGps = null;
+    if (trainNumber) {
+      const edgeCache = (globalThis as unknown as { caches?: { default?: Cache } }).caches?.default;
+      if (edgeCache) {
+        try {
+          const origin = new URL(c.req.url).origin;
+          const purge = Promise.all([
+            edgeCache.delete(new Request(`${origin}/api/live`, { method: 'GET' })),
+            edgeCache.delete(
+              new Request(`${origin}/api/train/${encodeURIComponent(trainNumber)}/live`, {
+                method: 'GET',
+              }),
+            ),
+          ]).catch(() => {});
+          c.executionCtx.waitUntil(purge);
+        } catch {
+          // Non-Worker environment fallback
+        }
+      }
+    }
   }
 
   return c.json({ ok: true }, 200, { 'Cache-Control': 'no-store' });

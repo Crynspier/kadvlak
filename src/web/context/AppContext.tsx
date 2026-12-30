@@ -15,6 +15,7 @@ import { useWakeLock } from '../hooks/useWakeLock';
 import type {
   LearnedProfilesBundle,
   LiveTrainTelemetry,
+  PassengerGpsTelemetry,
   RailNetworkGeoJSON,
   ScheduleBundle,
   ServiceAlert,
@@ -358,6 +359,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [onboardStartedAt, setOnboardStartedAt] = useState<number | null>(
     () => restoredOnboard?.startedAt ?? null,
   );
+  const [onboardWatchEpoch, setOnboardWatchEpoch] = useState(0);
   const [onboardError, setOnboardError] = useState<string | null>(null);
 
   const onboardSessionIdRef = useRef<string>(
@@ -390,6 +392,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, [onboardTrainNumber, onboardShareEnabled, onboardStartedAt, onboardDistanceKm]);
   const onboardLastFixRef = useRef<{ lat: number; lon: number; ts: number } | null>(null);
   const onboardLastPostMsRef = useRef<number>(0);
+  const onboardLastPostedSpeedRef = useRef<number | null>(null);
   const onboardShareEnabledRef = useRef<boolean>(onboardShareEnabled);
   onboardShareEnabledRef.current = onboardShareEnabled;
   const onboardTrainRef = useRef<string | null>(onboardTrainNumber);
@@ -410,6 +413,29 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }).catch(() => {});
   }, []);
 
+  const clearLocalSoloPassengerGps = useCallback((trainNum: string | null) => {
+    if (!trainNum) return;
+    setLiveState((prev) => {
+      const cur = prev.live[trainNum];
+      if (!cur?.passengerGps || cur.passengerGps.contributorCount > 1) return prev;
+      const nextEntry: LiveTrainTelemetry = {
+        ...cur,
+        lat: null,
+        lon: null,
+        isGpsLive: false,
+        passengerGps: null,
+        provenance: cur.confirmedStopName || cur.delayMinutes !== null ? 'live_hzpp' : 'live_npt',
+      };
+      return {
+        ...prev,
+        live: {
+          ...prev.live,
+          [trainNum]: nextEntry,
+        },
+      };
+    });
+  }, []);
+
   const startOnboard = useCallback(
     (rawTrainNum: string) => {
       const tn = rawTrainNum.trim();
@@ -417,9 +443,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (onboardTrainRef.current === tn) return;
       if (onboardTrainRef.current) {
         sendDeleteOnboardPing(onboardTrainRef.current);
+        clearLocalSoloPassengerGps(onboardTrainRef.current);
       }
       onboardLastFixRef.current = null;
       onboardLastPostMsRef.current = 0;
+      onboardLastPostedSpeedRef.current = null;
       setOnboardTrainNumber(tn);
       setOnboardShareState('idle');
       setOnboardRejectReason(null);
@@ -429,15 +457,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setOnboardDistanceKm(0);
       setOnboardStartedAt(Date.now());
     },
-    [sendDeleteOnboardPing],
+    [sendDeleteOnboardPing, clearLocalSoloPassengerGps],
   );
 
   const stopOnboard = useCallback(() => {
-    if (onboardTrainRef.current) {
-      sendDeleteOnboardPing(onboardTrainRef.current);
+    const prevTrain = onboardTrainRef.current;
+    if (prevTrain) {
+      sendDeleteOnboardPing(prevTrain);
+      clearLocalSoloPassengerGps(prevTrain);
     }
     onboardLastFixRef.current = null;
     onboardLastPostMsRef.current = 0;
+    onboardLastPostedSpeedRef.current = null;
     setOnboardTrainNumber(null);
     setOnboardShareState('idle');
     setOnboardRejectReason(null);
@@ -448,7 +479,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setOnboardCoords(null);
     setOnboardDistanceKm(0);
     setOnboardStartedAt(null);
-  }, [sendDeleteOnboardPing]);
+  }, [sendDeleteOnboardPing, clearLocalSoloPassengerGps]);
 
   const setOnboardShareEnabled = useCallback(
     (enabled: boolean) => {
@@ -458,11 +489,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setOnboardShareState('local_only');
         setOnboardRejectReason(null);
         sendDeleteOnboardPing(onboardTrainRef.current);
+        clearLocalSoloPassengerGps(onboardTrainRef.current);
       } else {
         onboardLastPostMsRef.current = 0;
+        onboardLastPostedSpeedRef.current = null;
       }
     },
-    [sendDeleteOnboardPing],
+    [sendDeleteOnboardPing, clearLocalSoloPassengerGps],
   );
 
   // Active geolocation watch for the persistent onboard session (survives route navigation inside Kadvlak)
@@ -541,8 +574,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
 
       const nowWall = Date.now();
-      if (!forcePost && nowWall - onboardLastPostMsRef.current < 28_000) return;
+      const prevPostedSpeed = onboardLastPostedSpeedRef.current;
+      // Fast-track departure from a station (0 -> moving) or stopping at a station (moving -> 0)
+      // so the train pin never sits frozen at a stop for 30-60s after the train starts rolling!
+      const departedStation =
+        prevPostedSpeed !== null && prevPostedSpeed <= 3 && speedKmh !== null && speedKmh >= 12;
+      const stoppedAtStation =
+        prevPostedSpeed !== null && prevPostedSpeed >= 15 && speedKmh !== null && speedKmh <= 2;
+      const minGapMs = departedStation || stoppedAtStation ? 8_000 : 28_000;
+      if (!forcePost && nowWall - onboardLastPostMsRef.current < minGapMs) return;
       onboardLastPostMsRef.current = nowWall;
+      onboardLastPostedSpeedRef.current = speedKmh;
 
       fetch('/api/passenger-gps', {
         method: 'POST',
@@ -564,6 +606,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               accepted?: boolean;
               reason?: PassengerGpsRejectReason;
               contributorCount?: number;
+              passengerGps?: PassengerGpsTelemetry | null;
             } | null,
           ) => {
             if (!data || onboardTrainRef.current !== activeTrain) return;
@@ -571,9 +614,42 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               setOnboardShareState('sharing');
               setOnboardRejectReason(null);
               setOnboardContributors(Math.max(1, Number(data.contributorCount ?? 1)));
+              if (data.passengerGps) {
+                const freshGps = data.passengerGps;
+                setLiveState((prev) => {
+                  const cur = prev.live[activeTrain];
+                  const nextEntry: LiveTrainTelemetry = cur
+                    ? {
+                        ...cur,
+                        lat: freshGps.lat,
+                        lon: freshGps.lon,
+                        provenance: 'live_gps',
+                        isGpsLive: true,
+                        passengerGps: freshGps,
+                      }
+                    : {
+                        trainNumber: activeTrain,
+                        delayMinutes: null,
+                        lat: freshGps.lat,
+                        lon: freshGps.lon,
+                        provenance: 'live_gps',
+                        updatedAt: freshGps.updatedAt,
+                        isGpsLive: true,
+                        passengerGps: freshGps,
+                      };
+                  return {
+                    ...prev,
+                    live: {
+                      ...prev.live,
+                      [activeTrain]: nextEntry,
+                    },
+                  };
+                });
+              }
             } else {
               setOnboardShareState('rejected');
               setOnboardRejectReason(data.reason ?? 'off_track');
+              clearLocalSoloPassengerGps(activeTrain);
             }
           },
         )
@@ -592,17 +668,28 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       { enableHighAccuracy: true, maximumAge: 5000, timeout: 15000 },
     );
 
-    // When returning to the browser tab after locking screen / switching apps, immediately grab a fresh GPS ping.
+    let hiddenAtMs: number | null = document.hidden ? Date.now() : null;
+
+    // When returning to the browser tab after locking screen / switching apps, immediately grab a fresh GPS ping
+    // AND restart watchPosition if hidden >= 10s (mobile browsers frequently suspend/kill backgrounded watchPosition!).
     // Do NOT delete on pagehide so browser refresh (F5 / pull-to-refresh / PWA update) keeps sharing seamlessly!
     // Explicit Stop ("Završi"), walking >250 m off-track, or the 3-minute TTL clean up the ping cleanly.
     const onVis = () => {
-      if (document.hidden) return;
+      if (document.hidden) {
+        hiddenAtMs = Date.now();
+        return;
+      }
+      const wasHiddenMs = hiddenAtMs !== null ? Date.now() - hiddenAtMs : 0;
+      hiddenAtMs = null;
       onboardLastPostMsRef.current = 0;
       navigator.geolocation.getCurrentPosition(
         (pos) => handlePosition(pos, true),
         () => {},
         { enableHighAccuracy: true, maximumAge: 3000, timeout: 10000 },
       );
+      if (wasHiddenMs >= 10_000) {
+        setOnboardWatchEpoch((n) => n + 1);
+      }
     };
     document.addEventListener('visibilitychange', onVis);
 
@@ -610,7 +697,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       navigator.geolocation.clearWatch(watchId);
       document.removeEventListener('visibilitychange', onVis);
     };
-  }, [onboardTrainNumber, lang]);
+  }, [onboardTrainNumber, onboardWatchEpoch, lang]);
 
   const [recentSearches, setRecentSearches] = useState<RecentSearch[]>(() => {
     try {

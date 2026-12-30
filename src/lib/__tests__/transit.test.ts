@@ -21,6 +21,7 @@ import {
   SEGMENT_EWMA_ALPHA,
   updateWinsorizedEwma,
 } from '../realtime/learning';
+import { mergeLiveState } from '../realtime/liveMerge';
 import { parseGtfsRtJsonPayload } from '../realtime/provider';
 import { buildCompensationInfo } from '../transit/tripLog';
 import {
@@ -2333,5 +2334,70 @@ describe('Delay distribution statistics & car-by-car UIC consist decoding', () =
 
     const detectedFarAway = detectLikelyOnboardTrains(podravskaBundle, null, active, 45.8045, 15.9788);
     expect(detectedFarAway).toHaveLength(0);
+
+    // 8. Moving passenger GPS releases a speculative crossing hold pin at a station and updates currentPositionLabel
+    const live780WithMovingGps = {
+      ...live780,
+      lat: midLat,
+      lon: midLon,
+      provenance: 'live_gps' as const,
+      isGpsLive: true,
+      passengerGps: {
+        lat: midLat,
+        lon: midLon,
+        alongFrac: ok.ok ? ok.alongFrac : 0.30,
+        speedKmh: 61,
+        updatedAt: new Date().toISOString(),
+        contributorCount: 1,
+      },
+    };
+    const snapMovingGps = computeTrainSnapshot(
+      podravskaBundle,
+      0,
+      '2026-12-30',
+      1075, // timetable thinks train is still stopped at Đurđenovac (1074..1076)
+      true,
+      [],
+      live780WithMovingGps,
+      null,
+    );
+    expect(snapMovingGps.currentPositionLabel).toBe('Đurđenovac → Zdenci-Orahovica');
+    const holdsMoving = detectTrainStationHolds(
+      podravskaBundle,
+      0,
+      '2026-12-30',
+      1075,
+      true,
+      snapMovingGps,
+      { '780': live780WithMovingGps },
+    );
+    // Even if a crossing hold existed at Đurđenovac, moving passenger GPS (61 km/h) must never freeze the pin there!
+    expect(resolveActiveHoldPin(snapMovingGps, holdsMoving, 1075, true, null)).toBeNull();
+
+    // 9. mergeLiveState never rewinds a freshly accepted passengerGps behind an older edge-cached /api/live
+    const freshTs = new Date(Date.now() - 2_000).toISOString();
+    const staleTs = new Date(Date.now() - 40_000).toISOString();
+    const merged = mergeLiveState(
+      {
+        updatedAt: freshTs,
+        live: {
+          '780': {
+            ...live780WithMovingGps,
+            passengerGps: { ...live780WithMovingGps.passengerGps, speedKmh: 61, updatedAt: freshTs },
+          },
+        },
+      },
+      {
+        updatedAt: staleTs,
+        live: {
+          '780': {
+            ...live780WithMovingGps,
+            passengerGps: { ...live780WithMovingGps.passengerGps, speedKmh: 0, updatedAt: staleTs },
+          },
+        },
+      },
+    );
+    expect(merged.live['780']?.passengerGps?.speedKmh).toBe(61);
+    expect(merged.live['780']?.passengerGps?.updatedAt).toBe(freshTs);
   });
 });

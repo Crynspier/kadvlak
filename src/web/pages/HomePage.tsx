@@ -94,8 +94,14 @@ export function HomePage() {
   const [tripLog, setTripLog] = useState<SavedRide[]>(() => loadTripLog());
   const [liveExactMin, setLiveExactMin] = useState<number>(() => getZagrebExactMinutes());
 
+  const hasAnyPassengerGps = useMemo(
+    () => Object.values(liveByTrain).some((v) => Boolean(v.passengerGps)),
+    [liveByTrain],
+  );
+  const needsLiveTicker = Boolean(selectedMapTrainNum || hasAnyPassengerGps);
+
   useEffect(() => {
-    if (!selectedMapTrainNum) return;
+    if (!needsLiveTicker) return;
     setLiveExactMin(getZagrebExactMinutes());
     const tick = () => {
       if (!document.hidden) setLiveExactMin(getZagrebExactMinutes());
@@ -106,10 +112,10 @@ export function HomePage() {
       window.clearInterval(id);
       document.removeEventListener('visibilitychange', tick);
     };
-  }, [selectedMapTrainNum, clock.minutesOfDay]);
+  }, [needsLiveTicker, clock.minutesOfDay]);
 
   const stops = schedule?.stops ?? [];
-  const effectiveNowMin = selectedMapTrainNum ? liveExactMin : clock.minutesOfDay;
+  const effectiveNowMin = needsLiveTicker ? liveExactMin : clock.minutesOfDay;
 
   // Next 2 live departures for each saved favorite route (zero extra API calls; inspired by quick-commuter boards)
   const favoriteRouteNextMap = useMemo(() => {

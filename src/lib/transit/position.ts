@@ -987,19 +987,24 @@ export function computeTrainSnapshot(
     precomputedTrackCoords = buildTrainTrackCoords(bundle, railSegments, trip.s);
     if (passengerGps && precomputedTrackCoords.length >= 2) {
       // Strictly two-mode exclusivity:
-      // Mode 1 (Passenger GPS active, age <= 180s): track GPS exclusively, smoothly coasting
-      // along the exact curved OSM rail track if the rider's signal briefly drops (tunel / background tab),
-      // holding still if speed <= 2 km/h.
-      // Mode 2 (age > 180s): cleanly falls back to secondary HŽPP + timetable prediction (never both at once).
+      // Mode 1 (Passenger GPS active): track GPS exclusively, smoothly extrapolating along the
+      // exact curved OSM rail track if the rider's signal briefly drops or phone locks.
+      // - If last ping was moving (> 2 km/h or unknown): coast smoothly at full speed up to 180s.
+      // - If last ping was stopped (<= 2 km/h): hold still only up to 45s (an active rider sends
+      //   fresh pings every ~28s); after 45s without a ping, hand off to Mode 2 so a gone/locked
+      //   rider NEVER freezes a departed train at a station for 3 minutes!
+      // Mode 2 (expired): cleanly falls back to secondary HŽPP + timetable prediction (never both at once).
       const pingMs = Date.parse(passengerGps.updatedAt);
       const rawAgeSec = !Number.isNaN(pingMs) ? Math.max(0, (Date.now() - pingMs) / 1000) : 0;
-      if (rawAgeSec <= 180) {
+      const reportedSpeed = passengerGps.speedKmh;
+      const isStoppedPing = reportedSpeed !== null && reportedSpeed <= 2;
+      const maxMode1AgeSec = isStoppedPing ? 45 : 180;
+      if (rawAgeSec <= maxMode1AgeSec) {
         // Use reported GPS speed (or segment timetable speed if GPS omitted speed; 0 when train stopped)
-        const reportedSpeed = passengerGps.speedKmh;
         const coastSpeedKmh =
           reportedSpeed === null
             ? (segmentSpeedKmh ?? 55)
-            : reportedSpeed <= 2
+            : isStoppedPing
               ? 0
               : reportedSpeed;
         let totalTrackKm = trip.km;
@@ -1014,11 +1019,10 @@ export function computeTrainSnapshot(
             );
           }
         }
-        // Full speed up to 90s, gentle damping 90..180s so a brief signal dropout never freezes the pin
-        const effectiveSec = rawAgeSec <= 90 ? rawAgeSec : 90 + (rawAgeSec - 90) * 0.5;
+        // Full-speed smooth extrapolation along the curved track while Mode 1 is active
         const advanceKm =
-          coastSpeedKmh > 0 && effectiveSec > 0
-            ? Math.min(4.5, (coastSpeedKmh / 3600) * effectiveSec)
+          coastSpeedKmh > 0 && rawAgeSec > 0
+            ? Math.min(7.5, (coastSpeedKmh / 3600) * rawAgeSec)
             : 0;
         const targetFrac =
           totalTrackKm > 0.1
@@ -1027,9 +1031,83 @@ export function computeTrainSnapshot(
         const pt = interpolateAlongPolyline(precomputedTrackCoords, targetFrac);
         lat = pt.lat;
         lon = pt.lon;
+        progressRatio = targetFrac;
         if (pt.bearingDeg !== null) bearingDeg = pt.bearingDeg;
         if (reportedSpeed !== null) {
           segmentSpeedKmh = reportedSpeed;
+        }
+        // Keep currentPositionLabel and last/next stop synchronized with real GPS position
+        // so the card never stays stuck showing a station name while the train is already rolling!
+        if (timeline.length >= 2) {
+          const cumVertexKm: number[] = [0];
+          for (let k = 1; k < precomputedTrackCoords.length; k++) {
+            cumVertexKm.push(
+              cumVertexKm[k - 1] +
+                haversineKm(
+                  precomputedTrackCoords[k - 1][1],
+                  precomputedTrackCoords[k - 1][0],
+                  precomputedTrackCoords[k][1],
+                  precomputedTrackCoords[k][0],
+                ),
+            );
+          }
+          const polyTotalKm = cumVertexKm[cumVertexKm.length - 1];
+          if (polyTotalKm > 0.1) {
+            const stopFracs: number[] = [];
+            let searchFrom = 0;
+            for (let sIdx = 0; sIdx < timeline.length; sIdx++) {
+              const st = timeline[sIdx];
+              let bestV = searchFrom;
+              let bestD = Infinity;
+              for (let v = searchFrom; v < precomputedTrackCoords.length; v++) {
+                const d =
+                  (precomputedTrackCoords[v][1] - st.lat) ** 2 +
+                  (precomputedTrackCoords[v][0] - st.lon) ** 2;
+                if (d < bestD) {
+                  bestD = d;
+                  bestV = v;
+                }
+              }
+              searchFrom = bestV;
+              stopFracs.push(cumVertexKm[bestV] / polyTotalKm);
+            }
+
+            let nearestStopIdx = 0;
+            let nearestStopDistKm = Infinity;
+            for (let sIdx = 0; sIdx < timeline.length; sIdx++) {
+              const dKm = haversineKm(lat, lon, timeline[sIdx].lat, timeline[sIdx].lon);
+              if (dKm < nearestStopDistKm) {
+                nearestStopDistKm = dKm;
+                nearestStopIdx = sIdx;
+              }
+            }
+
+            if (coastSpeedKmh <= 2 && nearestStopDistKm <= 0.35) {
+              const st = timeline[nearestStopIdx];
+              const nxt = timeline[nearestStopIdx + 1] ?? null;
+              lastStopName = st.stopName;
+              lastStopLat = st.lat;
+              lastStopLon = st.lon;
+              lastStopTimeMin = st.estimatedArrMin;
+              nextStopName = nxt?.stopName ?? null;
+              nextStopTimeMin = nxt?.estimatedArrMin ?? null;
+              currentPositionLabel = st.stopName;
+            } else {
+              let segIdx = 0;
+              for (let sIdx = 0; sIdx < timeline.length - 1; sIdx++) {
+                if (targetFrac >= stopFracs[sIdx]) segIdx = sIdx;
+              }
+              const cur = timeline[segIdx];
+              const nxt = timeline[segIdx + 1];
+              lastStopName = cur.stopName;
+              lastStopLat = cur.lat;
+              lastStopLon = cur.lon;
+              lastStopTimeMin = cur.estimatedDepMin;
+              nextStopName = nxt.stopName;
+              nextStopTimeMin = nxt.estimatedArrMin;
+              currentPositionLabel = `${cur.stopName} → ${nxt.stopName}`;
+            }
+          }
         }
       }
     } else {

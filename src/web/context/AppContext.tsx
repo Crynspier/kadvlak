@@ -308,9 +308,39 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [locating, setLocating] = useState(false);
   const [locationError, setLocationError] = useState<string | null>(null);
 
-  // Persistent cross-page onboard GPS session so switching to /karta or / never interrupts sharing!
-  const [onboardTrainNumber, setOnboardTrainNumber] = useState<string | null>(null);
-  const [onboardShareEnabled, setOnboardShareEnabledState] = useState<boolean>(true);
+  // Persistent cross-page & reload-safe onboard GPS session (stored in sessionStorage for this tab only)
+  const restoredOnboard = useMemo(() => {
+    try {
+      const raw = sessionStorage.getItem('kadvlak-onboard-v1');
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as {
+        trainNumber?: string;
+        shareEnabled?: boolean;
+        sessionId?: string;
+        startedAt?: number;
+        distanceKm?: number;
+      };
+      if (parsed && typeof parsed.trainNumber === 'string' && parsed.trainNumber.trim()) {
+        return {
+          trainNumber: parsed.trainNumber.trim(),
+          shareEnabled: parsed.shareEnabled !== false,
+          sessionId: typeof parsed.sessionId === 'string' && parsed.sessionId ? parsed.sessionId : null,
+          startedAt: typeof parsed.startedAt === 'number' ? parsed.startedAt : Date.now(),
+          distanceKm: typeof parsed.distanceKm === 'number' ? parsed.distanceKm : 0,
+        };
+      }
+    } catch {
+      // ignore
+    }
+    return null;
+  }, []);
+
+  const [onboardTrainNumber, setOnboardTrainNumber] = useState<string | null>(
+    () => restoredOnboard?.trainNumber ?? null,
+  );
+  const [onboardShareEnabled, setOnboardShareEnabledState] = useState<boolean>(
+    () => restoredOnboard?.shareEnabled ?? true,
+  );
   const [onboardShareState, setOnboardShareState] = useState<
     'idle' | 'sharing' | 'rejected' | 'local_only'
   >('idle');
@@ -322,15 +352,42 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [onboardSpeedKmh, setOnboardSpeedKmh] = useState<number | null>(null);
   const [onboardAccuracyM, setOnboardAccuracyM] = useState<number | null>(null);
   const [onboardHeadingDeg, setOnboardHeadingDeg] = useState<number | null>(null);
-  const [onboardDistanceKm, setOnboardDistanceKm] = useState<number>(0);
-  const [onboardStartedAt, setOnboardStartedAt] = useState<number | null>(null);
+  const [onboardDistanceKm, setOnboardDistanceKm] = useState<number>(
+    () => restoredOnboard?.distanceKm ?? 0,
+  );
+  const [onboardStartedAt, setOnboardStartedAt] = useState<number | null>(
+    () => restoredOnboard?.startedAt ?? null,
+  );
   const [onboardError, setOnboardError] = useState<string | null>(null);
 
   const onboardSessionIdRef = useRef<string>(
-    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-      ? crypto.randomUUID()
-      : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`,
+    restoredOnboard?.sessionId ??
+      (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`),
   );
+
+  // Keep active onboard session persisted in tab sessionStorage so F5 / pull-to-refresh never drops GPS sharing
+  useEffect(() => {
+    try {
+      if (onboardTrainNumber) {
+        sessionStorage.setItem(
+          'kadvlak-onboard-v1',
+          JSON.stringify({
+            trainNumber: onboardTrainNumber,
+            shareEnabled: onboardShareEnabled,
+            sessionId: onboardSessionIdRef.current,
+            startedAt: onboardStartedAt,
+            distanceKm: onboardDistanceKm,
+          }),
+        );
+      } else {
+        sessionStorage.removeItem('kadvlak-onboard-v1');
+      }
+    } catch {
+      // ignore
+    }
+  }, [onboardTrainNumber, onboardShareEnabled, onboardStartedAt, onboardDistanceKm]);
   const onboardLastFixRef = useRef<{ lat: number; lon: number; ts: number } | null>(null);
   const onboardLastPostMsRef = useRef<number>(0);
   const onboardShareEnabledRef = useRef<boolean>(onboardShareEnabled);
@@ -535,7 +592,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       { enableHighAccuracy: true, maximumAge: 5000, timeout: 15000 },
     );
 
-    // When returning to the browser tab after locking screen / switching apps, immediately grab a fresh GPS ping
+    // When returning to the browser tab after locking screen / switching apps, immediately grab a fresh GPS ping.
+    // Do NOT delete on pagehide so browser refresh (F5 / pull-to-refresh / PWA update) keeps sharing seamlessly!
+    // Explicit Stop ("Završi"), walking >250 m off-track, or the 3-minute TTL clean up the ping cleanly.
     const onVis = () => {
       if (document.hidden) return;
       onboardLastPostMsRef.current = 0;
@@ -545,18 +604,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         { enableHighAccuracy: true, maximumAge: 3000, timeout: 10000 },
       );
     };
-    const onPageHide = () => {
-      sendDeleteOnboardPing(activeTrain);
-    };
     document.addEventListener('visibilitychange', onVis);
-    window.addEventListener('pagehide', onPageHide);
 
     return () => {
       navigator.geolocation.clearWatch(watchId);
       document.removeEventListener('visibilitychange', onVis);
-      window.removeEventListener('pagehide', onPageHide);
     };
-  }, [onboardTrainNumber, lang, sendDeleteOnboardPing]);
+  }, [onboardTrainNumber, lang]);
 
   const [recentSearches, setRecentSearches] = useState<RecentSearch[]>(() => {
     try {

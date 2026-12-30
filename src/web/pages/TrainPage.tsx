@@ -413,6 +413,10 @@ export function TrainPage() {
       (pos) => {
         const lat = pos.coords.latitude;
         const lon = pos.coords.longitude;
+        const accuracyM =
+          typeof pos.coords.accuracy === 'number' && Number.isFinite(pos.coords.accuracy)
+            ? pos.coords.accuracy
+            : null;
         const now = pos.timestamp || Date.now();
         setOnboardCoords({ lat, lon });
 
@@ -421,20 +425,25 @@ export function TrainPage() {
           speedKmh = Math.round(pos.coords.speed * 3.6);
         }
 
-        const prev = onboardLastFixRef.current;
-        if (prev) {
-          const dtHours = (now - prev.ts) / 3600000;
-          const stepKm = haversineKm(prev.lat, prev.lon, lat, lon);
-          // Ignore GPS jitter (< 25 m) and implausible teleport jumps (> 240 km/h)
-          if (stepKm >= 0.025 && dtHours > 0 && stepKm / dtHours <= 240) {
-            setOnboardDistanceKm((d) => Number((d + stepKm).toFixed(2)));
-            if (speedKmh === null) {
-              speedKmh = Math.round(stepKm / dtHours);
+        // Skip distance/derived-speed accumulation on coarse laptop Wi-Fi/IP fixes (> 250 m accuracy)
+        // so cell-tower hops do not produce bogus speed spikes.
+        const isPreciseFix = accuracyM === null || accuracyM <= 250;
+        if (isPreciseFix) {
+          const prev = onboardLastFixRef.current;
+          if (prev) {
+            const dtHours = (now - prev.ts) / 3600000;
+            const stepKm = haversineKm(prev.lat, prev.lon, lat, lon);
+            // Ignore GPS jitter (< 25 m) and implausible teleport jumps (> 240 km/h)
+            if (stepKm >= 0.025 && dtHours > 0 && stepKm / dtHours <= 240) {
+              setOnboardDistanceKm((d) => Number((d + stepKm).toFixed(2)));
+              if (speedKmh === null) {
+                speedKmh = Math.round(stepKm / dtHours);
+              }
+              onboardLastFixRef.current = { lat, lon, ts: now };
             }
+          } else {
             onboardLastFixRef.current = { lat, lon, ts: now };
           }
-        } else {
-          onboardLastFixRef.current = { lat, lon, ts: now };
         }
 
         if (speedKmh !== null && speedKmh <= 220) {
@@ -2170,6 +2179,7 @@ export function TrainPage() {
             fitKey={`train-${snapshot.trainNumber}-${scopeFromId ?? 'all'}-${scopeToId ?? 'all'}-${busLines.length}-${incomingApproachLines.length > 0 ? 'inc' : 'noinc'}`}
             lastStopCoord={lastStopCoord}
             confirmedStopCoord={confirmedStopCoord}
+            userLocation={onboardActive ? onboardCoords : null}
             selectedTrainNumber={snapshot.trainNumber}
             onOpenStation={(sid) => navigate(`/kolodvor/${encodeURIComponent(sid)}`)}
             heightClass="h-[300px] sm:h-[360px] lg:h-[520px]"

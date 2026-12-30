@@ -130,7 +130,7 @@ const LIVE_CACHE_TTL_MS = 45_000;
 const LIVE_MIN_FORCE_MS = 20_000;
 const BAGUETTE_CACHE_TTL_MS = 60_000;
 const LEARNED_CACHE_TTL_MS = 10 * 60 * 1000;
-const PASSENGER_GPS_CACHE_TTL_MS = 8_000;
+const PASSENGER_GPS_CACHE_TTL_MS = 20_000;
 const MAX_PASSENGER_GPS_PER_MIN = 16;
 
 interface LiveSnapshotCache {
@@ -674,7 +674,6 @@ app.get('/api/live', async (c) => {
   ]);
   const { merged, hasPassengerGps } = mergePassengerGpsIntoLive(snap.live, gpsByTrain);
   const liveCount = Object.keys(merged).length;
-  const maxAge = hasPassengerGps ? 15 : 45;
   return c.json(
     {
       provider: snap.provider,
@@ -685,8 +684,7 @@ app.get('/api/live', async (c) => {
     },
     200,
     {
-      'Cache-Control':
-        force || liveCount === 0 ? 'no-store' : `public, max-age=${maxAge}, s-maxage=${maxAge}`,
+      'Cache-Control': force || liveCount === 0 ? 'no-store' : 'public, max-age=45, s-maxage=45',
     },
   );
 });
@@ -1082,7 +1080,6 @@ app.get('/api/train/:trainNumber/live', async (c) => {
   ]);
   const { merged } = mergePassengerGpsIntoLive(snap.live, gpsByTrain);
   const telemetry = merged[trainNumber] ?? null;
-  const maxAge = telemetry?.passengerGps ? 15 : 30;
   return c.json(
     {
       trainNumber,
@@ -1092,7 +1089,7 @@ app.get('/api/train/:trainNumber/live', async (c) => {
       updatedAt: snap.updatedAt,
     },
     200,
-    { 'Cache-Control': `public, max-age=${maxAge}` },
+    { 'Cache-Control': 'public, max-age=30' },
   );
 });
 

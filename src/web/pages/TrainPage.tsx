@@ -1667,7 +1667,7 @@ export function TrainPage() {
                   0,
                   Math.round((Date.now() - Date.parse(snapshot.passengerGps.updatedAt)) / 1000),
                 );
-                const isCoasting = Number.isFinite(ageSec) && ageSec > 35;
+                const isCoasting = Number.isFinite(ageSec) && ageSec > 90;
                 return (
                   <div className="text-xs text-[var(--status-ok)] font-medium mt-0.5 mono">
                     {snapshot.passengerGps.speedKmh !== null

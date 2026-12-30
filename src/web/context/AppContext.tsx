@@ -484,7 +484,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
 
       const nowWall = Date.now();
-      if (!forcePost && nowWall - onboardLastPostMsRef.current < 14_000) return;
+      if (!forcePost && nowWall - onboardLastPostMsRef.current < 28_000) return;
       onboardLastPostMsRef.current = nowWall;
 
       fetch('/api/passenger-gps', {
@@ -1021,11 +1021,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
-  // Poll edge-cached /api/live every 60s (or every 15s while any train has live passenger GPS)
-  // ONLY while tab is visible and online, and refresh /api/alerts every 3 min.
-  const hasPassengerGpsRef = useRef(false);
-  hasPassengerGpsRef.current = Object.values(liveByTrain).some((v) => Boolean(v.passengerGps));
-
+  // Poll edge-cached /api/live every 60s ONLY while tab is visible and online
+  // (passenger GPS trains extrapolate smoothly client-side every 1s between 60s refreshes!)
   useEffect(() => {
     let active = true;
     let lastLiveFetchMs = Date.now();
@@ -1046,9 +1043,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         };
         if (!active) return;
         lastLiveFetchMs = Date.now();
-        if (ld.live) {
-          hasPassengerGpsRef.current = Object.values(ld.live).some((v) => Boolean(v.passengerGps));
-        }
         setLiveState((prev) => mergeLiveState(prev, ld));
         if (ld.realtimeEnabled) setRealtimeEnabled(true);
       } catch {
@@ -1088,20 +1082,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     };
 
     const id = window.setInterval(() => {
-      const liveIntervalMs = hasPassengerGpsRef.current ? 15_000 : 60_000;
-      if (Date.now() - lastLiveFetchMs >= liveIntervalMs - 500) {
-        void fetchLive();
-      }
+      void fetchLive();
       if (Date.now() - lastAlertsFetchMs > 3 * 60_000) {
         void fetchAlertsFresh(true);
       }
-    }, 15_000);
+    }, 60_000);
 
     const onVis = () => {
       if (document.hidden) return;
       setClock(getZagrebNow());
-      const minVisAgeMs = hasPassengerGpsRef.current ? 15_000 : 45_000;
-      if (Date.now() - lastLiveFetchMs > minVisAgeMs) {
+      if (Date.now() - lastLiveFetchMs > 45_000) {
         void fetchLive();
       }
       if (Date.now() - lastAlertsFetchMs > 3 * 60_000) {

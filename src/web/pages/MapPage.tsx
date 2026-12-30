@@ -50,9 +50,15 @@ export function MapPage() {
 
   useDocumentTitle(lang === 'hr' ? 'Karta vlakova uživo' : 'Live train map');
 
-  // Smooth 1-second real-time motion along curved tracks while inspecting a train (pauses in background tabs)
+  const hasAnyPassengerGps = useMemo(
+    () => Object.values(liveByTrain).some((v) => Boolean(v.passengerGps)),
+    [liveByTrain],
+  );
+  const needsLiveTicker = Boolean(selectedTrainNum || hasAnyPassengerGps);
+
+  // Smooth 1-second real-time motion along curved tracks while inspecting a train or while any train has live passenger GPS
   useEffect(() => {
-    if (!selectedTrainNum) return;
+    if (!needsLiveTicker) return;
     setLiveExactMin(getZagrebExactMinutes());
     const tick = () => {
       if (!document.hidden) setLiveExactMin(getZagrebExactMinutes());
@@ -63,9 +69,9 @@ export function MapPage() {
       window.clearInterval(id);
       document.removeEventListener('visibilitychange', tick);
     };
-  }, [selectedTrainNum, clock.minutesOfDay]);
+  }, [needsLiveTicker, clock.minutesOfDay]);
 
-  const effectiveMin = selectedTrainNum ? liveExactMin : clock.minutesOfDay;
+  const effectiveMin = needsLiveTicker ? liveExactMin : clock.minutesOfDay;
 
   const allActive = useMemo(() => {
     if (!schedule) return [];

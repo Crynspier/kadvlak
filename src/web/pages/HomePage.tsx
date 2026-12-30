@@ -978,11 +978,30 @@ export function HomePage() {
       <section aria-label={t.nearbyMapTitle} className="grid grid-cols-1 lg:grid-cols-[1.35fr_1fr] gap-5 items-start">
         <div className="flex flex-col gap-2.5">
           <div className="flex items-baseline justify-between gap-2">
-            <div className="flex items-baseline gap-2 min-w-0">
+            <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 min-w-0">
               <h2 className="text-base font-bold text-[var(--fg)] shrink-0">{t.nearbyMapTitle}</h2>
               <span className="mono text-xs text-[var(--fg-muted)] truncate">
                 {activeTrains.length} {lang === 'hr' ? 'aktivnih' : 'active'}
               </span>
+              {(() => {
+                const gpsRiders = activeTrains.reduce(
+                  (sum, tr) => sum + (tr.passengerGps?.contributorCount ?? 0),
+                  0,
+                );
+                if (gpsRiders === 0) return null;
+                return (
+                  <span className="mono text-xs font-semibold text-[var(--status-ok)] shrink-0">
+                    · {gpsRiders}{' '}
+                    {lang === 'hr'
+                      ? gpsRiders === 1
+                        ? 'putnik GPS'
+                        : 'putnika GPS'
+                      : gpsRiders === 1
+                        ? 'GPS rider'
+                        : 'GPS riders'}
+                  </span>
+                );
+              })()}
             </div>
             <Link
               to="/karta"

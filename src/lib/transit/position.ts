@@ -985,13 +985,59 @@ export function computeTrainSnapshot(
     live.lon !== null
   ) {
     precomputedTrackCoords = buildTrainTrackCoords(bundle, railSegments, trip.s);
-    const snapped = snapGpsToTrack(live.lat, live.lon, precomputedTrackCoords, 280);
-    if (snapped.snapped || snapped.distMeters <= 5000) {
-      lat = snapped.lat;
-      lon = snapped.lon;
-    }
-    if (passengerGps && passengerGps.speedKmh !== null) {
-      segmentSpeedKmh = passengerGps.speedKmh;
+    if (passengerGps && precomputedTrackCoords.length >= 2) {
+      // Strictly two-mode exclusivity:
+      // Mode 1 (Passenger GPS active, age <= 180s): track GPS exclusively, smoothly coasting
+      // along the exact curved OSM rail track if the rider's signal briefly drops (tunel / background tab),
+      // holding still if speed <= 2 km/h.
+      // Mode 2 (age > 180s): cleanly falls back to secondary HŽPP + timetable prediction (never both at once).
+      const pingMs = Date.parse(passengerGps.updatedAt);
+      const rawAgeSec = !Number.isNaN(pingMs) ? Math.max(0, (Date.now() - pingMs) / 1000) : 0;
+      if (rawAgeSec <= 180) {
+        // Use reported GPS speed (or segment timetable speed if GPS omitted speed; 0 when train stopped)
+        const reportedSpeed = passengerGps.speedKmh;
+        const coastSpeedKmh =
+          reportedSpeed === null
+            ? (segmentSpeedKmh ?? 55)
+            : reportedSpeed <= 2
+              ? 0
+              : reportedSpeed;
+        let totalTrackKm = trip.km;
+        if (totalTrackKm <= 0) {
+          totalTrackKm = 0;
+          for (let k = 1; k < precomputedTrackCoords.length; k++) {
+            totalTrackKm += haversineKm(
+              precomputedTrackCoords[k - 1][1],
+              precomputedTrackCoords[k - 1][0],
+              precomputedTrackCoords[k][1],
+              precomputedTrackCoords[k][0],
+            );
+          }
+        }
+        // Full speed up to 90s, gentle damping 90..180s so a brief signal dropout never freezes the pin
+        const effectiveSec = rawAgeSec <= 90 ? rawAgeSec : 90 + (rawAgeSec - 90) * 0.5;
+        const advanceKm =
+          coastSpeedKmh > 0 && effectiveSec > 0
+            ? Math.min(4.5, (coastSpeedKmh / 3600) * effectiveSec)
+            : 0;
+        const targetFrac =
+          totalTrackKm > 0.1
+            ? Math.max(0, Math.min(1, passengerGps.alongFrac + advanceKm / totalTrackKm))
+            : passengerGps.alongFrac;
+        const pt = interpolateAlongPolyline(precomputedTrackCoords, targetFrac);
+        lat = pt.lat;
+        lon = pt.lon;
+        if (pt.bearingDeg !== null) bearingDeg = pt.bearingDeg;
+        if (reportedSpeed !== null) {
+          segmentSpeedKmh = reportedSpeed;
+        }
+      }
+    } else {
+      const snapped = snapGpsToTrack(live.lat, live.lon, precomputedTrackCoords, 280);
+      if (snapped.snapped || snapped.distMeters <= 5000) {
+        lat = snapped.lat;
+        lon = snapped.lon;
+      }
     }
   }
 

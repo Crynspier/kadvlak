@@ -1,11 +1,12 @@
 import { Suspense, useEffect, useRef, type ReactNode } from 'react';
-import { BrowserRouter, Route, Routes, useLocation, useNavigationType } from 'react-router-dom';
+import { BrowserRouter, Link, Route, Routes, useLocation, useNavigationType } from 'react-router-dom';
+import { Navigation, X } from 'lucide-react';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Footer } from './components/Footer';
 import { MobileBottomNav } from './components/MobileBottomNav';
 import { PageSkeleton } from './components/PageSkeleton';
 import { TopBar } from './components/TopBar';
-import { AppProvider } from './context/AppContext';
+import { AppProvider, useApp } from './context/AppContext';
 import { HomePage } from './pages/HomePage';
 import { lazyWithRetry } from './utils/lazyWithRetry';
 
@@ -124,6 +125,53 @@ function AnimatedRoutes() {
   );
 }
 
+function PersistentOnboardBar() {
+  const { lang, onboard, stopOnboard } = useApp();
+  const { pathname } = useLocation();
+  if (!onboard.trainNumber) return null;
+  // Already shown inline in full detail on this train's page
+  if (pathname === `/vlak/${encodeURIComponent(onboard.trainNumber)}`) return null;
+
+  return (
+    <div className="border-b border-[var(--status-ok)]/35 bg-[var(--status-ok-soft)] text-xs">
+      <div className="container-shell py-1.5 flex items-center justify-between gap-2">
+        <Link
+          to={`/vlak/${encodeURIComponent(onboard.trainNumber)}`}
+          className="inline-flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[var(--fg)] hover:underline min-w-0"
+        >
+          <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--status-ok)] shrink-0">
+            <Navigation size={12} strokeWidth={2.2} aria-hidden="true" />
+            <span>
+              {lang === 'hr'
+                ? `U vlaku ${onboard.trainNumber}`
+                : `Onboard ${onboard.trainNumber}`}
+            </span>
+          </span>
+          <span className="text-[var(--fg-muted)] mono truncate">
+            {onboard.shareState === 'sharing'
+              ? lang === 'hr'
+                ? `Dijeli GPS · ${onboard.contributors} ${onboard.contributors === 1 ? 'putnik' : 'putnika'}`
+                : `Sharing GPS · ${onboard.contributors} ${onboard.contributors === 1 ? 'rider' : 'riders'}`
+              : lang === 'hr'
+                ? 'GPS aktivan'
+                : 'GPS active'}
+            {onboard.speedKmh !== null ? ` · ${onboard.speedKmh} km/h` : ''}
+          </span>
+        </Link>
+        <button
+          type="button"
+          onClick={stopOnboard}
+          aria-label={lang === 'hr' ? 'Zaustavi praćenje u vlaku' : 'Stop onboard tracking'}
+          className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-semibold text-[var(--fg-muted)] hover:text-[var(--fg)] cursor-pointer shrink-0"
+        >
+          <X size={12} strokeWidth={2} aria-hidden="true" />
+          <span>{lang === 'hr' ? 'Završi' : 'Stop'}</span>
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export function App() {
   return (
     <ErrorBoundary>
@@ -131,6 +179,7 @@ export function App() {
         <BrowserRouter>
           <div className="min-h-svh flex flex-col bg-[var(--bg)] text-[var(--fg)] pb-14 sm:pb-0">
             <TopBar />
+            <PersistentOnboardBar />
             <div className="flex-1">
               <AnimatedRoutes />
             </div>

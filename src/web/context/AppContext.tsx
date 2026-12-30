@@ -1,11 +1,17 @@
-import React, { createContext, startTransition, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useState } from 'react';
+import React, { createContext, startTransition, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { isAlertExpiredOnDate, isAlertUpcomingOnDate } from '../../lib/alerts/alertMatcher';
 import { COPY, type Lang } from '../../lib/i18n';
 import { mergeLiveState, type LiveState } from '../../lib/realtime/liveMerge';
 import { getZagrebNow, type ZagrebClock } from '../../lib/transit/calendar';
+import {
+  PASSENGER_GPS_MAX_ACCURACY_M,
+  type PassengerGpsRejectReason,
+} from '../../lib/transit/crowdGps';
 import { findNearestStops, type NearestStopResult } from '../../lib/transit/position';
 import { normalizeCvdMode, type CvdMode } from '../../lib/transit/punctuality';
+import { haversineKm } from '../../lib/transit/raptor';
 import type { RailSegmentsMap } from '../../lib/transit/geometry';
+import { useWakeLock } from '../hooks/useWakeLock';
 import type {
   LearnedProfilesBundle,
   LiveTrainTelemetry,
@@ -17,6 +23,21 @@ import type {
 export type Theme = 'dark' | 'light';
 export type ThemeMode = 'dark' | 'light' | 'system';
 export type ThemePalette = 'default' | 'oled' | 'amber' | 'emerald';
+
+export interface OnboardSessionState {
+  trainNumber: string | null;
+  shareEnabled: boolean;
+  shareState: 'idle' | 'sharing' | 'rejected' | 'local_only';
+  rejectReason: PassengerGpsRejectReason | null;
+  contributors: number;
+  coords: { lat: number; lon: number } | null;
+  speedKmh: number | null;
+  accuracyM: number | null;
+  headingDeg: number | null;
+  distanceKm: number;
+  startedAt: number | null;
+  error: string | null;
+}
 
 export interface RecentSearch {
   type: 'train' | 'route';
@@ -139,6 +160,10 @@ interface AppContextValue {
   toggleFavorite: (item: Omit<FavoriteItem, 'ts'>) => void;
   removeFavorite: (id: string) => void;
   isFavorite: (id: string) => boolean;
+  onboard: OnboardSessionState;
+  startOnboard: (trainNumber: string) => void;
+  stopOnboard: () => void;
+  setOnboardShareEnabled: (enabled: boolean) => void;
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
@@ -282,6 +307,256 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [userLocation, setUserLocation] = useState<{ lat: number; lon: number } | null>(null);
   const [locating, setLocating] = useState(false);
   const [locationError, setLocationError] = useState<string | null>(null);
+
+  // Persistent cross-page onboard GPS session so switching to /karta or / never interrupts sharing!
+  const [onboardTrainNumber, setOnboardTrainNumber] = useState<string | null>(null);
+  const [onboardShareEnabled, setOnboardShareEnabledState] = useState<boolean>(true);
+  const [onboardShareState, setOnboardShareState] = useState<
+    'idle' | 'sharing' | 'rejected' | 'local_only'
+  >('idle');
+  const [onboardRejectReason, setOnboardRejectReason] = useState<PassengerGpsRejectReason | null>(
+    null,
+  );
+  const [onboardContributors, setOnboardContributors] = useState<number>(1);
+  const [onboardCoords, setOnboardCoords] = useState<{ lat: number; lon: number } | null>(null);
+  const [onboardSpeedKmh, setOnboardSpeedKmh] = useState<number | null>(null);
+  const [onboardAccuracyM, setOnboardAccuracyM] = useState<number | null>(null);
+  const [onboardHeadingDeg, setOnboardHeadingDeg] = useState<number | null>(null);
+  const [onboardDistanceKm, setOnboardDistanceKm] = useState<number>(0);
+  const [onboardStartedAt, setOnboardStartedAt] = useState<number | null>(null);
+  const [onboardError, setOnboardError] = useState<string | null>(null);
+
+  const onboardSessionIdRef = useRef<string>(
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`,
+  );
+  const onboardLastFixRef = useRef<{ lat: number; lon: number; ts: number } | null>(null);
+  const onboardLastPostMsRef = useRef<number>(0);
+  const onboardShareEnabledRef = useRef<boolean>(onboardShareEnabled);
+  onboardShareEnabledRef.current = onboardShareEnabled;
+  const onboardTrainRef = useRef<string | null>(onboardTrainNumber);
+  onboardTrainRef.current = onboardTrainNumber;
+
+  useWakeLock(onboardTrainNumber !== null);
+
+  const sendDeleteOnboardPing = useCallback((trainNum: string | null) => {
+    if (!trainNum) return;
+    fetch('/api/passenger-gps', {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      keepalive: true,
+      body: JSON.stringify({
+        trainNumber: trainNum,
+        sessionId: onboardSessionIdRef.current,
+      }),
+    }).catch(() => {});
+  }, []);
+
+  const startOnboard = useCallback(
+    (rawTrainNum: string) => {
+      const tn = rawTrainNum.trim();
+      if (!tn) return;
+      if (onboardTrainRef.current === tn) return;
+      if (onboardTrainRef.current) {
+        sendDeleteOnboardPing(onboardTrainRef.current);
+      }
+      onboardLastFixRef.current = null;
+      onboardLastPostMsRef.current = 0;
+      setOnboardTrainNumber(tn);
+      setOnboardShareState('idle');
+      setOnboardRejectReason(null);
+      setOnboardContributors(1);
+      setOnboardError(null);
+      setOnboardSpeedKmh(null);
+      setOnboardDistanceKm(0);
+      setOnboardStartedAt(Date.now());
+    },
+    [sendDeleteOnboardPing],
+  );
+
+  const stopOnboard = useCallback(() => {
+    if (onboardTrainRef.current) {
+      sendDeleteOnboardPing(onboardTrainRef.current);
+    }
+    onboardLastFixRef.current = null;
+    onboardLastPostMsRef.current = 0;
+    setOnboardTrainNumber(null);
+    setOnboardShareState('idle');
+    setOnboardRejectReason(null);
+    setOnboardError(null);
+    setOnboardSpeedKmh(null);
+    setOnboardAccuracyM(null);
+    setOnboardHeadingDeg(null);
+    setOnboardCoords(null);
+    setOnboardDistanceKm(0);
+    setOnboardStartedAt(null);
+  }, [sendDeleteOnboardPing]);
+
+  const setOnboardShareEnabled = useCallback(
+    (enabled: boolean) => {
+      setOnboardShareEnabledState(enabled);
+      onboardShareEnabledRef.current = enabled;
+      if (!enabled) {
+        setOnboardShareState('local_only');
+        setOnboardRejectReason(null);
+        sendDeleteOnboardPing(onboardTrainRef.current);
+      } else {
+        onboardLastPostMsRef.current = 0;
+      }
+    },
+    [sendDeleteOnboardPing],
+  );
+
+  // Active geolocation watch for the persistent onboard session (survives route navigation inside Kadvlak)
+  useEffect(() => {
+    if (!onboardTrainNumber) return;
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      setOnboardError(
+        lang === 'hr'
+          ? 'Preglednik ne podržava GPS lokaciju.'
+          : 'This browser does not support GPS geolocation.',
+      );
+      setOnboardTrainNumber(null);
+      return;
+    }
+
+    const activeTrain = onboardTrainNumber;
+    const handlePosition = (pos: GeolocationPosition, forcePost = false) => {
+      const lat = pos.coords.latitude;
+      const lon = pos.coords.longitude;
+      const accuracyM =
+        typeof pos.coords.accuracy === 'number' && Number.isFinite(pos.coords.accuracy)
+          ? Math.round(pos.coords.accuracy)
+          : null;
+      const headingDeg =
+        typeof pos.coords.heading === 'number' &&
+        Number.isFinite(pos.coords.heading) &&
+        pos.coords.heading >= 0
+          ? pos.coords.heading
+          : null;
+      const now = pos.timestamp || Date.now();
+      setOnboardCoords({ lat, lon });
+      setUserLocation({ lat, lon });
+      setOnboardAccuracyM(accuracyM);
+      if (headingDeg !== null) setOnboardHeadingDeg(headingDeg);
+
+      let speedKmh: number | null = null;
+      if (
+        typeof pos.coords.speed === 'number' &&
+        Number.isFinite(pos.coords.speed) &&
+        pos.coords.speed >= 0
+      ) {
+        speedKmh = Math.round(pos.coords.speed * 3.6);
+      }
+
+      const isPreciseFix = accuracyM === null || accuracyM <= 250;
+      if (isPreciseFix) {
+        const prev = onboardLastFixRef.current;
+        if (prev) {
+          const dtHours = (now - prev.ts) / 3600000;
+          const stepKm = haversineKm(prev.lat, prev.lon, lat, lon);
+          if (stepKm >= 0.025 && dtHours > 0 && stepKm / dtHours <= 240) {
+            setOnboardDistanceKm((d) => Number((d + stepKm).toFixed(2)));
+            if (speedKmh === null) {
+              speedKmh = Math.round(stepKm / dtHours);
+            }
+            onboardLastFixRef.current = { lat, lon, ts: now };
+          }
+        } else {
+          onboardLastFixRef.current = { lat, lon, ts: now };
+        }
+      }
+
+      if (speedKmh !== null && speedKmh <= 220) {
+        setOnboardSpeedKmh(speedKmh);
+      }
+
+      if (!onboardShareEnabledRef.current) {
+        setOnboardShareState('local_only');
+        setOnboardRejectReason(null);
+        return;
+      }
+      if (accuracyM !== null && accuracyM > PASSENGER_GPS_MAX_ACCURACY_M) {
+        setOnboardShareState('rejected');
+        setOnboardRejectReason('coarse_accuracy');
+        return;
+      }
+
+      const nowWall = Date.now();
+      if (!forcePost && nowWall - onboardLastPostMsRef.current < 14_000) return;
+      onboardLastPostMsRef.current = nowWall;
+
+      fetch('/api/passenger-gps', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          trainNumber: activeTrain,
+          sessionId: onboardSessionIdRef.current,
+          lat,
+          lon,
+          accuracyM,
+          speedKmh,
+          headingDeg,
+        }),
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then(
+          (
+            data: {
+              accepted?: boolean;
+              reason?: PassengerGpsRejectReason;
+              contributorCount?: number;
+            } | null,
+          ) => {
+            if (!data || onboardTrainRef.current !== activeTrain) return;
+            if (data.accepted) {
+              setOnboardShareState('sharing');
+              setOnboardRejectReason(null);
+              setOnboardContributors(Math.max(1, Number(data.contributorCount ?? 1)));
+            } else {
+              setOnboardShareState('rejected');
+              setOnboardRejectReason(data.reason ?? 'off_track');
+            }
+          },
+        )
+        .catch(() => {});
+    };
+
+    const watchId = navigator.geolocation.watchPosition(
+      (pos) => handlePosition(pos, false),
+      () => {
+        setOnboardError(
+          lang === 'hr'
+            ? 'Nije moguće očitati GPS lokaciju (provjeri dopuštenje).'
+            : 'Unable to read GPS location (check browser permission).',
+        );
+      },
+      { enableHighAccuracy: true, maximumAge: 5000, timeout: 15000 },
+    );
+
+    // When returning to the browser tab after locking screen / switching apps, immediately grab a fresh GPS ping
+    const onVis = () => {
+      if (document.hidden) return;
+      onboardLastPostMsRef.current = 0;
+      navigator.geolocation.getCurrentPosition(
+        (pos) => handlePosition(pos, true),
+        () => {},
+        { enableHighAccuracy: true, maximumAge: 3000, timeout: 10000 },
+      );
+    };
+    const onPageHide = () => {
+      sendDeleteOnboardPing(activeTrain);
+    };
+    document.addEventListener('visibilitychange', onVis);
+    window.addEventListener('pagehide', onPageHide);
+
+    return () => {
+      navigator.geolocation.clearWatch(watchId);
+      document.removeEventListener('visibilitychange', onVis);
+      window.removeEventListener('pagehide', onPageHide);
+    };
+  }, [onboardTrainNumber, lang, sendDeleteOnboardPing]);
 
   const [recentSearches, setRecentSearches] = useState<RecentSearch[]>(() => {
     try {
@@ -746,8 +1021,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
-  // Poll edge-cached /api/live every 60s ONLY while tab is visible and online,
-  // and refresh /api/alerts when returning to a tab after >10 min in background.
+  // Poll edge-cached /api/live every 60s (or every 15s while any train has live passenger GPS)
+  // ONLY while tab is visible and online, and refresh /api/alerts every 3 min.
+  const hasPassengerGpsRef = useRef(false);
+  hasPassengerGpsRef.current = Object.values(liveByTrain).some((v) => Boolean(v.passengerGps));
+
   useEffect(() => {
     let active = true;
     let lastLiveFetchMs = Date.now();
@@ -768,6 +1046,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         };
         if (!active) return;
         lastLiveFetchMs = Date.now();
+        if (ld.live) {
+          hasPassengerGpsRef.current = Object.values(ld.live).some((v) => Boolean(v.passengerGps));
+        }
         setLiveState((prev) => mergeLiveState(prev, ld));
         if (ld.realtimeEnabled) setRealtimeEnabled(true);
       } catch {
@@ -807,17 +1088,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     };
 
     const id = window.setInterval(() => {
-      fetchLive();
+      const liveIntervalMs = hasPassengerGpsRef.current ? 15_000 : 60_000;
+      if (Date.now() - lastLiveFetchMs >= liveIntervalMs - 500) {
+        void fetchLive();
+      }
       if (Date.now() - lastAlertsFetchMs > 3 * 60_000) {
         void fetchAlertsFresh(true);
       }
-    }, 60_000);
+    }, 15_000);
 
     const onVis = () => {
       if (document.hidden) return;
       setClock(getZagrebNow());
-      if (Date.now() - lastLiveFetchMs > 45_000) {
-        fetchLive();
+      const minVisAgeMs = hasPassengerGpsRef.current ? 15_000 : 45_000;
+      if (Date.now() - lastLiveFetchMs > minVisAgeMs) {
+        void fetchLive();
       }
       if (Date.now() - lastAlertsFetchMs > 3 * 60_000) {
         void fetchAlertsFresh(true);
@@ -1031,6 +1316,23 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     toggleFavorite,
     removeFavorite,
     isFavorite,
+    onboard: {
+      trainNumber: onboardTrainNumber,
+      shareEnabled: onboardShareEnabled,
+      shareState: onboardShareState,
+      rejectReason: onboardRejectReason,
+      contributors: onboardContributors,
+      coords: onboardCoords,
+      speedKmh: onboardSpeedKmh,
+      accuracyM: onboardAccuracyM,
+      headingDeg: onboardHeadingDeg,
+      distanceKm: onboardDistanceKm,
+      startedAt: onboardStartedAt,
+      error: onboardError,
+    },
+    startOnboard,
+    stopOnboard,
+    setOnboardShareEnabled,
   };
 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;

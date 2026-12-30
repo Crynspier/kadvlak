@@ -49,7 +49,6 @@ import {
 import {
   detectLikelyOnboardTrains,
   PASSENGER_GPS_MAX_ACCURACY_M,
-  type PassengerGpsRejectReason,
 } from '../../lib/transit/crowdGps';
 import { splitRailAndBusForSlice } from '../../lib/transit/geometry';
 import { buildShrinkingApproachLine } from '../../lib/transit/journeyTracking';
@@ -109,6 +108,10 @@ export function TrainPage() {
     clock,
     isFavorite,
     toggleFavorite,
+    onboard,
+    startOnboard,
+    stopOnboard,
+    setOnboardShareEnabled,
   } = useApp();
 
   const explicitDateParam = searchParams.get('date');
@@ -154,38 +157,32 @@ export function TrainPage() {
     confirmedStop: string | null;
   } | null>(null);
 
-  // Onboard GPS tracking ("U vlaku sam"): local speedometer/log + optional anonymous rail-snapped sharing
+  // Onboard GPS tracking ("U vlaku sam") lives in AppContext so navigating to /karta or / never stops sharing!
   const onboardParam = searchParams.get('onboard') === '1';
-  const [onboardActive, setOnboardActive] = useState<boolean>(() => onboardParam);
-  const [shareOnboardGps, setShareOnboardGps] = useState<boolean>(true);
-  const [onboardShareState, setOnboardShareState] = useState<
-    'idle' | 'sharing' | 'rejected' | 'local_only'
-  >('idle');
-  const [onboardRejectReason, setOnboardRejectReason] = useState<PassengerGpsRejectReason | null>(
-    null,
-  );
-  const [onboardContributors, setOnboardContributors] = useState<number>(1);
-  const [onboardAccuracyM, setOnboardAccuracyM] = useState<number | null>(null);
-  const [onboardHeadingDeg, setOnboardHeadingDeg] = useState<number | null>(null);
-  const [onboardError, setOnboardError] = useState<string | null>(null);
-  const [onboardSpeedKmh, setOnboardSpeedKmh] = useState<number | null>(null);
-  const [onboardCoords, setOnboardCoords] = useState<{ lat: number; lon: number } | null>(null);
-  const [onboardDistanceKm, setOnboardDistanceKm] = useState(0);
-  const [onboardStartedAt, setOnboardStartedAt] = useState<number | null>(null);
+  const onboardActive = onboard.trainNumber === trainId.trim() && trainId.trim().length > 0;
+  const shareOnboardGps = onboard.shareEnabled;
+  const onboardShareState = onboardActive ? onboard.shareState : 'idle';
+  const onboardRejectReason = onboardActive ? onboard.rejectReason : null;
+  const onboardContributors = onboardActive ? onboard.contributors : 1;
+  const onboardAccuracyM = onboardActive ? onboard.accuracyM : null;
+  const onboardHeadingDeg = onboardActive ? onboard.headingDeg : null;
+  const onboardError = onboardActive ? onboard.error : null;
+  const onboardSpeedKmh = onboardActive ? onboard.speedKmh : null;
+  const onboardCoords = onboardActive ? onboard.coords : null;
+  const onboardDistanceKm = onboardActive ? onboard.distanceKm : 0;
+  const onboardStartedAt = onboardActive ? onboard.startedAt : null;
   const [rideSavedToast, setRideSavedToast] = useState(false);
   const [alightAlarm, setAlightAlarm] = useState<AlightAlarmConfig | null>(null);
   const [alightAlarmOpen, setAlightAlarmOpen] = useState(false);
   const [alightAlarmTriggered, setAlightAlarmTriggered] = useState(false);
-  const onboardLastFixRef = useRef<{ lat: number; lon: number; ts: number } | null>(null);
-  const onboardSessionIdRef = useRef<string>(
-    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-      ? crypto.randomUUID()
-      : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`,
-  );
-  const lastGpsPostMsRef = useRef<number>(0);
-  const shareOnboardGpsRef = useRef<boolean>(shareOnboardGps);
-  shareOnboardGpsRef.current = shareOnboardGps;
   const { canGoBack, goBack } = useSmartBack('/');
+
+  // Auto-arm persistent onboard session when opened via "?onboard=1" detection chip
+  useEffect(() => {
+    if (onboardParam && isToday && trainId.trim()) {
+      startOnboard(trainId.trim());
+    }
+  }, [onboardParam, isToday, trainId, startOnboard]);
 
   // Keep screen awake while local onboard GPS tracking or an alighting alert is active
   const wakeLockActive = useWakeLock(onboardActive || alightAlarm !== null);
@@ -399,176 +396,19 @@ export function TrainPage() {
 
   const snapshotAlerts = snapshot?.alerts;
 
-  // Reset local train watch and onboard GPS mode if user navigates to another train or date
+  // Reset local train watch and transient page UI if user navigates to another train or date
+  // (persistent onboard GPS session stays alive in AppContext until explicitly stopped or switched)
   useEffect(() => {
     setWatching(false);
     setWatchNotice(null);
     watchBaselineRef.current = null;
-    setOnboardActive(onboardParam);
-    setOnboardError(null);
-    setOnboardShareState('idle');
-    setOnboardRejectReason(null);
-    setOnboardAccuracyM(null);
-    setOnboardHeadingDeg(null);
-    setOnboardSpeedKmh(null);
-    setOnboardCoords(null);
-    setOnboardDistanceKm(0);
-    setOnboardStartedAt(null);
     setRideSavedToast(false);
     setAlightAlarm(null);
     setAlightAlarmOpen(false);
     setAlightAlarmTriggered(false);
     setShowBeforeStops(false);
     setShowAfterStops(false);
-    onboardLastFixRef.current = null;
-    lastGpsPostMsRef.current = 0;
-  }, [trainId, dateStr, onboardParam]);
-
-  const clearSharedPassengerGps = (targetTrainId: string) => {
-    if (!targetTrainId) return;
-    fetch('/api/passenger-gps', {
-      method: 'DELETE',
-      headers: { 'Content-Type': 'application/json' },
-      keepalive: true,
-      body: JSON.stringify({
-        trainNumber: targetTrainId,
-        sessionId: onboardSessionIdRef.current,
-      }),
-    }).catch(() => {});
-  };
-
-  // Browser geolocation watch while "U vlaku sam" is enabled + optional anonymous rail-snapped sharing
-  useEffect(() => {
-    if (!onboardActive) return;
-    if (typeof navigator === 'undefined' || !navigator.geolocation) {
-      setOnboardError(
-        lang === 'hr'
-          ? 'Preglednik ne podržava GPS lokaciju.'
-          : 'This browser does not support GPS geolocation.',
-      );
-      setOnboardActive(false);
-      return;
-    }
-
-    setOnboardError(null);
-    setOnboardStartedAt((cur) => cur ?? Date.now());
-    const activeTrainNumber = trainId.trim();
-    const watchId = navigator.geolocation.watchPosition(
-      (pos) => {
-        const lat = pos.coords.latitude;
-        const lon = pos.coords.longitude;
-        const accuracyM =
-          typeof pos.coords.accuracy === 'number' && Number.isFinite(pos.coords.accuracy)
-            ? Math.round(pos.coords.accuracy)
-            : null;
-        const headingDeg =
-          typeof pos.coords.heading === 'number' && Number.isFinite(pos.coords.heading) && pos.coords.heading >= 0
-            ? pos.coords.heading
-            : null;
-        const now = pos.timestamp || Date.now();
-        setOnboardCoords({ lat, lon });
-        setOnboardAccuracyM(accuracyM);
-        if (headingDeg !== null) setOnboardHeadingDeg(headingDeg);
-
-        let speedKmh: number | null = null;
-        if (typeof pos.coords.speed === 'number' && Number.isFinite(pos.coords.speed) && pos.coords.speed >= 0) {
-          speedKmh = Math.round(pos.coords.speed * 3.6);
-        }
-
-        // Skip distance/derived-speed accumulation on coarse laptop Wi-Fi/IP fixes (> 250 m accuracy)
-        // so cell-tower hops do not produce bogus speed spikes.
-        const isPreciseFix = accuracyM === null || accuracyM <= 250;
-        if (isPreciseFix) {
-          const prev = onboardLastFixRef.current;
-          if (prev) {
-            const dtHours = (now - prev.ts) / 3600000;
-            const stepKm = haversineKm(prev.lat, prev.lon, lat, lon);
-            // Ignore GPS jitter (< 25 m) and implausible teleport jumps (> 240 km/h)
-            if (stepKm >= 0.025 && dtHours > 0 && stepKm / dtHours <= 240) {
-              setOnboardDistanceKm((d) => Number((d + stepKm).toFixed(2)));
-              if (speedKmh === null) {
-                speedKmh = Math.round(stepKm / dtHours);
-              }
-              onboardLastFixRef.current = { lat, lon, ts: now };
-            }
-          } else {
-            onboardLastFixRef.current = { lat, lon, ts: now };
-          }
-        }
-
-        if (speedKmh !== null && speedKmh <= 220) {
-          setOnboardSpeedKmh(speedKmh);
-        }
-
-        // Optional anonymous rail-snapped sharing (only when enabled, today, and GPS accuracy <= 120 m)
-        if (!shareOnboardGpsRef.current) {
-          setOnboardShareState('local_only');
-          setOnboardRejectReason(null);
-          return;
-        }
-        if (!isToday || !activeTrainNumber) {
-          setOnboardShareState('local_only');
-          return;
-        }
-        if (accuracyM !== null && accuracyM > PASSENGER_GPS_MAX_ACCURACY_M) {
-          setOnboardShareState('rejected');
-          setOnboardRejectReason('coarse_accuracy');
-          return;
-        }
-        const nowWall = Date.now();
-        if (nowWall - lastGpsPostMsRef.current < 14_000) return;
-        lastGpsPostMsRef.current = nowWall;
-
-        fetch('/api/passenger-gps', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            trainNumber: activeTrainNumber,
-            sessionId: onboardSessionIdRef.current,
-            lat,
-            lon,
-            accuracyM,
-            speedKmh,
-            headingDeg,
-          }),
-        })
-          .then((r) => (r.ok ? r.json() : null))
-          .then(
-            (
-              data: {
-                accepted?: boolean;
-                reason?: PassengerGpsRejectReason;
-                contributorCount?: number;
-              } | null,
-            ) => {
-              if (!data) return;
-              if (data.accepted) {
-                setOnboardShareState('sharing');
-                setOnboardRejectReason(null);
-                setOnboardContributors(Math.max(1, Number(data.contributorCount ?? 1)));
-              } else {
-                setOnboardShareState('rejected');
-                setOnboardRejectReason(data.reason ?? 'off_track');
-              }
-            },
-          )
-          .catch(() => {});
-      },
-      () => {
-        setOnboardError(
-          lang === 'hr'
-            ? 'Nije moguće očitati GPS lokaciju (provjeri dopuštenje).'
-            : 'Unable to read GPS location (check browser permission).',
-        );
-      },
-      { enableHighAccuracy: true, maximumAge: 5000, timeout: 15000 },
-    );
-
-    return () => {
-      navigator.geolocation.clearWatch(watchId);
-      clearSharedPassengerGps(activeTrainNumber);
-    };
-  }, [onboardActive, isToday, trainId, lang]);
+  }, [trainId, dateStr]);
 
   // If user is on the wrong train while onboard mode is active, detect the actual train on their track
   const suggestedOtherTrain = useMemo(() => {
@@ -1442,14 +1282,15 @@ export function TrainPage() {
               <button
                 type="button"
                 onClick={() => {
-                  setOnboardActive((prev) => {
-                    const next = !prev;
-                    if (!next && alightAlarm?.mode === 'km') {
+                  if (onboardActive) {
+                    stopOnboard();
+                    if (alightAlarm?.mode === 'km') {
                       setAlightAlarm(null);
                       setAlightAlarmTriggered(false);
                     }
-                    return next;
-                  });
+                  } else {
+                    startOnboard(trainId.trim());
+                  }
                 }}
                 aria-pressed={onboardActive}
                 title={
@@ -1571,17 +1412,7 @@ export function TrainPage() {
                 {isToday && (
                   <button
                     type="button"
-                    onClick={() => {
-                      const next = !shareOnboardGps;
-                      setShareOnboardGps(next);
-                      if (!next) {
-                        setOnboardShareState('local_only');
-                        setOnboardRejectReason(null);
-                        clearSharedPassengerGps(trainId.trim());
-                      } else {
-                        lastGpsPostMsRef.current = 0;
-                      }
-                    }}
+                    onClick={() => setOnboardShareEnabled(!shareOnboardGps)}
                     className={`btn-ghost !min-h-[28px] !px-2 text-[11px] ${
                       shareOnboardGps
                         ? '!border-[var(--status-ok)]/50 !text-[var(--status-ok)]'
@@ -1619,8 +1450,7 @@ export function TrainPage() {
                 <button
                   type="button"
                   onClick={() => {
-                    clearSharedPassengerGps(trainId.trim());
-                    setOnboardActive(false);
+                    stopOnboard();
                     if (alightAlarm?.mode === 'km') {
                       setAlightAlarm(null);
                       setAlightAlarmTriggered(false);
@@ -1832,19 +1662,34 @@ export function TrainPage() {
               <div className="text-base sm:text-lg font-bold text-[var(--fg)] leading-snug">
                 {snapshot.currentPositionLabel}
               </div>
-              {snapshot.passengerGps && (
-                <div className="text-xs text-[var(--status-ok)] font-medium mt-0.5 mono">
-                  {snapshot.passengerGps.speedKmh !== null
-                    ? snapshot.passengerGps.speedKmh <= 2
-                      ? lang === 'hr'
-                        ? 'Vlak stoji (0 km/h)'
-                        : 'Train stopped (0 km/h)'
-                      : `${snapshot.passengerGps.speedKmh} km/h`
-                    : lang === 'hr'
-                      ? 'Na pruzi uživo'
-                      : 'Live on track'}
-                </div>
-              )}
+              {snapshot.passengerGps && (() => {
+                const ageSec = Math.max(
+                  0,
+                  Math.round((Date.now() - Date.parse(snapshot.passengerGps.updatedAt)) / 1000),
+                );
+                const isCoasting = Number.isFinite(ageSec) && ageSec > 35;
+                return (
+                  <div className="text-xs text-[var(--status-ok)] font-medium mt-0.5 mono">
+                    {snapshot.passengerGps.speedKmh !== null
+                      ? snapshot.passengerGps.speedKmh <= 2
+                        ? lang === 'hr'
+                          ? 'Vlak stoji (0 km/h)'
+                          : 'Train stopped (0 km/h)'
+                        : `${snapshot.passengerGps.speedKmh} km/h`
+                      : lang === 'hr'
+                        ? 'Na pruzi uživo'
+                        : 'Live on track'}
+                    {isCoasting && ageSec <= 180 && (
+                      <span className="text-[var(--fg-subtle)] font-normal">
+                        {' · '}
+                        {lang === 'hr'
+                          ? `nastavak (prije ${ageSec}s)`
+                          : `coasting (${ageSec}s ago)`}
+                      </span>
+                    )}
+                  </div>
+                );
+              })()}
               {snapshot.confirmedLastStopName && (
                 <div className="text-xs text-[var(--status-ok)] font-medium mt-0.5">
                   {snapshot.confirmedLastStopIsPassing
@@ -3230,7 +3075,7 @@ export function TrainPage() {
         onboardActive={onboardActive}
         onboardCoords={onboardCoords}
         onboardError={onboardError}
-        onEnableGps={() => setOnboardActive(true)}
+        onEnableGps={() => startOnboard(trainId.trim())}
         currentConfig={alightAlarm}
         onSave={(cfg) => {
           setAlightAlarm(cfg);

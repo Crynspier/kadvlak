@@ -1226,7 +1226,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setLocationError(COPY[lang].locationDenied);
         setLocating(false);
       },
-      { enableHighAccuracy: true, timeout: 8000, maximumAge: 60000 },
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 15000 },
     );
   }, [lang]);
 

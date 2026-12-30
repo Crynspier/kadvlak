@@ -181,8 +181,16 @@ export function TrainPage() {
   useEffect(() => {
     if (onboardParam && isToday && trainId.trim()) {
       startOnboard(trainId.trim());
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          next.delete('onboard');
+          return next;
+        },
+        { replace: true },
+      );
     }
-  }, [onboardParam, isToday, trainId, startOnboard]);
+  }, [onboardParam, isToday, trainId, startOnboard, setSearchParams]);
 
   // Keep screen awake while local onboard GPS tracking or an alighting alert is active
   const wakeLockActive = useWakeLock(onboardActive || alightAlarm !== null);
@@ -417,11 +425,7 @@ export function TrainPage() {
       !onboardCoords ||
       !schedule ||
       !isToday ||
-      onboardShareState !== 'rejected' ||
-      (onboardRejectReason !== 'off_track' &&
-        onboardRejectReason !== 'wrong_direction' &&
-        onboardRejectReason !== 'out_of_corridor_window' &&
-        onboardRejectReason !== 'train_not_running')
+      (onboardShareState !== 'rejected' && onboardShareState !== 'local_only')
     ) {
       return null;
     }
@@ -444,15 +448,16 @@ export function TrainPage() {
         accuracyM: onboardAccuracyM,
         headingDeg: onboardHeadingDeg,
         speedKmh: onboardSpeedKmh,
-        maxResults: 2,
+        maxResults: 3,
       },
     );
+    // If current train itself is already a valid candidate on this track, don't nag to switch
+    if (cands.some((c) => c.train.trainNumber === trainId)) return null;
     return cands.find((c) => c.train.trainNumber !== trainId) ?? null;
   }, [
     onboardActive,
     onboardCoords,
     onboardShareState,
-    onboardRejectReason,
     onboardAccuracyM,
     onboardHeadingDeg,
     onboardSpeedKmh,
@@ -1496,6 +1501,24 @@ export function TrainPage() {
                       : `Looks like you’re on ${suggestedOtherTrain.train.category} ${suggestedOtherTrain.train.trainNumber} → Switch`}
                   </Link>
                 )}
+              </div>
+            )}
+
+            {onboardShareState !== 'rejected' && suggestedOtherTrain && (
+              <div className="pt-1.5 border-t border-[var(--border)] flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--fg-muted)]">
+                <span>
+                  {lang === 'hr'
+                    ? 'Tvoj GPS odgovara drugom vlaku na ovoj pruzi:'
+                    : 'Your GPS matches a different train on this track:'}
+                </span>
+                <Link
+                  to={`/vlak/${encodeURIComponent(suggestedOtherTrain.train.trainNumber)}?onboard=1`}
+                  className="font-semibold text-[var(--accent-text)] hover:underline shrink-0"
+                >
+                  {lang === 'hr'
+                    ? `Izgleda da si u ${suggestedOtherTrain.train.category} ${suggestedOtherTrain.train.trainNumber} → Prebaci`
+                    : `Looks like you’re on ${suggestedOtherTrain.train.category} ${suggestedOtherTrain.train.trainNumber} → Switch`}
+                </Link>
               </div>
             )}
           </div>

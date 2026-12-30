@@ -29,6 +29,7 @@ export function MapPage() {
     userLocation,
     locating,
     requestLocation,
+    onboard,
   } = useApp();
 
   const navigate = useNavigate();
@@ -479,7 +480,7 @@ export function MapPage() {
         </div>
       )}
 
-      {likelyOnboardTrains.length > 0 && (
+      {!onboard.trainNumber && likelyOnboardTrains.length > 0 && (
         <div className="card-reveal px-3.5 py-2 rounded-[var(--radius-md)] border border-[var(--status-ok)]/40 bg-[var(--status-ok-soft)] flex flex-wrap items-center justify-between gap-2 text-xs">
           <div className="flex items-center gap-2">
             <Compass size={14} strokeWidth={2} className="text-[var(--status-ok)] shrink-0" aria-hidden="true" />

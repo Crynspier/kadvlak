@@ -67,6 +67,7 @@ export function HomePage() {
     clearRecentSearches,
     favorites,
     removeFavorite,
+    onboard,
   } = useApp();
 
   const navigate = useNavigate();
@@ -89,6 +90,7 @@ export function HomePage() {
   const [validationMsg, setValidationMsg] = useState<string | null>(null);
   const [scannerOpen, setScannerOpen] = useState(false);
   const [swapTurns, setSwapTurns] = useState(0);
+  const [trainDetectRequested, setTrainDetectRequested] = useState(false);
   const [tripLog, setTripLog] = useState<SavedRide[]>(() => loadTripLog());
   const [liveExactMin, setLiveExactMin] = useState<number>(() => getZagrebExactMinutes());
 
@@ -935,7 +937,7 @@ export function HomePage() {
         </div>
       )}
 
-      {likelyOnboardTrains.length > 0 && (
+      {!onboard.trainNumber && likelyOnboardTrains.length > 0 && (
         <section
           aria-label={lang === 'hr' ? 'Prepoznati vlak u blizini' : 'Detected nearby train'}
           className="card-reveal px-3.5 py-2.5 rounded-[var(--radius-md)] border border-[var(--status-ok)]/40 bg-[var(--status-ok-soft)] flex flex-wrap items-center justify-between gap-2 text-xs"
@@ -974,10 +976,34 @@ export function HomePage() {
         </section>
       )}
 
+      {!onboard.trainNumber &&
+        trainDetectRequested &&
+        !locating &&
+        likelyOnboardTrains.length === 0 &&
+        (locationError || userLocation) && (
+          <div className="card-reveal px-3.5 py-2 rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface)] flex items-center justify-between gap-2 text-xs">
+            <span className={locationError ? 'text-[var(--status-warn)]' : 'text-[var(--fg-muted)]'}>
+              {locationError
+                ? locationError
+                : lang === 'hr'
+                  ? 'GPS aktivan, ali trenutno nema aktivnog vlaka neposredno na tvojoj pruzi.'
+                  : 'GPS active, but no active train was found directly on your track right now.'}
+            </span>
+            <button
+              type="button"
+              onClick={() => setTrainDetectRequested(false)}
+              aria-label={lang === 'hr' ? 'Zatvori poruku' : 'Dismiss message'}
+              className="text-[var(--fg-subtle)] hover:text-[var(--fg)] cursor-pointer shrink-0 p-0.5"
+            >
+              <X size={13} strokeWidth={2} aria-hidden="true" />
+            </button>
+          </div>
+        )}
+
       {/* Live Mini-Map & Active Trains Ledger */}
       <section aria-label={t.nearbyMapTitle} className="grid grid-cols-1 lg:grid-cols-[1.35fr_1fr] gap-5 items-start">
         <div className="flex flex-col gap-2.5">
-          <div className="flex items-baseline justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 min-w-0">
               <h2 className="text-base font-bold text-[var(--fg)] shrink-0">{t.nearbyMapTitle}</h2>
               <span className="mono text-xs text-[var(--fg-muted)] truncate">
@@ -1003,13 +1029,45 @@ export function HomePage() {
                 );
               })()}
             </div>
-            <Link
-              to="/karta"
-              className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--accent-text)] hover:underline shrink-0"
-            >
-              <span>{lang === 'hr' ? 'Puna karta' : 'Full map'}</span>
-              <ArrowRight size={13} strokeWidth={2} aria-hidden="true" />
-            </Link>
+            <div className="flex items-center gap-2 shrink-0">
+              {!onboard.trainNumber && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTrainDetectRequested(true);
+                    requestLocation();
+                  }}
+                  disabled={locating}
+                  className="btn-ghost !min-h-[30px] !px-2.5 text-xs"
+                  title={
+                    lang === 'hr'
+                      ? 'Pronađi vlak na svojoj pruzi pomoću GPS-a'
+                      : 'Find the train on your track using GPS'
+                  }
+                >
+                  <Compass
+                    size={13}
+                    strokeWidth={2}
+                    className="text-[var(--status-ok)]"
+                    aria-hidden="true"
+                  />
+                  <span>
+                    {locating
+                      ? t.locating
+                      : lang === 'hr'
+                        ? 'U vlaku sam'
+                        : 'On a train'}
+                  </span>
+                </button>
+              )}
+              <Link
+                to="/karta"
+                className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--accent-text)] hover:underline shrink-0"
+              >
+                <span>{lang === 'hr' ? 'Puna karta' : 'Full map'}</span>
+                <ArrowRight size={13} strokeWidth={2} aria-hidden="true" />
+              </Link>
+            </div>
           </div>
 
           <RailMap

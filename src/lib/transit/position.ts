@@ -408,8 +408,10 @@ export function extrapolateAlongStopsKm(
       break;
     }
 
-    // Phase C: Realistic station dwell (at least 45s even for 0-min timetable stops, up to 120s)
-    const dwellSec = Math.max(45, Math.min(120, stop.schedDwellSec));
+    // Phase C: Realistic station dwell (0-min halts like Cabuna/Suhopolje dwell ~15-25s;
+    // scheduled >= 1 min station stops dwell 30-120s)
+    const dwellSec =
+      stop.schedDwellSec > 0 ? Math.max(30, Math.min(120, stop.schedDwellSec)) : 20;
     if (tLeft <= dwellSec) {
       tLeft = 0;
       break;

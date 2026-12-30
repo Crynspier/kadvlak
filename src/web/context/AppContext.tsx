@@ -579,14 +579,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       // or sharp mid-track deceleration/acceleration (>= 25 km/h delta) so the extrapolated pin
       // never overshoots far ahead of the real GPS position!
       const departedStation =
-        prevPostedSpeed !== null && prevPostedSpeed <= 3 && speedKmh !== null && speedKmh >= 12;
+        prevPostedSpeed !== null && prevPostedSpeed <= 3 && speedKmh !== null && speedKmh >= 10;
       const stoppedAtStation =
-        prevPostedSpeed !== null && prevPostedSpeed >= 15 && speedKmh !== null && speedKmh <= 2;
+        prevPostedSpeed !== null && prevPostedSpeed >= 10 && speedKmh !== null && speedKmh <= 2;
       const sharpSpeedChange =
         prevPostedSpeed !== null &&
         speedKmh !== null &&
         Math.abs(speedKmh - prevPostedSpeed) >= 25;
-      const minGapMs = departedStation || stoppedAtStation || sharpSpeedChange ? 8_000 : 28_000;
+      const minGapMs =
+        departedStation || stoppedAtStation ? 4_000 : sharpSpeedChange ? 8_000 : 28_000;
       if (!forcePost && nowWall - onboardLastPostMsRef.current < minGapMs) return;
       onboardLastPostMsRef.current = nowWall;
       onboardLastPostedSpeedRef.current = speedKmh;

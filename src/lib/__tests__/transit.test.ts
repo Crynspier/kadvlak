@@ -65,6 +65,7 @@ import {
 } from '../transit/journeyTracking';
 import {
   computeTrainSnapshot,
+  extrapolateAlongStopsKm,
   findNearestStops,
   findTripForTrainOnDate,
   getAllActiveTrains,
@@ -2399,5 +2400,29 @@ describe('Delay distribution statistics & car-by-car UIC consist decoding', () =
     );
     expect(merged.live['780']?.passengerGps?.speedKmh).toBe(61);
     expect(merged.live['780']?.passengerGps?.updatedAt).toBe(freshTs);
+
+    // 10. Station-aware braking & dwell during GPS extrapolation: approaching a scheduled stop at 72 km/h
+    // smoothly decelerates into the platform and holds there instead of overshooting past it!
+    const stopsKm = [
+      { alongKm: 0, schedDwellSec: 0, nextSegSpeedKmh: 72 },
+      { alongKm: 5.0, schedDwellSec: 60, nextSegSpeedKmh: 72 },
+      { alongKm: 12.0, schedDwellSec: 0, nextSegSpeedKmh: 0 },
+    ];
+    // Start 400 m before stop at 5.0 km going 72 km/h (20 m/s):
+    // braking distance at 0.55 m/s² is ~364 m -> after 20 s it should be decelerating and NOT past 5.0 km
+    const midBrake = extrapolateAlongStopsKm(4.6, 72, 20, stopsKm, 12.0);
+    expect(midBrake.alongKm).toBeGreaterThan(4.6);
+    expect(midBrake.alongKm).toBeLessThan(5.0);
+    expect(midBrake.speedKmh).toBeLessThan(55);
+
+    // After 50 s (arrived + dwelling at 5.0 km platform): holds right at 5.0 km with speed 0 km/h!
+    const dwelling = extrapolateAlongStopsKm(4.6, 72, 50, stopsKm, 12.0);
+    expect(dwelling.alongKm).toBeCloseTo(5.0, 3);
+    expect(dwelling.speedKmh).toBe(0);
+
+    // After 115 s (past 60 s dwell): gently accelerates past 5.0 km toward the 12.0 km stop
+    const departed = extrapolateAlongStopsKm(4.6, 72, 115, stopsKm, 12.0);
+    expect(departed.alongKm).toBeGreaterThan(5.0);
+    expect(departed.speedKmh).toBeGreaterThan(0);
   });
 });

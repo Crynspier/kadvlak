@@ -305,6 +305,146 @@ export interface ComputeSnapshotOptions {
   learned?: LearnedProfilesBundle | null;
 }
 
+export interface ExtrapolationStopMarker {
+  alongKm: number;
+  schedDwellSec: number;
+  nextSegSpeedKmh: number;
+}
+
+/**
+ * Station-aware kinematic extrapolation along a rail corridor during brief gaps between
+ * live passenger GPS pings:
+ * - Cruises at the last reported GPS speed on open track,
+ * - Automatically begins realistic service braking (~0.55 m/s²) before each scheduled stop
+ *   where THIS train actually stops (express trains do not brake for skipped halts!),
+ * - Comes to a smooth stop AT the station platform and holds for a realistic dwell (45–120 s)
+ *   so the marker never shoots past a station ahead of the real train,
+ * - If still extrapolating after dwell, gently accelerates toward the next stop.
+ */
+export function extrapolateAlongStopsKm(
+  startKm: number,
+  speedKmh: number,
+  elapsedSec: number,
+  stopsAlongKm: ExtrapolationStopMarker[],
+  totalKm: number,
+  maxAdvanceKm = 7.5,
+): { alongKm: number; speedKmh: number } {
+  const clampedStartKm = Math.max(0, Math.min(totalKm, startKm));
+  if (speedKmh <= 2 || elapsedSec <= 0 || totalKm <= 0.05) {
+    return { alongKm: clampedStartKm, speedKmh: Math.max(0, Math.round(speedKmh)) };
+  }
+
+  const BRAKE_DECEL_MPS2 = 0.55;
+  const ACCEL_MPS2 = 0.5;
+  const startM = clampedStartKm * 1000;
+  const maxPosM = Math.min(totalKm * 1000, startM + maxAdvanceKm * 1000);
+  let posM = startM;
+  let v = speedKmh / 3.6;
+  let tLeft = elapsedSec;
+
+  // Find the next scheduled stop meaningfully ahead (> 40 m so a train already departing a stop
+  // does not immediately re-stop at the platform it is leaving).
+  let idx = 0;
+  while (idx < stopsAlongKm.length && stopsAlongKm[idx].alongKm * 1000 <= posM + 40) {
+    idx++;
+  }
+
+  let guard = 0;
+  while (tLeft > 0.01 && posM < maxPosM && guard++ < 16) {
+    if (idx >= stopsAlongKm.length) {
+      posM = Math.min(maxPosM, posM + v * tLeft);
+      tLeft = 0;
+      break;
+    }
+
+    const stop = stopsAlongKm[idx];
+    const stopM = Math.min(maxPosM, stop.alongKm * 1000);
+    const isFinalStop = idx === stopsAlongKm.length - 1;
+    const distToStop = Math.max(0, stopM - posM);
+
+    // If capped by maxAdvanceKm before reaching this stop, just cruise to maxPosM
+    if (stop.alongKm * 1000 > maxPosM) {
+      posM = Math.min(maxPosM, posM + v * tLeft);
+      tLeft = 0;
+      break;
+    }
+
+    const dBrake = (v * v) / (2 * BRAKE_DECEL_MPS2);
+
+    // Phase A: Cruise before entering the braking zone
+    if (distToStop > dBrake && v > 0.1) {
+      const cruiseDist = distToStop - dBrake;
+      const tCruise = cruiseDist / v;
+      if (tLeft <= tCruise) {
+        posM += v * tLeft;
+        tLeft = 0;
+        break;
+      }
+      posM += cruiseDist;
+      tLeft -= tCruise;
+    }
+
+    // Phase B: Smooth constant deceleration to 0 km/h right at the station platform
+    const remBrakeDist = Math.max(0, stopM - posM);
+    if (remBrakeDist > 0.5 && v > 0.1) {
+      const aEff = (v * v) / (2 * remBrakeDist);
+      const tBrake = v / aEff;
+      if (tLeft < tBrake) {
+        posM += v * tLeft - 0.5 * aEff * tLeft * tLeft;
+        v = Math.max(0, v - aEff * tLeft);
+        tLeft = 0;
+        break;
+      }
+      posM = stopM;
+      v = 0;
+      tLeft -= tBrake;
+    } else {
+      posM = stopM;
+      v = 0;
+    }
+
+    if (isFinalStop) {
+      tLeft = 0;
+      break;
+    }
+
+    // Phase C: Realistic station dwell (at least 45s even for 0-min timetable stops, up to 120s)
+    const dwellSec = Math.max(45, Math.min(120, stop.schedDwellSec));
+    if (tLeft <= dwellSec) {
+      tLeft = 0;
+      break;
+    }
+    tLeft -= dwellSec;
+
+    // Phase D: Gentle re-acceleration toward the next scheduled stop
+    idx++;
+    const nextStopM =
+      idx < stopsAlongKm.length ? Math.min(maxPosM, stopsAlongKm[idx].alongKm * 1000) : maxPosM;
+    const spanToNextM = Math.max(0, nextStopM - posM);
+    const vTarget = Math.max(8, (stop.nextSegSpeedKmh || speedKmh) / 3.6);
+    const vPeak = Math.min(vTarget, Math.sqrt(ACCEL_MPS2 * spanToNextM));
+    if (vPeak < 0.5) {
+      tLeft = 0;
+      break;
+    }
+    const tAcc = vPeak / ACCEL_MPS2;
+    if (tLeft <= tAcc) {
+      posM = Math.min(maxPosM, posM + 0.5 * ACCEL_MPS2 * tLeft * tLeft);
+      v = ACCEL_MPS2 * tLeft;
+      tLeft = 0;
+      break;
+    }
+    posM = Math.min(maxPosM, posM + 0.5 * ACCEL_MPS2 * tAcc * tAcc);
+    v = vPeak;
+    tLeft -= tAcc;
+  }
+
+  return {
+    alongKm: Math.min(totalKm, Math.max(0, posM / 1000)),
+    speedKmh: Math.max(0, Math.round(v * 3.6)),
+  };
+}
+
 export function computeTrainSnapshot(
   bundle: ScheduleBundle,
   tripIndex: number,
@@ -1007,106 +1147,112 @@ export function computeTrainSnapshot(
             : isStoppedPing
               ? 0
               : reportedSpeed;
-        let totalTrackKm = trip.km;
-        if (totalTrackKm <= 0) {
-          totalTrackKm = 0;
-          for (let k = 1; k < precomputedTrackCoords.length; k++) {
-            totalTrackKm += haversineKm(
-              precomputedTrackCoords[k - 1][1],
-              precomputedTrackCoords[k - 1][0],
-              precomputedTrackCoords[k][1],
-              precomputedTrackCoords[k][0],
-            );
+        // Precompute polyline cumulative distances & scheduled stop positions so extrapolation
+        // automatically decelerates smoothly into scheduled stops and dwells at platforms
+        // instead of overshooting ahead of the real train!
+        const cumVertexKm: number[] = [0];
+        for (let k = 1; k < precomputedTrackCoords.length; k++) {
+          cumVertexKm.push(
+            cumVertexKm[k - 1] +
+              haversineKm(
+                precomputedTrackCoords[k - 1][1],
+                precomputedTrackCoords[k - 1][0],
+                precomputedTrackCoords[k][1],
+                precomputedTrackCoords[k][0],
+              ),
+          );
+        }
+        const polyTotalKm = cumVertexKm[cumVertexKm.length - 1];
+        const totalTrackKm = polyTotalKm > 0.1 ? polyTotalKm : trip.km;
+
+        const stopFracs: number[] = [];
+        const stopsAlongKm: ExtrapolationStopMarker[] = [];
+        if (polyTotalKm > 0.1 && timeline.length >= 2) {
+          let searchFrom = 0;
+          for (let sIdx = 0; sIdx < timeline.length; sIdx++) {
+            const st = timeline[sIdx];
+            let bestV = searchFrom;
+            let bestD = Infinity;
+            for (let v = searchFrom; v < precomputedTrackCoords.length; v++) {
+              const d =
+                (precomputedTrackCoords[v][1] - st.lat) ** 2 +
+                (precomputedTrackCoords[v][0] - st.lon) ** 2;
+              if (d < bestD) {
+                bestD = d;
+                bestV = v;
+              }
+            }
+            searchFrom = bestV;
+            const stKm = cumVertexKm[bestV];
+            stopFracs.push(stKm / polyTotalKm);
+            stopsAlongKm.push({
+              alongKm: stKm,
+              schedDwellSec: Math.max(0, (st.scheduledDepMin - st.scheduledArrMin) * 60),
+              nextSegSpeedKmh: timeline[sIdx + 1]?.segmentSpeedKmh ?? coastSpeedKmh,
+            });
           }
         }
-        // Full-speed smooth extrapolation along the curved track while Mode 1 is active
-        const advanceKm =
-          coastSpeedKmh > 0 && rawAgeSec > 0
-            ? Math.min(7.5, (coastSpeedKmh / 3600) * rawAgeSec)
-            : 0;
-        const targetFrac =
-          totalTrackKm > 0.1
-            ? Math.max(0, Math.min(1, passengerGps.alongFrac + advanceKm / totalTrackKm))
-            : passengerGps.alongFrac;
+
+        let targetFrac = passengerGps.alongFrac;
+        let effectiveSpeedKmh = coastSpeedKmh;
+        if (coastSpeedKmh > 0 && rawAgeSec > 0 && totalTrackKm > 0.1) {
+          const ext = extrapolateAlongStopsKm(
+            passengerGps.alongFrac * totalTrackKm,
+            coastSpeedKmh,
+            rawAgeSec,
+            stopsAlongKm,
+            totalTrackKm,
+            7.5,
+          );
+          targetFrac = Math.max(0, Math.min(1, ext.alongKm / totalTrackKm));
+          effectiveSpeedKmh = ext.speedKmh;
+        }
+
         const pt = interpolateAlongPolyline(precomputedTrackCoords, targetFrac);
         lat = pt.lat;
         lon = pt.lon;
         progressRatio = targetFrac;
         if (pt.bearingDeg !== null) bearingDeg = pt.bearingDeg;
         if (reportedSpeed !== null) {
-          segmentSpeedKmh = reportedSpeed;
+          segmentSpeedKmh = effectiveSpeedKmh;
         }
         // Keep currentPositionLabel and last/next stop synchronized with real GPS position
         // so the card never stays stuck showing a station name while the train is already rolling!
-        if (timeline.length >= 2) {
-          const cumVertexKm: number[] = [0];
-          for (let k = 1; k < precomputedTrackCoords.length; k++) {
-            cumVertexKm.push(
-              cumVertexKm[k - 1] +
-                haversineKm(
-                  precomputedTrackCoords[k - 1][1],
-                  precomputedTrackCoords[k - 1][0],
-                  precomputedTrackCoords[k][1],
-                  precomputedTrackCoords[k][0],
-                ),
-            );
+        if (timeline.length >= 2 && stopFracs.length === timeline.length) {
+          let nearestStopIdx = 0;
+          let nearestStopDistKm = Infinity;
+          for (let sIdx = 0; sIdx < timeline.length; sIdx++) {
+            const dKm = haversineKm(lat, lon, timeline[sIdx].lat, timeline[sIdx].lon);
+            if (dKm < nearestStopDistKm) {
+              nearestStopDistKm = dKm;
+              nearestStopIdx = sIdx;
+            }
           }
-          const polyTotalKm = cumVertexKm[cumVertexKm.length - 1];
-          if (polyTotalKm > 0.1) {
-            const stopFracs: number[] = [];
-            let searchFrom = 0;
-            for (let sIdx = 0; sIdx < timeline.length; sIdx++) {
-              const st = timeline[sIdx];
-              let bestV = searchFrom;
-              let bestD = Infinity;
-              for (let v = searchFrom; v < precomputedTrackCoords.length; v++) {
-                const d =
-                  (precomputedTrackCoords[v][1] - st.lat) ** 2 +
-                  (precomputedTrackCoords[v][0] - st.lon) ** 2;
-                if (d < bestD) {
-                  bestD = d;
-                  bestV = v;
-                }
-              }
-              searchFrom = bestV;
-              stopFracs.push(cumVertexKm[bestV] / polyTotalKm);
-            }
 
-            let nearestStopIdx = 0;
-            let nearestStopDistKm = Infinity;
-            for (let sIdx = 0; sIdx < timeline.length; sIdx++) {
-              const dKm = haversineKm(lat, lon, timeline[sIdx].lat, timeline[sIdx].lon);
-              if (dKm < nearestStopDistKm) {
-                nearestStopDistKm = dKm;
-                nearestStopIdx = sIdx;
-              }
+          if (effectiveSpeedKmh <= 2 && nearestStopDistKm <= 0.35) {
+            const st = timeline[nearestStopIdx];
+            const nxt = timeline[nearestStopIdx + 1] ?? null;
+            lastStopName = st.stopName;
+            lastStopLat = st.lat;
+            lastStopLon = st.lon;
+            lastStopTimeMin = st.estimatedArrMin;
+            nextStopName = nxt?.stopName ?? null;
+            nextStopTimeMin = nxt?.estimatedArrMin ?? null;
+            currentPositionLabel = st.stopName;
+          } else {
+            let segIdx = 0;
+            for (let sIdx = 0; sIdx < timeline.length - 1; sIdx++) {
+              if (targetFrac >= stopFracs[sIdx]) segIdx = sIdx;
             }
-
-            if (coastSpeedKmh <= 2 && nearestStopDistKm <= 0.35) {
-              const st = timeline[nearestStopIdx];
-              const nxt = timeline[nearestStopIdx + 1] ?? null;
-              lastStopName = st.stopName;
-              lastStopLat = st.lat;
-              lastStopLon = st.lon;
-              lastStopTimeMin = st.estimatedArrMin;
-              nextStopName = nxt?.stopName ?? null;
-              nextStopTimeMin = nxt?.estimatedArrMin ?? null;
-              currentPositionLabel = st.stopName;
-            } else {
-              let segIdx = 0;
-              for (let sIdx = 0; sIdx < timeline.length - 1; sIdx++) {
-                if (targetFrac >= stopFracs[sIdx]) segIdx = sIdx;
-              }
-              const cur = timeline[segIdx];
-              const nxt = timeline[segIdx + 1];
-              lastStopName = cur.stopName;
-              lastStopLat = cur.lat;
-              lastStopLon = cur.lon;
-              lastStopTimeMin = cur.estimatedDepMin;
-              nextStopName = nxt.stopName;
-              nextStopTimeMin = nxt.estimatedArrMin;
-              currentPositionLabel = `${cur.stopName} → ${nxt.stopName}`;
-            }
+            const cur = timeline[segIdx];
+            const nxt = timeline[segIdx + 1];
+            lastStopName = cur.stopName;
+            lastStopLat = cur.lat;
+            lastStopLon = cur.lon;
+            lastStopTimeMin = cur.estimatedDepMin;
+            nextStopName = nxt.stopName;
+            nextStopTimeMin = nxt.estimatedArrMin;
+            currentPositionLabel = `${cur.stopName} → ${nxt.stopName}`;
           }
         }
       }

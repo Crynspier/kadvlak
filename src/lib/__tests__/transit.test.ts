@@ -34,6 +34,11 @@ import {
 } from '../transit/calendar';
 import { buildJourneyIcs, formatIcsLocalDateTime } from '../transit/calendarExport';
 import {
+  aggregatePassengerPings,
+  detectLikelyOnboardTrains,
+  validateAndSnapPassengerPing,
+} from '../transit/crowdGps';
+import {
   detectIncomingTurnaround,
   detectTrainStationHolds,
   resolveActiveHoldPin,
@@ -67,7 +72,7 @@ import {
 import { classifyPunctuality, formatPunctualityText } from '../transit/punctuality';
 import { evaluateTransferRisk, findJourneys } from '../transit/raptor';
 import { parseHzppTicketPayload, parseHzppTicketText } from '../transit/ticketParser';
-import type { ScheduleBundle, ServiceAlert } from '../transit/types';
+import type { LiveTrainTelemetry, ScheduleBundle, ServiceAlert } from '../transit/types';
 
 function createSyntheticBundle(): ScheduleBundle {
   return {
@@ -2170,5 +2175,163 @@ describe('Delay distribution statistics & car-by-car UIC consist decoding', () =
     );
     expect(splitNonBus.busLines).toHaveLength(0);
     expect(splitNonBus.highlightLines).toHaveLength(1);
+  });
+
+  it('validates and snaps anonymous passenger GPS pings to rail while rejecting off-track, coarse, wrong-direction, and out-of-window spoofs', () => {
+    const podravskaBundle: ScheduleBundle = {
+      version: 'test',
+      generatedAt: '2026-12-30T00:00:00Z',
+      sourceLastModified: null,
+      stops: [
+        { id: 'na', name: 'Našice', lat: 45.489, lon: 18.088 },
+        { id: 'dj', name: 'Đurđenovac', lat: 45.537, lon: 18.038 },
+        { id: 'zd', name: 'Zdenci-Orahovica', lat: 45.585, lon: 17.95 },
+        { id: 'sl', name: 'Slatina', lat: 45.702, lon: 17.702 },
+      ],
+      routes: [{ id: 'r1', name: 'Podravska' }],
+      trips: [
+        {
+          n: '780',
+          r: 0,
+          b: 1,
+          w: 1,
+          s: [0, 1, 2, 3],
+          a: [1051, 1068, 1085, 1110],
+          d: [1052, 1069, 1085, 1110],
+          c: [[20261201, 20270131, 127]],
+          km: 39,
+        },
+        {
+          n: '985',
+          r: 0,
+          b: 1,
+          w: 1,
+          s: [3, 2, 1, 0],
+          a: [1025, 1049, 1064, 1090],
+          d: [1025, 1049, 1073, 1092],
+          c: [[20261201, 20270131, 127]],
+          km: 39,
+        },
+      ],
+    };
+
+    const live780: LiveTrainTelemetry = {
+      trainNumber: '780',
+      delayMinutes: 10,
+      lat: null,
+      lon: null,
+      confirmedStopName: 'Đurđenovac',
+      provenance: 'live_hzpp',
+      updatedAt: '2026-12-30T17:02:00Z',
+    };
+
+    // 1. Valid ping right on the track between Đurđenovac and Zdenci-Orahovica (~50 m offset), heading NW (~307°)
+    const midLat = (45.537 + 45.585) / 2 + 0.0004;
+    const midLon = (18.038 + 17.95) / 2;
+    const ok = validateAndSnapPassengerPing(
+      podravskaBundle,
+      null,
+      { trainNumber: '780', lat: midLat, lon: midLon, accuracyM: 12, speedKmh: 72, headingDeg: 307 },
+      '2026-12-30',
+      1085,
+      live780,
+    );
+    expect(ok.ok).toBe(true);
+    if (ok.ok) {
+      expect(ok.distMeters).toBeLessThanOrEqual(60);
+      expect(ok.speedKmh).toBe(72);
+    }
+
+    // 2. Coarse laptop Wi-Fi accuracy (600 m) is rejected
+    const coarse = validateAndSnapPassengerPing(
+      podravskaBundle,
+      null,
+      { trainNumber: '780', lat: midLat, lon: midLon, accuracyM: 600, speedKmh: 72 },
+      '2026-12-30',
+      1085,
+      live780,
+    );
+    expect(coarse.ok).toBe(false);
+    if (!coarse.ok) expect(coarse.reason).toBe('coarse_accuracy');
+
+    // 3. Off-track coordinate (Zagreb, ~180 km away) can NEVER teleport train 780
+    const offTrack = validateAndSnapPassengerPing(
+      podravskaBundle,
+      null,
+      { trainNumber: '780', lat: 45.8045, lon: 15.9788, accuracyM: 8, speedKmh: 60 },
+      '2026-12-30',
+      1085,
+      live780,
+    );
+    expect(offTrack.ok).toBe(false);
+    if (!offTrack.ok) expect(offTrack.reason).toBe('off_track');
+
+    // 4. Opposing heading (SE ~127° while moving 70 km/h) is rejected as wrong_direction
+    const wrongDir = validateAndSnapPassengerPing(
+      podravskaBundle,
+      null,
+      { trainNumber: '780', lat: midLat, lon: midLon, accuracyM: 10, speedKmh: 70, headingDeg: 127 },
+      '2026-12-30',
+      1085,
+      live780,
+    );
+    expect(wrongDir.ok).toBe(false);
+    if (!wrongDir.ok) expect(wrongDir.reason).toBe('wrong_direction');
+
+    // 5. Behind HŽPP confirmed Đurđenovac by > 3 km (back at Našice, ~6.6 km behind) is rejected
+    const behind = validateAndSnapPassengerPing(
+      podravskaBundle,
+      null,
+      { trainNumber: '780', lat: 45.489, lon: 18.088, accuracyM: 8, speedKmh: 40 },
+      '2026-12-30',
+      1085,
+      live780,
+    );
+    expect(behind.ok).toBe(false);
+    if (!behind.ok) expect(behind.reason).toBe('out_of_corridor_window');
+
+    // 6. Cluster-consensus aggregation:
+    // 2 valid riders staying on train + 1 alighted/outlier + 1 expired -> majority cluster (2) wins and excludes outlier from count!
+    const nowMs = Date.parse('2026-12-30T17:10:00Z');
+    const agg = aggregatePassengerPings(
+      [
+        { sessionHash: 's1', snappedLat: 45.55, snappedLon: 18.01, alongFrac: 0.30, speedKmh: 70, updatedAt: '2026-12-30T17:09:45Z' },
+        { sessionHash: 's2', snappedLat: 45.552, snappedLon: 18.006, alongFrac: 0.31, speedKmh: 72, updatedAt: '2026-12-30T17:09:50Z' },
+        { sessionHash: 'troll', snappedLat: 45.69, snappedLon: 17.72, alongFrac: 0.95, speedKmh: 10, updatedAt: '2026-12-30T17:09:40Z' },
+        { sessionHash: 'stale', snappedLat: 45.50, snappedLon: 18.08, alongFrac: 0.05, speedKmh: 0, updatedAt: '2026-12-30T17:01:00Z' },
+      ],
+      nowMs,
+    );
+    expect(agg).not.toBeNull();
+    expect(agg!.contributorCount).toBe(2);
+    expect(agg!.alongFrac).toBe(0.31);
+    expect(agg!.speedKmh).toBe(72);
+
+    // 6b. 1-vs-1 split: 1 rider stayed on moving train (75 km/h ahead) while 1 alighted at station (0 km/h behind) -> moving rider wins!
+    const splitAgg = aggregatePassengerPings(
+      [
+        { sessionHash: 'alighted', snappedLat: 45.537, snappedLon: 18.038, alongFrac: 0.25, speedKmh: 0, updatedAt: '2026-12-30T17:09:55Z' },
+        { sessionHash: 'onboard', snappedLat: 45.585, snappedLon: 17.95, alongFrac: 0.55, speedKmh: 75, updatedAt: '2026-12-30T17:09:50Z' },
+      ],
+      nowMs,
+    );
+    expect(splitAgg).not.toBeNull();
+    expect(splitAgg!.contributorCount).toBe(1);
+    expect(splitAgg!.alongFrac).toBe(0.55);
+    expect(splitAgg!.speedKmh).toBe(75);
+
+    // 7. Auto-detect likely onboard train ranks heading-aligned train 780 ahead of opposing 985 and skips distant users
+    const active = getAllActiveTrains(podravskaBundle, '2026-12-30', 1082, [], { '780': live780 });
+    const detected = detectLikelyOnboardTrains(podravskaBundle, null, active, midLat, midLon, {
+      accuracyM: 12,
+      headingDeg: 307,
+      speedKmh: 72,
+    });
+    expect(detected.length).toBe(1);
+    expect(detected[0].train.trainNumber).toBe('780');
+    expect(detected[0].confidence).toBe('high');
+
+    const detectedFarAway = detectLikelyOnboardTrains(podravskaBundle, null, active, 45.8045, 15.9788);
+    expect(detectedFarAway).toHaveLength(0);
   });
 });

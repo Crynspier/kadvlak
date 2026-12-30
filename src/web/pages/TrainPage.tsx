@@ -46,11 +46,17 @@ import {
   detectTrainStationHolds,
   resolveActiveHoldPin,
 } from '../../lib/transit/crossings';
+import {
+  detectLikelyOnboardTrains,
+  PASSENGER_GPS_MAX_ACCURACY_M,
+  type PassengerGpsRejectReason,
+} from '../../lib/transit/crowdGps';
 import { splitRailAndBusForSlice } from '../../lib/transit/geometry';
 import { buildShrinkingApproachLine } from '../../lib/transit/journeyTracking';
 import {
   computeTrainSnapshot,
   findTripForTrainOnDate,
+  getAllActiveTrains,
   type ActiveMapTrain,
 } from '../../lib/transit/position';
 import {
@@ -148,8 +154,19 @@ export function TrainPage() {
     confirmedStop: string | null;
   } | null>(null);
 
-  // Local onboard GPS tracking state ("U vlaku sam" — 100% browser-local, zero accounts/server)
-  const [onboardActive, setOnboardActive] = useState(false);
+  // Onboard GPS tracking ("U vlaku sam"): local speedometer/log + optional anonymous rail-snapped sharing
+  const onboardParam = searchParams.get('onboard') === '1';
+  const [onboardActive, setOnboardActive] = useState<boolean>(() => onboardParam);
+  const [shareOnboardGps, setShareOnboardGps] = useState<boolean>(true);
+  const [onboardShareState, setOnboardShareState] = useState<
+    'idle' | 'sharing' | 'rejected' | 'local_only'
+  >('idle');
+  const [onboardRejectReason, setOnboardRejectReason] = useState<PassengerGpsRejectReason | null>(
+    null,
+  );
+  const [onboardContributors, setOnboardContributors] = useState<number>(1);
+  const [onboardAccuracyM, setOnboardAccuracyM] = useState<number | null>(null);
+  const [onboardHeadingDeg, setOnboardHeadingDeg] = useState<number | null>(null);
   const [onboardError, setOnboardError] = useState<string | null>(null);
   const [onboardSpeedKmh, setOnboardSpeedKmh] = useState<number | null>(null);
   const [onboardCoords, setOnboardCoords] = useState<{ lat: number; lon: number } | null>(null);
@@ -160,6 +177,14 @@ export function TrainPage() {
   const [alightAlarmOpen, setAlightAlarmOpen] = useState(false);
   const [alightAlarmTriggered, setAlightAlarmTriggered] = useState(false);
   const onboardLastFixRef = useRef<{ lat: number; lon: number; ts: number } | null>(null);
+  const onboardSessionIdRef = useRef<string>(
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`,
+  );
+  const lastGpsPostMsRef = useRef<number>(0);
+  const shareOnboardGpsRef = useRef<boolean>(shareOnboardGps);
+  shareOnboardGpsRef.current = shareOnboardGps;
   const { canGoBack, goBack } = useSmartBack('/');
 
   // Keep screen awake while local onboard GPS tracking or an alighting alert is active
@@ -379,8 +404,12 @@ export function TrainPage() {
     setWatching(false);
     setWatchNotice(null);
     watchBaselineRef.current = null;
-    setOnboardActive(false);
+    setOnboardActive(onboardParam);
     setOnboardError(null);
+    setOnboardShareState('idle');
+    setOnboardRejectReason(null);
+    setOnboardAccuracyM(null);
+    setOnboardHeadingDeg(null);
     setOnboardSpeedKmh(null);
     setOnboardCoords(null);
     setOnboardDistanceKm(0);
@@ -392,9 +421,23 @@ export function TrainPage() {
     setShowBeforeStops(false);
     setShowAfterStops(false);
     onboardLastFixRef.current = null;
-  }, [trainId, dateStr]);
+    lastGpsPostMsRef.current = 0;
+  }, [trainId, dateStr, onboardParam]);
 
-  // Browser-local geolocation watch while "U vlaku sam" is enabled
+  const clearSharedPassengerGps = (targetTrainId: string) => {
+    if (!targetTrainId) return;
+    fetch('/api/passenger-gps', {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      keepalive: true,
+      body: JSON.stringify({
+        trainNumber: targetTrainId,
+        sessionId: onboardSessionIdRef.current,
+      }),
+    }).catch(() => {});
+  };
+
+  // Browser geolocation watch while "U vlaku sam" is enabled + optional anonymous rail-snapped sharing
   useEffect(() => {
     if (!onboardActive) return;
     if (typeof navigator === 'undefined' || !navigator.geolocation) {
@@ -409,16 +452,23 @@ export function TrainPage() {
 
     setOnboardError(null);
     setOnboardStartedAt((cur) => cur ?? Date.now());
+    const activeTrainNumber = trainId.trim();
     const watchId = navigator.geolocation.watchPosition(
       (pos) => {
         const lat = pos.coords.latitude;
         const lon = pos.coords.longitude;
         const accuracyM =
           typeof pos.coords.accuracy === 'number' && Number.isFinite(pos.coords.accuracy)
-            ? pos.coords.accuracy
+            ? Math.round(pos.coords.accuracy)
+            : null;
+        const headingDeg =
+          typeof pos.coords.heading === 'number' && Number.isFinite(pos.coords.heading) && pos.coords.heading >= 0
+            ? pos.coords.heading
             : null;
         const now = pos.timestamp || Date.now();
         setOnboardCoords({ lat, lon });
+        setOnboardAccuracyM(accuracyM);
+        if (headingDeg !== null) setOnboardHeadingDeg(headingDeg);
 
         let speedKmh: number | null = null;
         if (typeof pos.coords.speed === 'number' && Number.isFinite(pos.coords.speed) && pos.coords.speed >= 0) {
@@ -449,6 +499,60 @@ export function TrainPage() {
         if (speedKmh !== null && speedKmh <= 220) {
           setOnboardSpeedKmh(speedKmh);
         }
+
+        // Optional anonymous rail-snapped sharing (only when enabled, today, and GPS accuracy <= 120 m)
+        if (!shareOnboardGpsRef.current) {
+          setOnboardShareState('local_only');
+          setOnboardRejectReason(null);
+          return;
+        }
+        if (!isToday || !activeTrainNumber) {
+          setOnboardShareState('local_only');
+          return;
+        }
+        if (accuracyM !== null && accuracyM > PASSENGER_GPS_MAX_ACCURACY_M) {
+          setOnboardShareState('rejected');
+          setOnboardRejectReason('coarse_accuracy');
+          return;
+        }
+        const nowWall = Date.now();
+        if (nowWall - lastGpsPostMsRef.current < 14_000) return;
+        lastGpsPostMsRef.current = nowWall;
+
+        fetch('/api/passenger-gps', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            trainNumber: activeTrainNumber,
+            sessionId: onboardSessionIdRef.current,
+            lat,
+            lon,
+            accuracyM,
+            speedKmh,
+            headingDeg,
+          }),
+        })
+          .then((r) => (r.ok ? r.json() : null))
+          .then(
+            (
+              data: {
+                accepted?: boolean;
+                reason?: PassengerGpsRejectReason;
+                contributorCount?: number;
+              } | null,
+            ) => {
+              if (!data) return;
+              if (data.accepted) {
+                setOnboardShareState('sharing');
+                setOnboardRejectReason(null);
+                setOnboardContributors(Math.max(1, Number(data.contributorCount ?? 1)));
+              } else {
+                setOnboardShareState('rejected');
+                setOnboardRejectReason(data.reason ?? 'off_track');
+              }
+            },
+          )
+          .catch(() => {});
       },
       () => {
         setOnboardError(
@@ -462,8 +566,66 @@ export function TrainPage() {
 
     return () => {
       navigator.geolocation.clearWatch(watchId);
+      clearSharedPassengerGps(activeTrainNumber);
     };
-  }, [onboardActive, lang]);
+  }, [onboardActive, isToday, trainId, lang]);
+
+  // If user is on the wrong train while onboard mode is active, detect the actual train on their track
+  const suggestedOtherTrain = useMemo(() => {
+    if (
+      !onboardActive ||
+      !onboardCoords ||
+      !schedule ||
+      !isToday ||
+      onboardShareState !== 'rejected' ||
+      (onboardRejectReason !== 'off_track' &&
+        onboardRejectReason !== 'wrong_direction' &&
+        onboardRejectReason !== 'out_of_corridor_window' &&
+        onboardRejectReason !== 'train_not_running')
+    ) {
+      return null;
+    }
+    const activeAll = getAllActiveTrains(
+      schedule,
+      clock.dateStr,
+      clock.minutesOfDay,
+      alerts,
+      liveByTrain,
+      railSegments,
+      learnedProfiles,
+    );
+    const cands = detectLikelyOnboardTrains(
+      schedule,
+      railSegments,
+      activeAll,
+      onboardCoords.lat,
+      onboardCoords.lon,
+      {
+        accuracyM: onboardAccuracyM,
+        headingDeg: onboardHeadingDeg,
+        speedKmh: onboardSpeedKmh,
+        maxResults: 2,
+      },
+    );
+    return cands.find((c) => c.train.trainNumber !== trainId) ?? null;
+  }, [
+    onboardActive,
+    onboardCoords,
+    onboardShareState,
+    onboardRejectReason,
+    onboardAccuracyM,
+    onboardHeadingDeg,
+    onboardSpeedKmh,
+    schedule,
+    isToday,
+    clock.dateStr,
+    clock.minutesOfDay,
+    alerts,
+    liveByTrain,
+    railSegments,
+    learnedProfiles,
+    trainId,
+  ]);
 
   // Monitor live delay/station changes locally while watch toggle is active (0 extra network calls!)
   useEffect(() => {
@@ -1359,62 +1521,153 @@ export function TrainPage() {
         </div>
 
         {onboardActive && (
-          <div className="mt-1 px-3 py-2.5 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--surface)] text-xs flex flex-wrap items-center justify-between gap-2.5">
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[var(--fg)]">
-              <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--status-ok)]">
-                <Navigation size={13} strokeWidth={2} aria-hidden="true" />
-                {lang === 'hr' ? 'Način u vlaku (lokalni GPS)' : 'Onboard mode (local GPS)'}
-              </span>
-              <span className="mono">
-                {lang === 'hr' ? 'Brzina:' : 'Speed:'}{' '}
-                <strong>{onboardSpeedKmh !== null ? `${onboardSpeedKmh} km/h` : '—'}</strong>
-              </span>
-              {onboardDistToNextKm !== null && snapshot.nextStopName && (
-                <span className="mono text-[var(--fg-muted)]">
-                  {lang === 'hr' ? 'Do stanice' : 'To'} {snapshot.nextStopName}:{' '}
-                  <strong className="text-[var(--fg)]">{onboardDistToNextKm} km</strong>
+          <div className="mt-1 px-3 py-2.5 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--surface)] text-xs flex flex-col gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[var(--fg)]">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--status-ok)]">
+                  <Navigation size={13} strokeWidth={2} aria-hidden="true" />
+                  {onboardShareState === 'sharing'
+                    ? lang === 'hr'
+                      ? `Dijeli se na pruzi · ${onboardContributors} ${onboardContributors === 1 ? 'putnik' : 'putnika'}`
+                      : `Sharing on track · ${onboardContributors} ${onboardContributors === 1 ? 'rider' : 'riders'}`
+                    : lang === 'hr'
+                      ? 'Način u vlaku'
+                      : 'Onboard mode'}
                 </span>
-              )}
-              <span className="mono text-[var(--fg-muted)]">
-                {lang === 'hr' ? 'Prijeđeno:' : 'Tracked:'}{' '}
-                <strong className="text-[var(--fg)]">{onboardDistanceKm.toFixed(1)} km</strong>
-              </span>
-              {onboardError && (
-                <span className="text-[var(--status-warn)]">{onboardError}</span>
-              )}
-            </div>
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={handleSaveRide}
-                className="btn-ghost !min-h-[28px] !px-2 text-[11px]"
-              >
-                {rideSavedToast ? (
-                  <>
-                    <Check size={12} strokeWidth={2} className="text-[var(--status-ok)]" aria-hidden="true" />
-                    <span>{lang === 'hr' ? 'Spremljeno u moje vožnje' : 'Saved to my rides'}</span>
-                  </>
-                ) : (
-                  <>
-                    <Save size={12} strokeWidth={1.75} aria-hidden="true" />
-                    <span>{lang === 'hr' ? 'Spremi vožnju' : 'Save ride'}</span>
-                  </>
+                <span className="mono">
+                  {lang === 'hr' ? 'Brzina:' : 'Speed:'}{' '}
+                  <strong>{onboardSpeedKmh !== null ? `${onboardSpeedKmh} km/h` : '—'}</strong>
+                </span>
+                {onboardDistToNextKm !== null && snapshot.nextStopName && (
+                  <span className="mono text-[var(--fg-muted)]">
+                    {lang === 'hr' ? 'Do stanice' : 'To'} {snapshot.nextStopName}:{' '}
+                    <strong className="text-[var(--fg)]">{onboardDistToNextKm} km</strong>
+                  </span>
                 )}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setOnboardActive(false);
-                  if (alightAlarm?.mode === 'km') {
-                    setAlightAlarm(null);
-                    setAlightAlarmTriggered(false);
-                  }
-                }}
-                className="font-semibold text-[var(--fg-muted)] hover:text-[var(--fg)] cursor-pointer"
-              >
-                {lang === 'hr' ? 'Završi' : 'Stop'}
-              </button>
+                <span className="mono text-[var(--fg-muted)]">
+                  {lang === 'hr' ? 'Prijeđeno:' : 'Tracked:'}{' '}
+                  <strong className="text-[var(--fg)]">{onboardDistanceKm.toFixed(1)} km</strong>
+                </span>
+                {onboardAccuracyM !== null && (
+                  <span
+                    className={`mono text-[11px] ${
+                      onboardAccuracyM > PASSENGER_GPS_MAX_ACCURACY_M
+                        ? 'text-[var(--status-warn)]'
+                        : 'text-[var(--fg-subtle)]'
+                    }`}
+                  >
+                    {onboardAccuracyM > PASSENGER_GPS_MAX_ACCURACY_M
+                      ? lang === 'hr'
+                        ? `Wi-Fi/IP ±${onboardAccuracyM} m (bez GPS čipa)`
+                        : `Coarse ±${onboardAccuracyM} m (no GPS chip)`
+                      : `GPS ±${onboardAccuracyM} m`}
+                  </span>
+                )}
+                {onboardError && (
+                  <span className="text-[var(--status-warn)]">{onboardError}</span>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {isToday && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = !shareOnboardGps;
+                      setShareOnboardGps(next);
+                      if (!next) {
+                        setOnboardShareState('local_only');
+                        setOnboardRejectReason(null);
+                        clearSharedPassengerGps(trainId.trim());
+                      } else {
+                        lastGpsPostMsRef.current = 0;
+                      }
+                    }}
+                    className={`btn-ghost !min-h-[28px] !px-2 text-[11px] ${
+                      shareOnboardGps
+                        ? '!border-[var(--status-ok)]/50 !text-[var(--status-ok)]'
+                        : ''
+                    }`}
+                  >
+                    <span>
+                      {shareOnboardGps
+                        ? lang === 'hr'
+                          ? 'Dijeljenje: UKLJ.'
+                          : 'Sharing: ON'
+                        : lang === 'hr'
+                          ? 'Samo lokalno'
+                          : 'Local only'}
+                    </span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={handleSaveRide}
+                  className="btn-ghost !min-h-[28px] !px-2 text-[11px]"
+                >
+                  {rideSavedToast ? (
+                    <>
+                      <Check size={12} strokeWidth={2} className="text-[var(--status-ok)]" aria-hidden="true" />
+                      <span>{lang === 'hr' ? 'Spremljeno u moje vožnje' : 'Saved to my rides'}</span>
+                    </>
+                  ) : (
+                    <>
+                      <Save size={12} strokeWidth={1.75} aria-hidden="true" />
+                      <span>{lang === 'hr' ? 'Spremi vožnju' : 'Save ride'}</span>
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    clearSharedPassengerGps(trainId.trim());
+                    setOnboardActive(false);
+                    if (alightAlarm?.mode === 'km') {
+                      setAlightAlarm(null);
+                      setAlightAlarmTriggered(false);
+                    }
+                  }}
+                  className="font-semibold text-[var(--fg-muted)] hover:text-[var(--fg)] cursor-pointer"
+                >
+                  {lang === 'hr' ? 'Završi' : 'Stop'}
+                </button>
+              </div>
             </div>
+
+            {onboardShareState === 'rejected' && onboardRejectReason && (
+              <div className="pt-1.5 border-t border-[var(--border)] flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--status-warn)]">
+                <span>
+                  {onboardRejectReason === 'coarse_accuracy'
+                    ? lang === 'hr'
+                      ? `Samo lokalno (preciznost ±${onboardAccuracyM ?? '>120'} m; za dijeljenje drugima potreban je GPS ≤ ${PASSENGER_GPS_MAX_ACCURACY_M} m).`
+                      : `Local only (accuracy ±${onboardAccuracyM ?? '>120'} m; sharing requires GPS ≤ ${PASSENGER_GPS_MAX_ACCURACY_M} m).`
+                    : onboardRejectReason === 'wrong_direction'
+                      ? lang === 'hr'
+                        ? 'Samo lokalno (krećeš se u suprotnom smjeru od ovog vlaka, pa pozicija nije objavljena).'
+                        : 'Local only (moving opposite to this train, so position was not shared).'
+                      : onboardRejectReason === 'out_of_corridor_window'
+                        ? lang === 'hr'
+                          ? 'Samo lokalno (lokacija je predaleko od trenutne pozicije ovog vlaka).'
+                          : 'Local only (your location is too far from this train’s current position).'
+                        : onboardRejectReason === 'train_not_running'
+                          ? lang === 'hr'
+                            ? 'Samo lokalno (ovaj vlak trenutno nije u vožnji).'
+                            : 'Local only (this train is not currently running).'
+                          : lang === 'hr'
+                            ? 'Samo lokalno (tvoja lokacija nije na pruzi ovog vlaka, pa pozicija nije objavljena).'
+                            : 'Local only (your location is not on this train’s rail corridor, so it was not shared).'}
+                </span>
+                {suggestedOtherTrain && (
+                  <Link
+                    to={`/vlak/${encodeURIComponent(suggestedOtherTrain.train.trainNumber)}?onboard=1`}
+                    className="font-semibold text-[var(--accent-text)] hover:underline shrink-0"
+                  >
+                    {lang === 'hr'
+                      ? `Izgleda da si u ${suggestedOtherTrain.train.category} ${suggestedOtherTrain.train.trainNumber} → Prebaci`
+                      : `Looks like you’re on ${suggestedOtherTrain.train.category} ${suggestedOtherTrain.train.trainNumber} → Switch`}
+                  </Link>
+                )}
+              </div>
+            )}
           </div>
         )}
 
@@ -1560,17 +1813,38 @@ export function TrainPage() {
           <>
             <div>
               <div className="text-xs text-[var(--fg-subtle)] mb-1">
-                {snapshot.isGpsLive
+                {snapshot.passengerGps
                   ? lang === 'hr'
-                    ? 'GPS lokacija uživo'
-                    : 'Live GPS position'
-                  : lang === 'hr'
-                    ? 'Predviđena lokacija'
-                    : 'Predicted position'}
+                    ? `GPS putnika uživo · ${snapshot.passengerGps.contributorCount} ${
+                        snapshot.passengerGps.contributorCount === 1 ? 'putnik' : 'putnika'
+                      }`
+                    : `Passenger GPS live · ${snapshot.passengerGps.contributorCount} ${
+                        snapshot.passengerGps.contributorCount === 1 ? 'rider' : 'riders'
+                      }`
+                  : snapshot.isGpsLive
+                    ? lang === 'hr'
+                      ? 'GPS lokacija uživo'
+                      : 'Live GPS position'
+                    : lang === 'hr'
+                      ? 'Predviđena lokacija'
+                      : 'Predicted position'}
               </div>
               <div className="text-base sm:text-lg font-bold text-[var(--fg)] leading-snug">
                 {snapshot.currentPositionLabel}
               </div>
+              {snapshot.passengerGps && (
+                <div className="text-xs text-[var(--status-ok)] font-medium mt-0.5 mono">
+                  {snapshot.passengerGps.speedKmh !== null
+                    ? snapshot.passengerGps.speedKmh <= 2
+                      ? lang === 'hr'
+                        ? 'Vlak stoji (0 km/h)'
+                        : 'Train stopped (0 km/h)'
+                      : `${snapshot.passengerGps.speedKmh} km/h`
+                    : lang === 'hr'
+                      ? 'Na pruzi uživo'
+                      : 'Live on track'}
+                </div>
+              )}
               {snapshot.confirmedLastStopName && (
                 <div className="text-xs text-[var(--status-ok)] font-medium mt-0.5">
                   {snapshot.confirmedLastStopIsPassing

@@ -285,6 +285,21 @@ export interface TrainComposition {
   units?: TrainCompositionUnit[];
 }
 
+export interface PassengerGpsTelemetry {
+  /** Rail-snapped latitude (never raw off-rail user coordinates) */
+  lat: number;
+  /** Rail-snapped longitude (never raw off-rail user coordinates) */
+  lon: number;
+  /** Fractional progress [0..1] along the train's rail track */
+  alongFrac: number;
+  /** Live speed in km/h (0 when stopped between stations), or null if unavailable */
+  speedKmh: number | null;
+  /** UTC ISO timestamp of the freshest contributing ping */
+  updatedAt: string;
+  /** Number of independent anonymous sessions currently sharing from this train */
+  contributorCount: number;
+}
+
 export interface LiveTrainTelemetry {
   trainNumber: string;
   /** Signed delay in minutes: positive = late, 0 = on time, negative = early */
@@ -293,6 +308,8 @@ export interface LiveTrainTelemetry {
   lon: number | null;
   /** True ONLY when `lat`/`lon` came from a real live GPS receiver / VehiclePositions feed */
   isGpsLive?: boolean;
+  /** Optional anonymous rail-snapped live GPS shared by passengers aboard this train (TTL 4 min) */
+  passengerGps?: PassengerGpsTelemetry | null;
   /** Last confirmed passed/arrived GTFS stop_id when published by official live feed */
   confirmedStopId?: string | null;
   /** Last confirmed station name from HŽPP public status (e.g. "Nova Gradiška") */

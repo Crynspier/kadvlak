@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { ArrowRight, Bus, Compass, Gauge, MapPin, Search, TrainFront } from 'lucide-react';
 import { formatHumanDate } from '../../lib/i18n';
 import { formatMinutesHHMM, getZagrebExactMinutes, normalizeCroatianText } from '../../lib/transit/calendar';
+import { detectLikelyOnboardTrains } from '../../lib/transit/crowdGps';
 import { splitRailAndBusForSlice } from '../../lib/transit/geometry';
 import { computeTrainSnapshot, getAllActiveTrains } from '../../lib/transit/position';
 import { classifyPunctuality, getPunctualityHex } from '../../lib/transit/punctuality';
@@ -159,6 +160,18 @@ export function MapPage() {
     () => filtered.find((x) => x.trainNumber === selectedTrainNum) ?? null,
     [filtered, selectedTrainNum],
   );
+
+  const likelyOnboardTrains = useMemo(() => {
+    if (!userLocation || !schedule || allActive.length === 0) return [];
+    return detectLikelyOnboardTrains(
+      schedule,
+      railSegments,
+      allActive,
+      userLocation.lat,
+      userLocation.lon,
+      { maxResults: 2 },
+    );
+  }, [userLocation, schedule, railSegments, allActive]);
 
   const selectedTripIndex = selected?.tripIndex ?? null;
 
@@ -431,6 +444,61 @@ export function MapPage() {
               </button>
             </>
           )}
+          {(() => {
+            const passengerGpsRiders = allActive.reduce(
+              (sum, tr) => sum + (tr.passengerGps?.contributorCount ?? 0),
+              0,
+            );
+            if (passengerGpsRiders === 0) return null;
+            return (
+              <>
+                <span className="text-[var(--border-strong)]" aria-hidden="true">
+                  ·
+                </span>
+                <span className="inline-flex items-center gap-1 text-[var(--status-ok)] font-medium">
+                  <span className="mono font-bold">{passengerGpsRiders}</span>{' '}
+                  <span>
+                    {lang === 'hr'
+                      ? passengerGpsRiders === 1
+                        ? 'putnik dijeli GPS'
+                        : 'putnika dijeli GPS'
+                      : passengerGpsRiders === 1
+                        ? 'rider sharing GPS'
+                        : 'riders sharing GPS'}
+                  </span>
+                </span>
+              </>
+            );
+          })()}
+        </div>
+      )}
+
+      {likelyOnboardTrains.length > 0 && (
+        <div className="card-reveal px-3.5 py-2 rounded-[var(--radius-md)] border border-[var(--status-ok)]/40 bg-[var(--status-ok-soft)] flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-2">
+            <Compass size={14} strokeWidth={2} className="text-[var(--status-ok)] shrink-0" aria-hidden="true" />
+            <span className="font-semibold text-[var(--fg)]">
+              {lang === 'hr' ? 'Najbliži vlak na tvojoj pruzi:' : 'Nearest train on your track:'}
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {likelyOnboardTrains.map(({ train, distToTrainKm }) => (
+              <Link
+                key={train.trainNumber}
+                to={`/vlak/${encodeURIComponent(train.trainNumber)}?onboard=1`}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[var(--radius-sm)] border border-[var(--status-ok)]/45 bg-[var(--bg)] text-[var(--fg)] hover:border-[var(--status-ok)] transition-colors"
+              >
+                <span className="mono font-bold text-[var(--status-ok)]">
+                  {train.category} {train.trainNumber}
+                </span>
+                <span className="text-[var(--fg-muted)] truncate max-w-[180px]">
+                  {train.originName} → {train.destinationName}
+                </span>
+                <span className="mono text-[11px] text-[var(--fg-subtle)]">{distToTrainKm} km</span>
+                <ArrowRight size={12} strokeWidth={2} className="text-[var(--status-ok)] shrink-0" aria-hidden="true" />
+              </Link>
+            ))}
+          </div>
         </div>
       )}
 
@@ -472,7 +540,9 @@ export function MapPage() {
                 </span>
                 <span className="mono text-xs text-[var(--fg-muted)] inline-flex items-center gap-1">
                   <Gauge size={13} strokeWidth={1.75} aria-hidden="true" />
-                  {selected.avgSpeedKmh} km/h
+                  {selected.passengerGps && selected.passengerGps.speedKmh !== null
+                    ? `${selected.passengerGps.speedKmh} km/h`
+                    : `${selected.avgSpeedKmh} km/h`}
                 </span>
               </div>
 
@@ -484,7 +554,15 @@ export function MapPage() {
                 <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                   {selected.isGpsLive && (
                     <span className="px-1.5 py-0.5 rounded bg-[var(--status-ok-soft)] text-[var(--status-ok)] font-semibold">
-                      {t.provenanceLiveGps}
+                      {selected.passengerGps
+                        ? lang === 'hr'
+                          ? `GPS putnika · ${selected.passengerGps.contributorCount} ${
+                              selected.passengerGps.contributorCount === 1 ? 'putnik' : 'putnika'
+                            }`
+                          : `Passenger GPS · ${selected.passengerGps.contributorCount} ${
+                              selected.passengerGps.contributorCount === 1 ? 'rider' : 'riders'
+                            }`
+                        : t.provenanceLiveGps}
                     </span>
                   )}
                   {selected.composition && (

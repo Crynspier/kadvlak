@@ -11,6 +11,8 @@ import {
 import { computeDelayDistributionStats, getDayTypeForDateStr } from '../lib/realtime/learning';
 import { createRealtimeProvider } from '../lib/realtime/provider';
 import { addDaysToDateStr, getZagrebNow } from '../lib/transit/calendar';
+import { validateAndSnapPassengerPing } from '../lib/transit/crowdGps';
+import type { RailSegmentsMap } from '../lib/transit/geometry';
 import { deserializeBusRouteFromStorage } from '../lib/transit/polyline';
 import { findTripForTrainOnDate } from '../lib/transit/position';
 import type {
@@ -19,6 +21,7 @@ import type {
   DayTypeBucket,
   LearnedProfilesBundle,
   LiveTrainTelemetry,
+  PassengerGpsTelemetry,
   ScheduleBundle,
   ServiceAlert,
   TrainDelayHistory,
@@ -34,6 +37,12 @@ import {
   loadActiveNoticeItemMetaFromD1,
   loadNoticeChangeTimelineFromD1,
 } from './noticeItemStore';
+import {
+  deletePassengerGpsPing,
+  hashEphemeralPassengerSession,
+  loadActivePassengerGpsByTrain,
+  upsertPassengerGpsPing,
+} from './passengerGpsStore';
 import { resolveSpaRouteMeta, rewriteSpaHtmlMeta } from './seoMeta';
 import { runAlertsAndRealtimeSync, type WorkerEnv } from './sync';
 
@@ -46,7 +55,7 @@ app.use('/api/*', async (c, next) => {
       status: 204,
       headers: {
         'Access-Control-Allow-Origin': '*',
-        'Access-Control-Allow-Methods': 'GET, OPTIONS',
+        'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
         'Access-Control-Allow-Headers': 'Content-Type',
         'Access-Control-Max-Age': '86400',
       },
@@ -121,6 +130,8 @@ const LIVE_CACHE_TTL_MS = 45_000;
 const LIVE_MIN_FORCE_MS = 20_000;
 const BAGUETTE_CACHE_TTL_MS = 60_000;
 const LEARNED_CACHE_TTL_MS = 10 * 60 * 1000;
+const PASSENGER_GPS_CACHE_TTL_MS = 8_000;
+const MAX_PASSENGER_GPS_PER_MIN = 16;
 
 interface LiveSnapshotCache {
   live: Record<string, LiveTrainTelemetry>;
@@ -140,9 +151,16 @@ interface LearnedCacheEntry {
   fetchedAtMs: number;
 }
 
+interface PassengerGpsCache {
+  byTrain: Record<string, PassengerGpsTelemetry>;
+  fetchedAtMs: number;
+}
+
 let cachedScheduleBundle: ScheduleBundle | null = null;
+let cachedRailSegments: RailSegmentsMap | null = null;
 let cachedLiveSnapshot: LiveSnapshotCache | null = null;
 let cachedBaguette: BaguetteCache | null = null;
+let cachedPassengerGps: PassengerGpsCache | null = null;
 let cachedTrailsDate: string | null = null;
 let cachedTrailsByTrain: Record<string, Record<string, ConfirmedStopRecord>> = {};
 const cachedLearnedByDayType = new Map<DayTypeBucket, LearnedCacheEntry>();
@@ -164,6 +182,79 @@ async function getWorkerScheduleBundle(
   } catch {
     return null;
   }
+}
+
+async function getWorkerRailSegments(
+  env: WorkerEnv,
+  originUrl?: string,
+): Promise<RailSegmentsMap | null> {
+  if (cachedRailSegments) return cachedRailSegments;
+  if (!env.ASSETS) return null;
+  try {
+    const assetUrl = originUrl
+      ? new URL('/data/rail-segments.json', originUrl).toString()
+      : 'https://assets.local/data/rail-segments.json';
+    const res = await env.ASSETS.fetch(new Request(assetUrl));
+    if (!res.ok) return null;
+    cachedRailSegments = (await res.json()) as RailSegmentsMap;
+    return cachedRailSegments;
+  } catch {
+    return null;
+  }
+}
+
+async function getActivePassengerGpsCached(
+  db: D1Database | undefined,
+): Promise<Record<string, PassengerGpsTelemetry>> {
+  const nowMs = Date.now();
+  if (cachedPassengerGps && nowMs - cachedPassengerGps.fetchedAtMs < PASSENGER_GPS_CACHE_TTL_MS) {
+    return cachedPassengerGps.byTrain;
+  }
+  const byTrain = await loadActivePassengerGpsByTrain(db, nowMs);
+  cachedPassengerGps = { byTrain, fetchedAtMs: nowMs };
+  return byTrain;
+}
+
+function mergePassengerGpsIntoLive(
+  baseLive: Record<string, LiveTrainTelemetry>,
+  gpsByTrain: Record<string, PassengerGpsTelemetry>,
+): { merged: Record<string, LiveTrainTelemetry>; hasPassengerGps: boolean } {
+  const entries = Object.entries(gpsByTrain);
+  if (entries.length === 0) {
+    return { merged: baseLive, hasPassengerGps: false };
+  }
+  const merged: Record<string, LiveTrainTelemetry> = { ...baseLive };
+  for (const [tn, gps] of entries) {
+    const existing = merged[tn];
+    if (existing) {
+      // Preserve official HŽPP delay/confirmed stop/composition; overlay rail-snapped passenger GPS
+      const hasOfficialGps = Boolean(existing.isGpsLive && !existing.passengerGps);
+      merged[tn] = {
+        ...existing,
+        passengerGps: gps,
+        ...(hasOfficialGps
+          ? {}
+          : {
+              lat: gps.lat,
+              lon: gps.lon,
+              isGpsLive: true,
+              provenance: 'live_gps' as const,
+            }),
+      };
+    } else {
+      merged[tn] = {
+        trainNumber: tn,
+        delayMinutes: null,
+        lat: gps.lat,
+        lon: gps.lon,
+        isGpsLive: true,
+        passengerGps: gps,
+        provenance: 'live_gps',
+        updatedAt: gps.updatedAt,
+      };
+    }
+  }
+  return { merged, hasPassengerGps: true };
 }
 
 async function getCachedLiveTelemetry(
@@ -577,21 +668,207 @@ app.get('/api/live', async (c) => {
   } catch {
     ctx = undefined;
   }
-  const snap = await getCachedLiveTelemetry(c.env, force, c.req.url, ctx);
-  const liveCount = Object.keys(snap.live).length;
+  const [snap, gpsByTrain] = await Promise.all([
+    getCachedLiveTelemetry(c.env, force, c.req.url, ctx),
+    getActivePassengerGpsCached(c.env.DB),
+  ]);
+  const { merged, hasPassengerGps } = mergePassengerGpsIntoLive(snap.live, gpsByTrain);
+  const liveCount = Object.keys(merged).length;
+  const maxAge = hasPassengerGps ? 15 : 45;
   return c.json(
     {
       provider: snap.provider,
       realtimeEnabled: true,
-      updatedAt: snap.updatedAt,
+      updatedAt: snap.updatedAt ?? (hasPassengerGps ? new Date().toISOString() : null),
       count: liveCount,
-      live: snap.live,
+      live: merged,
     },
     200,
     {
-      'Cache-Control': force || liveCount === 0 ? 'no-store' : 'public, max-age=45, s-maxage=45',
+      'Cache-Control':
+        force || liveCount === 0 ? 'no-store' : `public, max-age=${maxAge}, s-maxage=${maxAge}`,
     },
   );
+});
+
+app.post('/api/passenger-gps', async (c) => {
+  const ip = c.req.header('cf-connecting-ip') || 'local';
+  const rl = await checkRateLimit(
+    c.env.DB,
+    `pgps:${ip}`,
+    MAX_PASSENGER_GPS_PER_MIN,
+    RATE_WINDOW_SEC,
+  );
+  if (!rl.allowed) {
+    return c.json(
+      { accepted: false, reason: 'rate_limited', retryAfterSec: rl.retryAfterSec },
+      429,
+      { 'Cache-Control': 'no-store', 'Retry-After': String(rl.retryAfterSec) },
+    );
+  }
+
+  let body: {
+    trainNumber?: unknown;
+    sessionId?: unknown;
+    lat?: unknown;
+    lon?: unknown;
+    accuracyM?: unknown;
+    speedKmh?: unknown;
+    headingDeg?: unknown;
+  };
+  try {
+    body = await c.req.json();
+  } catch {
+    return c.json({ accepted: false, reason: 'invalid_json' }, 400, { 'Cache-Control': 'no-store' });
+  }
+
+  const trainNumber = typeof body.trainNumber === 'string' ? body.trainNumber.trim() : '';
+  const sessionId = typeof body.sessionId === 'string' ? body.sessionId.trim() : '';
+  if (!trainNumber || !sessionId) {
+    return c.json({ accepted: false, reason: 'missing_fields' }, 400, { 'Cache-Control': 'no-store' });
+  }
+
+  const [bundle, railSegments, liveSnap] = await Promise.all([
+    getWorkerScheduleBundle(c.env, c.req.url),
+    getWorkerRailSegments(c.env, c.req.url),
+    getCachedLiveTelemetry(c.env, false, c.req.url),
+  ]);
+  if (!bundle) {
+    return c.json({ accepted: false, reason: 'schedule_unavailable' }, 503, {
+      'Cache-Control': 'no-store',
+    });
+  }
+
+  const clock = getZagrebNow();
+  const officialLive = liveSnap.live[trainNumber] ?? null;
+  const validated = validateAndSnapPassengerPing(
+    bundle,
+    railSegments,
+    {
+      trainNumber,
+      lat: Number(body.lat),
+      lon: Number(body.lon),
+      accuracyM:
+        body.accuracyM === null || body.accuracyM === undefined ? null : Number(body.accuracyM),
+      speedKmh:
+        body.speedKmh === null || body.speedKmh === undefined ? null : Number(body.speedKmh),
+      headingDeg:
+        body.headingDeg === null || body.headingDeg === undefined ? null : Number(body.headingDeg),
+    },
+    clock.dateStr,
+    clock.minutesOfDay,
+    officialLive,
+  );
+
+  if (!validated.ok) {
+    // If a previously sharing rider just walked off the track (>250 m), switched onto an opposing
+    // train, or fell out of the corridor window, immediately evict their stale ping from D1!
+    if (
+      validated.reason === 'off_track' ||
+      validated.reason === 'wrong_direction' ||
+      validated.reason === 'out_of_corridor_window' ||
+      validated.reason === 'train_not_running'
+    ) {
+      const prevDateStr = addDaysToDateStr(clock.dateStr, -1);
+      await Promise.all([
+        deletePassengerGpsPing(
+          c.env.DB,
+          hashEphemeralPassengerSession(sessionId, clock.dateStr),
+          trainNumber,
+        ),
+        deletePassengerGpsPing(
+          c.env.DB,
+          hashEphemeralPassengerSession(sessionId, prevDateStr),
+          trainNumber,
+        ),
+      ]);
+      cachedPassengerGps = null;
+    }
+    return c.json(
+      {
+        accepted: false,
+        reason: validated.reason,
+        ...(validated.distMeters !== undefined ? { distMeters: validated.distMeters } : {}),
+      },
+      200,
+      { 'Cache-Control': 'no-store' },
+    );
+  }
+
+  const sessionHash = hashEphemeralPassengerSession(sessionId, validated.serviceDate);
+  await upsertPassengerGpsPing(c.env.DB, validated, sessionHash);
+  cachedPassengerGps = null;
+  const freshAgg = await getActivePassengerGpsCached(c.env.DB);
+  const contributorCount = freshAgg[validated.trainNumber]?.contributorCount ?? 1;
+
+  // Purge PoP edge cache for /api/live and this train's live endpoint so others see the snapped GPS immediately
+  const edgeCache = (globalThis as unknown as { caches?: { default?: Cache } }).caches?.default;
+  if (edgeCache) {
+    try {
+      const origin = new URL(c.req.url).origin;
+      const purge = Promise.all([
+        edgeCache.delete(new Request(`${origin}/api/live`, { method: 'GET' })),
+        edgeCache.delete(
+          new Request(`${origin}/api/train/${encodeURIComponent(trainNumber)}/live`, {
+            method: 'GET',
+          }),
+        ),
+      ]).catch(() => {});
+      c.executionCtx.waitUntil(purge);
+    } catch {
+      // Non-Worker environment fallback
+    }
+  }
+
+  return c.json(
+    {
+      accepted: true,
+      trainNumber: validated.trainNumber,
+      snappedLat: validated.snappedLat,
+      snappedLon: validated.snappedLon,
+      distMeters: validated.distMeters,
+      contributorCount,
+    },
+    200,
+    { 'Cache-Control': 'no-store' },
+  );
+});
+
+app.delete('/api/passenger-gps', async (c) => {
+  let body: { trainNumber?: unknown; sessionId?: unknown } = {};
+  try {
+    body = await c.req.json();
+  } catch {
+    // Allow query params fallback
+  }
+  const trainNumber =
+    typeof body.trainNumber === 'string'
+      ? body.trainNumber.trim()
+      : (c.req.query('trainNumber') ?? '').trim();
+  const sessionId =
+    typeof body.sessionId === 'string'
+      ? body.sessionId.trim()
+      : (c.req.query('sessionId') ?? '').trim();
+
+  if (sessionId) {
+    const clock = getZagrebNow();
+    const prevDateStr = addDaysToDateStr(clock.dateStr, -1);
+    await Promise.all([
+      deletePassengerGpsPing(
+        c.env.DB,
+        hashEphemeralPassengerSession(sessionId, clock.dateStr),
+        trainNumber || undefined,
+      ),
+      deletePassengerGpsPing(
+        c.env.DB,
+        hashEphemeralPassengerSession(sessionId, prevDateStr),
+        trainNumber || undefined,
+      ),
+    ]);
+    cachedPassengerGps = null;
+  }
+
+  return c.json({ ok: true }, 200, { 'Cache-Control': 'no-store' });
 });
 
 app.get('/api/learned', async (c) => {
@@ -799,8 +1076,13 @@ app.get('/api/train/:trainNumber/live', async (c) => {
   } catch {
     ctx = undefined;
   }
-  const snap = await getCachedLiveTelemetry(c.env, false, c.req.url, ctx);
-  const telemetry = snap.live[trainNumber] ?? null;
+  const [snap, gpsByTrain] = await Promise.all([
+    getCachedLiveTelemetry(c.env, false, c.req.url, ctx),
+    getActivePassengerGpsCached(c.env.DB),
+  ]);
+  const { merged } = mergePassengerGpsIntoLive(snap.live, gpsByTrain);
+  const telemetry = merged[trainNumber] ?? null;
+  const maxAge = telemetry?.passengerGps ? 15 : 30;
   return c.json(
     {
       trainNumber,
@@ -810,7 +1092,7 @@ app.get('/api/train/:trainNumber/live', async (c) => {
       updatedAt: snap.updatedAt,
     },
     200,
-    { 'Cache-Control': 'public, max-age=30' },
+    { 'Cache-Control': `public, max-age=${maxAge}` },
   );
 });
 

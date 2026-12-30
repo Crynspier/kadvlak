@@ -216,8 +216,8 @@ export function PrivacyPage() {
             <p className="m-0">
               <strong className="text-[var(--fg)]">{isHr ? 'GPS lokacija:' : 'GPS location:'}</strong>{' '}
               {isHr
-                ? 'zatraži se samo kad izričito klikneš „Najbliži kolodvor”, gumb GPS na karti ili uključiš način „U vlaku sam”. Koordinate i brzina obrađuju se isključivo u memoriji preglednika i nikada se ne šalju na poslužitelj.'
-                : 'requested only when you tap "Nearest station", the map GPS button, or enable "Onboard" mode. Coordinates and speed stay strictly in browser memory and are never transmitted to any server.'}
+                ? 'zatraži se samo kad izričito klikneš „Najbliži kolodvor”, gumb GPS na karti ili uključiš način „U vlaku sam”. Za pretragu kolodvora i prepoznavanje vlaka lokacija ostaje isključivo u pregledniku. Ako u načinu „U vlaku sam” ostaviš uključeno anonimno dijeljenje, na server se šalje samo jednokratni nasumični ključ sesije i koordinata projicirana na prugu (unutar 250 m od tračnica, bez identiteta korisnika), koja se automatski briše nakon 3 minute, čim se udaljiš od pruge ili klikom na „Završi”.'
+                : 'requested only when you tap "Nearest station", the map GPS button, or enable "Onboard" mode. Nearest-station lookup and train detection stay strictly in your browser. If you leave anonymous sharing enabled in Onboard mode, only an ephemeral random session key and rail-snapped track coordinate (within 250 m of the train’s rail corridor, with zero user identity) are stored temporarily and automatically purged after 3 minutes, as soon as you move off-track, or when you tap Stop.'}
             </p>
           </div>
           <div className="flex items-start gap-2">

@@ -19,6 +19,7 @@ import {
   formatMinutesHHMM,
   getZagrebExactMinutes,
 } from '../../lib/transit/calendar';
+import { detectLikelyOnboardTrains } from '../../lib/transit/crowdGps';
 import { splitRailAndBusForSlice } from '../../lib/transit/geometry';
 import { computeTrainSnapshot, getAllActiveTrains } from '../../lib/transit/position';
 import { classifyPunctuality, getPunctualityHex } from '../../lib/transit/punctuality';
@@ -192,6 +193,18 @@ export function HomePage() {
       .sort((a, b) => a.distKm - b.distKm)
       .slice(0, 6);
   }, [activeTrains, userLocation]);
+
+  const likelyOnboardTrains = useMemo(() => {
+    if (!userLocation || !schedule || activeTrains.length === 0) return [];
+    return detectLikelyOnboardTrains(
+      schedule,
+      railSegments,
+      activeTrains,
+      userLocation.lat,
+      userLocation.lon,
+      { maxResults: 2 },
+    );
+  }, [userLocation, schedule, railSegments, activeTrains]);
 
   const selectedMapTrainTripIndex = selectedMapTrain?.tripIndex ?? null;
 
@@ -922,6 +935,45 @@ export function HomePage() {
         </div>
       )}
 
+      {likelyOnboardTrains.length > 0 && (
+        <section
+          aria-label={lang === 'hr' ? 'Prepoznati vlak u blizini' : 'Detected nearby train'}
+          className="card-reveal px-3.5 py-2.5 rounded-[var(--radius-md)] border border-[var(--status-ok)]/40 bg-[var(--status-ok-soft)] flex flex-wrap items-center justify-between gap-2 text-xs"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <Compass size={15} strokeWidth={2} className="text-[var(--status-ok)] shrink-0" aria-hidden="true" />
+            <span className="font-semibold text-[var(--fg)]">
+              {lang === 'hr' ? 'U vlaku si?' : 'On a train?'}
+            </span>
+            <span className="text-[var(--fg-muted)] hidden sm:inline">
+              {lang === 'hr'
+                ? 'Anonimno podijeli GPS na pruzi:'
+                : 'Share anonymous rail-snapped GPS:'}
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {likelyOnboardTrains.map(({ train, distToTrainKm }) => (
+              <Link
+                key={train.trainNumber}
+                to={`/vlak/${encodeURIComponent(train.trainNumber)}?onboard=1`}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[var(--radius-sm)] border border-[var(--status-ok)]/45 bg-[var(--bg)] text-[var(--fg)] hover:border-[var(--status-ok)] transition-colors"
+              >
+                <span className="mono font-bold text-[var(--status-ok)]">
+                  {train.category} {train.trainNumber}
+                </span>
+                <span className="text-[var(--fg-muted)] truncate max-w-[170px] sm:max-w-[240px]">
+                  {train.originName} → {train.destinationName}
+                </span>
+                <span className="mono text-[11px] text-[var(--fg-subtle)]">
+                  {distToTrainKm} km
+                </span>
+                <ArrowRight size={12} strokeWidth={2} className="text-[var(--status-ok)] shrink-0" aria-hidden="true" />
+              </Link>
+            ))}
+          </div>
+        </section>
+      )}
+
       {/* Live Mini-Map & Active Trains Ledger */}
       <section aria-label={t.nearbyMapTitle} className="grid grid-cols-1 lg:grid-cols-[1.35fr_1fr] gap-5 items-start">
         <div className="flex flex-col gap-2.5">
@@ -977,6 +1029,17 @@ export function HomePage() {
                   <span className="text-[var(--fg)] font-semibold truncate">
                     {selectedMapTrain.originName} → {selectedMapTrain.destinationName}
                   </span>
+                  {selectedMapTrain.passengerGps && (
+                    <span className="px-1.5 py-0.5 rounded bg-[var(--status-ok-soft)] text-[var(--status-ok)] text-[10px] font-semibold shrink-0">
+                      {lang === 'hr'
+                        ? `GPS · ${selectedMapTrain.passengerGps.contributorCount} ${
+                            selectedMapTrain.passengerGps.contributorCount === 1 ? 'putnik' : 'putnika'
+                          }`
+                        : `GPS · ${selectedMapTrain.passengerGps.contributorCount} ${
+                            selectedMapTrain.passengerGps.contributorCount === 1 ? 'rider' : 'riders'
+                          }`}
+                    </span>
+                  )}
                 </div>
                 <Link
                   to={`/vlak/${encodeURIComponent(selectedMapTrain.trainNumber)}`}

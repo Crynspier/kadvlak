@@ -31,6 +31,7 @@ import type {
   LearnedProfilesBundle,
   LiveStopTimeUpdate,
   LiveTrainTelemetry,
+  PassengerGpsTelemetry,
   ScheduleBundle,
   ServiceAlert,
   StopRecord,
@@ -76,6 +77,8 @@ export interface TrainSnapshot {
   isLiveConfirmed: boolean;
   /** True ONLY when coordinates come directly from live GPS telemetry (snapped to track) */
   isGpsLive: boolean;
+  /** Anonymous rail-snapped live GPS telemetry shared by passengers aboard this train */
+  passengerGps: PassengerGpsTelemetry | null;
   /** Live rolling-stock / consist composition when reported by GTFS-RT */
   composition: TrainComposition | null;
   delayMinutes: number | null;
@@ -373,16 +376,18 @@ export function computeTrainSnapshot(
     : -1;
   const effectiveAnchorPos = hzppAnchorPos >= 0 ? hzppAnchorPos : passingAnchorPos;
 
-  const hasTripLive = Boolean(
+  const passengerGps =
+    isOfficialLiveSource && live?.passengerGps ? live.passengerGps : null;
+  const hasOfficialStationLive = Boolean(
     isOfficialLiveSource &&
       live &&
       (live.delayMinutes !== null ||
         hasPerStopLive ||
-        live.lat !== null ||
         live.confirmedStopId ||
         live.confirmedStopName ||
         live.finishedAt),
   );
+  const hasTripLive = Boolean(hasOfficialStationLive || (isOfficialLiveSource && live && live.lat !== null));
 
   if (hasTripLive && live) {
     provenance = isGpsLive
@@ -392,7 +397,7 @@ export function computeTrainSnapshot(
         : live.provenance === 'live_gtfs_rt'
           ? 'live_gtfs_rt'
           : 'live_npt';
-    isLiveConfirmed = true;
+    isLiveConfirmed = hasOfficialStationLive;
   } else if (noticeDelay > 0 || matchedAlerts.length > 0) {
     provenance = 'hzpp_notice';
   }
@@ -985,6 +990,9 @@ export function computeTrainSnapshot(
       lat = snapped.lat;
       lon = snapped.lon;
     }
+    if (passengerGps && passengerGps.speedKmh !== null) {
+      segmentSpeedKmh = passengerGps.speedKmh;
+    }
   }
 
   // Last officially confirmed stop reached/passed by the train.
@@ -1082,6 +1090,7 @@ export function computeTrainSnapshot(
     provenance,
     isLiveConfirmed,
     isGpsLive,
+    passengerGps,
     composition,
     delayMinutes,
     progressRatio,
@@ -1154,6 +1163,7 @@ export interface ActiveMapTrain {
   provenance: DataProvenance;
   isLiveConfirmed: boolean;
   isGpsLive?: boolean;
+  passengerGps?: PassengerGpsTelemetry | null;
   composition?: TrainComposition | null;
 }
 
@@ -1240,6 +1250,7 @@ export function getAllActiveTrains(
           provenance: snap.provenance,
           isLiveConfirmed: snap.isLiveConfirmed,
           isGpsLive: snap.isGpsLive,
+          passengerGps: snap.passengerGps,
           composition: snap.composition,
         },
       });

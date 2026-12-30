@@ -517,15 +517,26 @@ export function detectTrainStationHolds(
             }
           }
 
+          // If our train is still confirmed at stopA past its estimated departure time (not yet
+          // confirmed at any downstream stop), keep evaluating dynamic crossings so a live hold
+          // banner stays visible for the entire wait (e.g. 780 held at Đurđenovac waiting for late 985).
+          const isConfirmedAtStopA =
+            isToday &&
+            snapshot.runState === 'running' &&
+            snapshot.confirmedLastStopName !== null &&
+            normStopName(snapshot.confirmedLastStopName) === normStopName(stopA.name) &&
+            nowMin >= estArrA - 2 &&
+            nowMin <= estDepA + 30;
+
           const isPotentialLiveCrossing =
             isToday &&
             snapshot.runState === 'running' &&
-            entry.status !== 'passed' &&
+            (entry.status !== 'passed' || isConfirmedAtStopA) &&
             estArrA - nowMin <= 60 &&
             hasRealLiveShift &&
             blocksPhysicallyOverlap &&
             !hasIntermediatePassingLoop &&
-            approxLiveArrB <= estDepA + 15;
+            approxLiveArrB <= estDepA + 25;
 
           if (!isScheduledCrossing && !isPotentialLiveCrossing) continue;
 
@@ -543,7 +554,9 @@ export function detectTrainStationHolds(
           // and genuinely still conflicts with A's departure from S.
           if (
             !isScheduledCrossing &&
-            (opposing.status === 'cleared' || opposing.liveArrMin <= estDepA - 1)
+            (opposing.status === 'cleared' ||
+              (!isConfirmedAtStopA && opposing.liveArrMin <= estDepA - 1) ||
+              (isConfirmedAtStopA && opposing.confirmedCleared))
           ) {
             continue;
           }
@@ -697,11 +710,23 @@ export function detectTrainStationHolds(
   let currentStopHold: StationHoldInfo | null = null;
   let nextCrossingAhead: StationHoldInfo | null = null;
 
+  const confirmedNorm =
+    isToday && snapshot.runState === 'running' && snapshot.confirmedLastStopName
+      ? normStopName(snapshot.confirmedLastStopName)
+      : null;
+
   for (let i = 1; i < timeline.length - 1; i++) {
     const entry = timeline[i];
     const hold = byPos.get(i);
     if (!hold) continue;
-    if (entry.status === 'current' && !currentStopHold) {
+    const confirmedHoldingForOpposing =
+      confirmedNorm !== null &&
+      confirmedNorm === normStopName(entry.stopName) &&
+      (hold.reason === 'crossing' || hold.reason === 'live_crossing') &&
+      Boolean(hold.opposingTrain && hold.opposingTrain.status !== 'cleared' && !hold.opposingTrain.confirmedCleared) &&
+      nowMin >= entry.estimatedArrMin - 2 &&
+      nowMin <= entry.estimatedDepMin + 30;
+    if ((entry.status === 'current' || confirmedHoldingForOpposing) && !currentStopHold) {
       currentStopHold = hold;
     }
     if (

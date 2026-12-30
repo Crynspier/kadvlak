@@ -964,7 +964,7 @@ export interface DailyBusSubEntry {
 
 const BUS_KEYWORD_RE = /\b(?:autobus\w*|zamjensk\w*|supstituir\w*|bus(?:om|eva|evi)?)\b/i;
 const CANCEL_CLAUSE_RE =
-  /\b(?:izostaj[eu]|ne\s+voz[ie]|ne[cć]e\s+voziti|ne\s+prometuj[eu]|otkazan\w*|ukida(?:ju)?\s+se|ne\s+saobra[cć]a\w*|nije\s+mogu[cć]e\s+daljnje\s+prometovanje|prekinut\w*\s+(?:je\s+)?prometovanje|ne\s+mo[zž]e\s+nastaviti\s+(?:vo[zž]nju|prometovanje))\b/i;
+  /\b(?:izostaj[eu]|ne\s+voz[ie]|ne[cć]e\s+voziti|ne\s+prometuj[eu]|otkazan\w*|otkazuj[eu](?:\s+se)?|ukida(?:ju)?\s+se|ne\s+saobra[cć]a\w*|nije\s+mogu[cć]e\s+daljnje\s+prometovanje|prekinut\w*\s+(?:je\s+)?prometovanje|ne\s+mo[zž]e\s+nastaviti\s+(?:vo[zž]nju|prometovanje))\b/i;
 const REPLACEMENT_TRAIN_RE =
   /(?:(?:bit[i]?\s+)?prevezen[ia]?\s+vlakom|(?:mogu\s+)?korist(?:it[i]?|[ie])\s+vlak(?:om|a|ovi)?|putuj[eu]\s+vlakom|(?:mogli\s+)?nastavit(?:i|\s+[cć]e)?\s+(?:putovanje\s+)?vlakom|nastavljaj[eu]\s+(?:putovanje\s+)?vlakom|preusmjeren\w*\s+(?:su\s+)?na\s+vlak(?:ove)?|umjesto\s+njega\s+(?:vozi|prometuje)\s+vlak|vozi\s+vlak)\s+((?:\d{3,5}(?:\s*(?:,|i|\/)\s*)?)+)/i;
 const PASSENGER_HANDOVER_RE =

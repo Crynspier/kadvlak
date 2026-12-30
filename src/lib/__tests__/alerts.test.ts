@@ -1329,5 +1329,19 @@ describe('semantic Croatian daily-notice train classification', () => {
       timeWindow: '09:00 – 16:00',
     };
     expect(resolveAlertLinkDateStr(novskaAlert, novskaText, '2026-12-30')).toBe('2027-01-11');
+
+    // 5. "otkazuje se vlak 2501" classifies as cancelled (not generic affected)
+    const cancel2501Alert: ServiceAlert = {
+      ...alert5201,
+      id: 'hzpp-daily-2501',
+      title: 'Dnevne obavijesti za 30. prosinca 2026.',
+      summary: 'Zbog izvanrednog događaja na infrastrukturi, otkazuje se vlak 2501 na relaciji Novska 04:32 – Vinkovci 07:22.',
+      changes: ['Zbog izvanrednog događaja na infrastrukturi, otkazuje se vlak 2501 na relaciji Novska 04:32 – Vinkovci 07:22.'],
+      isReplacementBus: false,
+      trainNumbers: ['2501'],
+    };
+    const insights2501 = extractAlertTrainInsights(cancel2501Alert);
+    expect(insights2501.chips.some((c) => c.kind === 'cancelled' && c.trainNumber === '2501')).toBe(true);
+    expect(insights2501.chips.some((c) => c.kind === 'affected')).toBe(false);
   });
 });

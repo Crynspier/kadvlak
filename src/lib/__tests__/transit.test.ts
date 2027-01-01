@@ -2424,5 +2424,75 @@ describe('Delay distribution statistics & car-by-car UIC consist decoding', () =
     const departed = extrapolateAlongStopsKm(4.6, 72, 115, stopsKm, 12.0);
     expect(departed.alongKm).toBeGreaterThan(5.0);
     expect(departed.speedKmh).toBeGreaterThan(0);
+
+    // 11. Crossing hold with live GPS: moving passenger GPS clears `currentStopHold` immediately,
+    // and an opposing train with a long 8-min dwell expires 6 min past estimated arrival instead of lingering!
+    expect(holdsMoving.currentStopHold).toBeNull();
+    const vtBundle: ScheduleBundle = {
+      ...podravskaBundle,
+      stops: [
+        { id: 's-su', name: 'Suhopolje', lat: 45.794, lon: 17.487 },
+        { id: 's-vt', name: 'Virovitica', lat: 45.825, lon: 17.399 },
+        { id: 's-pi', name: 'Pitomača', lat: 45.951, lon: 17.229 },
+      ],
+      trips: [
+        {
+          n: '780',
+          r: 0,
+          b: 1,
+          w: 1,
+          s: [0, 1, 2],
+          a: [1151, 1160, 1184],
+          d: [1151, 1162, 1184],
+          c: [[20261201, 20270131, 127]],
+          km: 30,
+        },
+        {
+          n: '581',
+          r: 0,
+          b: 1,
+          w: 1,
+          s: [2, 1, 0],
+          a: [1136, 1155, 1172],
+          d: [1136, 1163, 1172], // 8-min scheduled dwell at Virovitica (19:15-19:23)
+          c: [[20261201, 20270131, 127]],
+          km: 30,
+        },
+      ],
+    };
+    const liveVt780 = {
+      trainNumber: '780',
+      delayMinutes: 7,
+      lat: null,
+      lon: null,
+      confirmedStopName: 'Virovitica',
+      provenance: 'live_hzpp' as const,
+      updatedAt: '2026-12-30T18:30:00Z',
+    };
+    const liveVt581 = {
+      trainNumber: '581',
+      delayMinutes: 20, // arrives Virovitica ~19:35 (1175), departs ~19:43 (1183)
+      lat: null,
+      lon: null,
+      confirmedStopName: 'Pitomača',
+      provenance: 'live_hzpp' as const,
+      updatedAt: '2026-12-30T18:30:00Z',
+    };
+    // At 19:38 (1178, 3 min past 19:35): IC 581 is in `at_station` awaiting HŽPP confirmation (NOT approaching)
+    const snapVt1938 = computeTrainSnapshot(vtBundle, 0, '2026-12-30', 1178, true, [], liveVt780);
+    const holdsVt1938 = detectTrainStationHolds(vtBundle, 0, '2026-12-30', 1178, true, snapVt1938, {
+      '780': liveVt780,
+      '581': liveVt581,
+    });
+    expect(holdsVt1938.currentStopHold?.opposingTrain?.status).toBe('at_station');
+    expect(holdsVt1938.currentStopHold?.opposingTrain?.confirmedAtThisStation).toBe(false);
+
+    // At 19:42 (1182, > 6 min past 19:35): crossing banner expires cleanly (does NOT wait for 19:44 departure)
+    const snapVt1942 = computeTrainSnapshot(vtBundle, 0, '2026-12-30', 1182, true, [], liveVt780);
+    const holdsVt1942 = detectTrainStationHolds(vtBundle, 0, '2026-12-30', 1182, true, snapVt1942, {
+      '780': liveVt780,
+      '581': liveVt581,
+    });
+    expect(holdsVt1942.currentStopHold).toBeNull();
   });
 });

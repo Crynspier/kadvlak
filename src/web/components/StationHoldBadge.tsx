@@ -192,6 +192,7 @@ interface ActiveStationHoldBannerProps {
   hold: StationHoldInfo;
   dateStr: string;
   lang: Lang;
+  nowMin?: number;
 }
 
 /**
@@ -202,12 +203,59 @@ export function ActiveStationHoldBanner({
   hold,
   dateStr,
   lang,
+  nowMin,
 }: ActiveStationHoldBannerProps) {
   const opp = hold.opposingTrain;
+  const depIsPast = nowMin !== undefined && nowMin > hold.estimatedDepMin + 1;
 
   if ((hold.reason === 'crossing' || hold.reason === 'live_crossing') && opp) {
     const delayed = opp.mayDelayDepartureMin >= 2;
     const cleared = opp.status === 'cleared';
+    const atStation = opp.status === 'at_station';
+    const depSuffixHr = depIsPast ? '' : ` (polazak ${formatMinutesHHMM(hold.estimatedDepMin)})`;
+    const depSuffixEn = depIsPast ? '' : ` (dep. ${formatMinutesHHMM(hold.estimatedDepMin)})`;
+
+    let headline: string;
+    let body: string;
+
+    if (cleared) {
+      headline =
+        lang === 'hr'
+          ? `Ukrižanje u ${hold.stopName} završeno${depIsPast ? '' : ` · polazak ${formatMinutesHHMM(hold.estimatedDepMin)}`}`
+          : `Crossing at ${hold.stopName} cleared${depIsPast ? '' : ` · departs ${formatMinutesHHMM(hold.estimatedDepMin)}`}`;
+      body =
+        lang === 'hr'
+          ? `Suprotni vlak ${opp.category} ${opp.trainNumber} je oslobodio prugu.`
+          : `Opposing train ${opp.category} ${opp.trainNumber} has cleared the track.`;
+    } else if (atStation && opp.confirmedAtThisStation) {
+      headline =
+        lang === 'hr'
+          ? `Suprotni vlak ${opp.category} ${opp.trainNumber} stigao u ${hold.stopName}`
+          : `Opposing train ${opp.category} ${opp.trainNumber} arrived at ${hold.stopName}`;
+      body =
+        lang === 'hr'
+          ? `Pruga iz smjera ${opp.comingFromName} se oslobađa (čeka se polazak).`
+          : `Single track from ${opp.comingFromName} is clearing (awaiting departure).`;
+    } else if (atStation) {
+      headline =
+        lang === 'hr'
+          ? `Ukrižanje u ${hold.stopName}${depSuffixHr}`
+          : `Crossing at ${hold.stopName}${depSuffixEn}`;
+      body =
+        lang === 'hr'
+          ? `Suprotni vlak ${opp.category} ${opp.trainNumber} (iz smjera ${opp.comingFromName}) očekivan je ~${formatMinutesHHMM(opp.liveArrMin)} · još bez HŽPP potvrde dolaska${opp.confirmedStopName ? ` (zadnje: ${opp.confirmedStopName})` : ''}.`
+          : `Opposing train ${opp.category} ${opp.trainNumber} (from ${opp.comingFromName}) expected ~${formatMinutesHHMM(opp.liveArrMin)} · awaiting HŽPP arrival confirmation${opp.confirmedStopName ? ` (last: ${opp.confirmedStopName})` : ''}.`;
+    } else {
+      headline =
+        lang === 'hr'
+          ? `Čeka ukrižanje u ${hold.stopName}${depSuffixHr}`
+          : `Holding for crossing at ${hold.stopName}${depSuffixEn}`;
+      body =
+        lang === 'hr'
+          ? `Suprotni vlak ${opp.category} ${opp.trainNumber} (iz smjera ${opp.comingFromName}) stiže ~${formatMinutesHHMM(opp.liveArrMin)}${opp.confirmedStopName ? ` · potvrđen u ${opp.confirmedStopName}` : ''}${delayed ? ` · moguć polazak ~${opp.mayDelayDepartureMin} min kasnije` : ''}.`
+          : `Opposing train ${opp.category} ${opp.trainNumber} (from ${opp.comingFromName}) ETA ~${formatMinutesHHMM(opp.liveArrMin)}${opp.confirmedStopName ? ` · confirmed at ${opp.confirmedStopName}` : ''}${delayed ? ` · departure may slip ~${opp.mayDelayDepartureMin} min` : ''}.`;
+    }
+
     return (
       <section
         className={`rounded-[var(--radius-md)] border px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs ${
@@ -224,24 +272,8 @@ export function ActiveStationHoldBanner({
             aria-hidden="true"
           />
           <div className="min-w-0">
-            <div className="font-semibold text-[var(--fg)]">
-              {cleared
-                ? lang === 'hr'
-                  ? `Ukrižanje u ${hold.stopName} završeno · polazak ${formatMinutesHHMM(hold.estimatedDepMin)}`
-                  : `Crossing at ${hold.stopName} cleared · departs ${formatMinutesHHMM(hold.estimatedDepMin)}`
-                : lang === 'hr'
-                  ? `Čeka ukrižanje u ${hold.stopName} (polazak ${formatMinutesHHMM(hold.estimatedDepMin)})`
-                  : `Holding for crossing at ${hold.stopName} (dep. ${formatMinutesHHMM(hold.estimatedDepMin)})`}
-            </div>
-            <div className="text-[var(--fg-muted)] mt-0.5">
-              {cleared
-                ? lang === 'hr'
-                  ? `Suprotni vlak ${opp.category} ${opp.trainNumber} je oslobodio prugu.`
-                  : `Opposing train ${opp.category} ${opp.trainNumber} has cleared the track.`
-                : lang === 'hr'
-                  ? `Suprotni vlak ${opp.category} ${opp.trainNumber} (iz smjera ${opp.comingFromName}) stiže ~${formatMinutesHHMM(opp.liveArrMin)}${opp.confirmedStopName ? ` · potvrđen u ${opp.confirmedStopName}` : ''}${delayed ? ` · moguć polazak ~${opp.mayDelayDepartureMin} min kasnije` : ''}.`
-                  : `Opposing train ${opp.category} ${opp.trainNumber} (from ${opp.comingFromName}) ETA ~${formatMinutesHHMM(opp.liveArrMin)}${opp.confirmedStopName ? ` · confirmed at ${opp.confirmedStopName}` : ''}${delayed ? ` · departure may slip ~${opp.mayDelayDepartureMin} min` : ''}.`}
-            </div>
+            <div className="font-semibold text-[var(--fg)]">{headline}</div>
+            <div className="text-[var(--fg-muted)] mt-0.5">{body}</div>
           </div>
         </div>
         <Link

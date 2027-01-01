@@ -30,6 +30,8 @@ export interface OpposingTrainInfo {
   isLiveConfirmed: boolean;
   confirmedStopName: string | null;
   status: OpposingTrainStatus;
+  /** True when official live telemetry confirmed the opposing train at this exact crossing station */
+  confirmedAtThisStation: boolean;
   /** True only when official live telemetry confirmed the opposing train past this station */
   confirmedCleared: boolean;
   /** Estimated extra delay (minutes) if opposing train arrives after our scheduled departure */
@@ -359,13 +361,18 @@ function resolveOpposingLiveState(
   const liveArrMin = scheduledArrMin + propagatedDelay;
   const liveDepMin = Math.max(liveArrMin, scheduledDepMin + propagatedDelay);
 
+  const confirmedAtThisStation = confirmedPos === posB;
   let status: OpposingTrainStatus = 'scheduled';
   if (isToday) {
     if (confirmedCleared) {
       status = 'cleared';
-    } else if (confirmedPos === posB) {
-      status = nowMin > liveDepMin + 2 ? 'cleared' : 'at_station';
-    } else if (nowMin > liveDepMin + 1) {
+    } else if (confirmedAtThisStation) {
+      // Once HŽPP confirms the opposing train at this station, it has entered the siding/platform
+      // and cleared the incoming single-track block; mark cleared shortly after arrival.
+      status = nowMin > liveArrMin + 2 ? 'cleared' : 'at_station';
+    } else if (nowMin > Math.min(liveDepMin + 1, liveArrMin + 6)) {
+      // Never linger past +6 min after estimated arrival (even if opposing train has a long 8-min dwell
+      // and HŽPP hasn't updated past the previous station yet).
       status = 'cleared';
     } else if (nowMin >= liveArrMin - 0.5) {
       status = 'at_station';
@@ -396,6 +403,7 @@ function resolveOpposingLiveState(
     isLiveConfirmed: isOfficial,
     confirmedStopName,
     status,
+    confirmedAtThisStation,
     confirmedCleared,
     mayDelayDepartureMin,
   };
@@ -716,18 +724,35 @@ export function detectTrainStationHolds(
       ? normStopName(snapshot.confirmedLastStopName)
       : null;
 
+  // If fresh passenger GPS proves our train is already moving or > 350 m away from a station,
+  // never keep showing an active "waiting at station" hold banner there!
+  const pGps = snapshot.passengerGps;
+  const hasFreshPassengerGps = Boolean(
+    isToday &&
+      pGps &&
+      !Number.isNaN(Date.parse(pGps.updatedAt)) &&
+      Date.now() - Date.parse(pGps.updatedAt) <= 180_000,
+  );
+  const gpsProvesMoving = Boolean(
+    hasFreshPassengerGps && pGps && pGps.speedKmh !== null && pGps.speedKmh >= 10,
+  );
+
   for (let i = 1; i < timeline.length - 1; i++) {
     const entry = timeline[i];
     const hold = byPos.get(i);
     if (!hold) continue;
+    const gpsLeftThisStation =
+      gpsProvesMoving ||
+      (hasFreshPassengerGps && haversineKm(snapshot.lat, snapshot.lon, entry.lat, entry.lon) > 0.35);
     const confirmedHoldingForOpposing =
+      !gpsLeftThisStation &&
       confirmedNorm !== null &&
       confirmedNorm === normStopName(entry.stopName) &&
       (hold.reason === 'crossing' || hold.reason === 'live_crossing') &&
       Boolean(hold.opposingTrain && hold.opposingTrain.status !== 'cleared' && !hold.opposingTrain.confirmedCleared) &&
       nowMin >= entry.estimatedArrMin - 2 &&
       nowMin <= entry.estimatedDepMin + 30;
-    if ((entry.status === 'current' || confirmedHoldingForOpposing) && !currentStopHold) {
+    if (!gpsLeftThisStation && (entry.status === 'current' || confirmedHoldingForOpposing) && !currentStopHold) {
       currentStopHold = hold;
     }
     if (

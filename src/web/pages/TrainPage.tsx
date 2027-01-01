@@ -1853,6 +1853,7 @@ export function TrainPage() {
           hold={stationHolds.currentStopHold}
           dateStr={dateStr}
           lang={lang}
+          nowMin={effectiveNowMin}
         />
       )}
 

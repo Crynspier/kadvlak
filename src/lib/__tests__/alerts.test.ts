@@ -9,6 +9,7 @@ import {
   isAlertActiveOnDateAndTime,
   isAlertExpiredOnDate,
   isAlertReplacementBusForTrain,
+  isCroatianPublicHoliday,
   isDailyBulletFinished,
   matchAlertsForTripOnDate,
   resolveAlertLinkDateStr,
@@ -1343,5 +1344,47 @@ describe('semantic Croatian daily-notice train classification', () => {
     const insights2501 = extractAlertTrainInsights(cancel2501Alert);
     expect(insights2501.chips.some((c) => c.kind === 'cancelled' && c.trainNumber === '2501')).toBe(true);
     expect(insights2501.chips.some((c) => c.kind === 'affected')).toBe(false);
+
+    // 6. Jan 1, 2027 (Friday Nova godina) live regressions:
+    // (a) Croatian public holidays: Jan 1, Jan 6, Easter Mon 2027 (Mar 29), Tijelovo 2027 (May 27)
+    expect(isCroatianPublicHoliday(2027, 1, 1)).toBe(true);
+    expect(isCroatianPublicHoliday(2027, 1, 6)).toBe(true);
+    expect(isCroatianPublicHoliday(2027, 3, 29)).toBe(true);
+    expect(isCroatianPublicHoliday(2027, 5, 27)).toBe(true);
+    expect(isCroatianPublicHoliday(2027, 1, 4)).toBe(false);
+
+    // (b) Inside Jan 1 daily digest:
+    // - "U dane 04., 05., 07., i 08.01.2027. ... 5201" must NOT apply on Jan 1 AND links to 2027-01-04
+    // - "od ponedjeljka do petka, osim blagdana ... 3604" must NOT apply on Nova godina (Jan 1)
+    // - "415 Zurich 20:40 – Zagreb 10:30" overnight sleeper IS finished (Prošlo) by 14:45!
+    const bullet415 =
+      'Prema obavijesti OBB, vlak 415 Zurich 20:40 – Zagreb 10:30 kasnit će u dolasku u kolodvor Jesenice oko 25 minuta.';
+    const bullet5201Jan =
+      'U dane 04., 05., 07., i 08.01.2027. putnici vlaka 5201 Sunja 15:15 – Novska 16:05 bit će prevezeni zamjenskim autobusom.';
+    const bullet3604 =
+      'Zamjenski autobus: između kolodvora Koprivnica i Varaždin umjesto vlaka 3604 od ponedjeljka do petka, osim blagdana.';
+    const jan1Daily: ServiceAlert = {
+      ...alert5201,
+      id: 'hzpp-daily-jan1',
+      title: 'Dnevne obavijesti za 1. siječnja 2027.',
+      summary: bullet415,
+      changes: [bullet415, bullet5201Jan, bullet3604],
+      trainNumbers: ['415', '5201', '3604'],
+      lastSeenAt: '2027-01-01T13:30:00Z',
+    };
+    const miniJan1: ScheduleBundle = {
+      ...mini5201,
+      trips: [
+        ...mini5201.trips,
+        { n: '3604', r: 0, b: 0, w: 0, s: [0, 1], a: [399, 456], d: [399, 456], c: [[20261201, 20270131, 127]], km: 47 },
+        { n: '415', r: 0, b: 0, w: 0, s: [0, 1], a: [540, 630], d: [540, 630], c: [[20261201, 20270131, 127]], km: 100 },
+      ],
+    };
+    expect(matchAlertsForTripOnDate(miniJan1, miniJan1.trips[0], [0, 1], [jan1Daily], '2027-01-01')).toHaveLength(0);
+    expect(matchAlertsForTripOnDate(miniJan1, miniJan1.trips[1], [0, 1], [jan1Daily], '2027-01-01')).toHaveLength(0);
+    expect(matchAlertsForTripOnDate(miniJan1, miniJan1.trips[2], [0, 1], [jan1Daily], '2027-01-01')).toHaveLength(1);
+    expect(resolveDailyBulletDateStr(bullet5201Jan, jan1Daily.title, '2027-01-01')).toBe('2027-01-04');
+    expect(isDailyBulletFinished(bullet415, 14 * 60 + 45, 30, '2027-01-01', jan1Daily.title)).toBe(true);
+    expect(isDailyBulletFinished(bullet415, 9 * 60 + 30, 30, '2027-01-01', jan1Daily.title)).toBe(false);
   });
 });

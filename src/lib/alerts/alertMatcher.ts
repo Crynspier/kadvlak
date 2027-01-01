@@ -249,6 +249,52 @@ function parseTimeWindowMinutes(timeWindow: string | null | undefined): [number,
 }
 
 /**
+ * Returns true if `(year, month, day)` is an official Croatian public holiday (neradni dan / blagdan),
+ * including Easter Sunday, Easter Monday, and Corpus Christi (Tijelovo).
+ */
+export function isCroatianPublicHoliday(year: number, month: number, day: number): boolean {
+  const md = toMonthDayNum(month, day);
+  if (
+    md === 101 || // Nova godina
+    md === 106 || // Sveta tri kralja
+    md === 501 || // Praznik rada
+    md === 530 || // Dan državnosti
+    md === 622 || // Dan antifašističke borbe
+    md === 805 || // Dan pobjede i domovinske zahvalnosti
+    md === 815 || // Velika Gospa
+    md === 1101 || // Dan svih svetih
+    md === 1118 || // Dan sjećanja na žrtve Domovinskog rata
+    md === 1225 || // Božić
+    md === 1226 // Sveti Stjepan
+  ) {
+    return true;
+  }
+  // Anonymous Gregorian algorithm for Easter Sunday
+  const a = year % 19;
+  const b = Math.floor(year / 100);
+  const c = year % 100;
+  const d = Math.floor(b / 4);
+  const e = b % 4;
+  const f = Math.floor((b + 8) / 25);
+  const g = Math.floor((b - f + 1) / 3);
+  const h = (19 * a + b - d - g + 15) % 30;
+  const i = Math.floor(c / 4);
+  const k = c % 4;
+  const l = (32 + 2 * e + 2 * i - h - k) % 7;
+  const m = Math.floor((a + 11 * h + 22 * l) / 451);
+  const easterMonth = Math.floor((h + l - 7 * m + 114) / 31);
+  const easterDay = ((h + l - 7 * m + 114) % 31) + 1;
+
+  const targetUtc = Date.UTC(year, month - 1, day);
+  const easterUtc = Date.UTC(year, easterMonth - 1, easterDay);
+  const diffDays = Math.round((targetUtc - easterUtc) / 86_400_000);
+  // Uskrs (0), Uskrsni ponedjeljak (+1), Tijelovo (+60)
+  return diffDays === 0 || diffDays === 1 || diffDays === 60;
+}
+
+const EXCLUDES_HOLIDAY_RE = /\b(?:osim|izuzev)[^.;\n]*\bblagdan\w*\b/;
+
+/**
  * Extracts an explicit single calendar date from bullets prefixed with "Dana 31. prosinca..."
  * (e.g. when HŽPP announces Dec 31 buses two days early inside Dec 29's daily digest).
  */
@@ -360,12 +406,33 @@ export function resolveDailyBulletDateStr(
     return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
   }
 
-  // 2. Recurring / multi-day bullets ("od ponedjeljka do petka", "Od 14 do 31.", "U dane ...") -> today
+  // 2. Explicit date lists ("U dane 04., 05., 07., i 08.01.2027.") -> today if included, else next upcoming date
+  const listedMDs = extractListedDatesMD(bulletRaw);
+  if (listedMDs.length > 0) {
+    const todayMD = toMonthDayNum(refM, refD);
+    if (listedMDs.includes(todayMD)) return todayDateStr;
+    const todayYMD = toYmdNum(refY, refM, refD);
+    const resolved = listedMDs
+      .map((md) => {
+        const m = Math.floor(md / 100);
+        const d = md % 100;
+        const y = inferYearNearRef(m, d, refY, refM, refD);
+        return {
+          ymd: toYmdNum(y, m, d),
+          str: `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`,
+        };
+      })
+      .sort((a, b) => a.ymd - b.ymd);
+    const nextUpcoming = resolved.find((r) => r.ymd >= todayYMD);
+    return (nextUpcoming ?? resolved[0]).str;
+  }
+
+  // 3. Recurring / multi-day bullets ("od ponedjeljka do petka", "Od 14 do 31.") -> today
   if (RECURRING_BULLET_RE.test(bulletRaw)) {
     return todayDateStr;
   }
 
-  // 3. Undated single-day bullet inside "Dnevne obavijesti za 29. prosinca 2026." -> heading date
+  // 4. Undated single-day bullet inside "Dnevne obavijesti za 29. prosinca 2026." -> heading date
   const headingDate = extractDailyAlertHeadingDateStr(alertTitle, todayDateStr);
   return headingDate ?? todayDateStr;
 }
@@ -402,6 +469,7 @@ export function resolveAlertLinkDateStr(
 
 function dailyBulletAppliesToDate(
   raw: string,
+  queryYear: number,
   queryMonth: number,
   queryDay: number,
   weekdayBit: number,
@@ -410,6 +478,11 @@ function dailyBulletAppliesToDate(
   if (!norm) return false;
   const queryMD = toMonthDayNum(queryMonth, queryDay);
   const monthStem = HR_MONTH_STEMS[queryMonth - 1];
+  const isHoliday = isCroatianPublicHoliday(queryYear, queryMonth, queryDay);
+
+  if (isHoliday && EXCLUDES_HOLIDAY_RE.test(norm)) {
+    return false;
+  }
 
   // 0. If bullet starts with an explicit single date ("Dana 31. prosinca..."), it applies ONLY to that date!
   const explicitStartMD = extractExplicitBulletStartDateMD(raw);
@@ -431,7 +504,7 @@ function dailyBulletAppliesToDate(
   const explicitNumRe = new RegExp(`(?<!\\d)0?${queryDay}\\s*\\.\\s*0?${queryMonth}\\b`);
   if (explicitNumRe.test(raw)) return true;
 
-  // 2. Multi-day range inside bullet (e.g. "Od 14 do 31. prosinca, izuzev vikenda i blagdana")
+  // 3. Multi-day range inside bullet (e.g. "Od 14 do 31. prosinca, izuzev vikenda i blagdana")
   const subRanges = extractExplicitSubRanges(norm);
   if (subRanges.length > 0) {
     const excludedWeekend =
@@ -447,7 +520,7 @@ function dailyBulletAppliesToDate(
     }
   }
 
-  // 3. Standing weekday replacement bus ("od ponedjeljka do petka") on Mon-Fri
+  // 4. Standing weekday replacement bus ("od ponedjeljka do petka") on Mon-Fri
   if (/\bod\s+ponedjeljka\s+do\s+petka\b/.test(norm) && weekdayBit < 5) {
     return true;
   }
@@ -463,7 +536,7 @@ function dailyBulletAppliesToDate(
  */
 function dailyBulletsCoverDate(
   alert: ServiceAlert,
-  _queryYear: number,
+  queryYear: number,
   queryMonth: number,
   queryDay: number,
   weekdayBit: number,
@@ -474,25 +547,31 @@ function dailyBulletsCoverDate(
       : alert.summary
         ? [alert.summary]
         : [];
-  return bullets.some((raw) => dailyBulletAppliesToDate(raw, queryMonth, queryDay, weekdayBit));
+  return bullets.some((raw) =>
+    dailyBulletAppliesToDate(raw, queryYear, queryMonth, queryDay, weekdayBit),
+  );
 }
 
 /**
  * Scopes a daily notice's bullets strictly to `dateStr`:
  * - When `dateStr` matches the heading date, excludes any bullet explicitly dated for a DIFFERENT
- *   day (e.g. "Dana 31. prosinca ... 4802-4807" announced early inside Dec 29's digest).
+ *   day ("Dana 31. prosinca...", "U dane 04., 05., 07., i 08.01.2027.") or excluded on weekends/holidays
+ *   ("od ponedjeljka do petka, osim blagdana" on Nova godina!).
  * - When `dateStr` differs from the heading date (overnight carry-over or advance "Dana 31." lookup),
  *   keeps ONLY bullets that explicitly cover `dateStr`.
  */
 function scopeDailyAlertToDate(alert: ServiceAlert, dateStr: string): ServiceAlert | null {
   if (alert.category !== 'daily') return alert;
   const [yStr, mStr, dStr] = dateStr.split('-');
+  const queryYear = Number.parseInt(yStr, 10);
   const queryMonth = Number.parseInt(mStr, 10);
   const queryDay = Number.parseInt(dStr, 10);
-  if (Number.isNaN(Number.parseInt(yStr, 10)) || Number.isNaN(queryMonth) || Number.isNaN(queryDay)) {
+  if (Number.isNaN(queryYear) || Number.isNaN(queryMonth) || Number.isNaN(queryDay)) {
     return alert;
   }
   const queryMD = toMonthDayNum(queryMonth, queryDay);
+  const { weekdayBit } = parseDateStr(dateStr);
+  const isHoliday = isCroatianPublicHoliday(queryYear, queryMonth, queryDay);
   const bullets =
     alert.changes && alert.changes.length > 0
       ? alert.changes
@@ -514,7 +593,18 @@ function scopeDailyAlertToDate(alert: ServiceAlert, dateStr: string): ServiceAle
   if (headingMatchesDate) {
     const filtered = bullets.filter((b) => {
       const explicitMD = extractExplicitBulletStartDateMD(b);
-      return explicitMD === null || explicitMD === queryMD;
+      if (explicitMD !== null && explicitMD !== queryMD) return false;
+      const listedMDs = extractListedDatesMD(b);
+      if (listedMDs.length > 0 && !listedMDs.includes(queryMD)) return false;
+      const normB = normalizeCroatianText(b);
+      if (isHoliday && EXCLUDES_HOLIDAY_RE.test(normB)) return false;
+      if (
+        /\bod\s+ponedjeljka\s+do\s+petka\b/.test(normB) &&
+        (weekdayBit === 5 || weekdayBit === 6)
+      ) {
+        return false;
+      }
+      return true;
     });
     if (filtered.length === bullets.length) return alert;
     if (filtered.length === 0) return null;
@@ -525,9 +615,8 @@ function scopeDailyAlertToDate(alert: ServiceAlert, dateStr: string): ServiceAle
     };
   }
 
-  const { weekdayBit } = parseDateStr(dateStr);
   const validBullets = bullets.filter((b) =>
-    dailyBulletAppliesToDate(b, queryMonth, queryDay, weekdayBit),
+    dailyBulletAppliesToDate(b, queryYear, queryMonth, queryDay, weekdayBit),
   );
   if (validBullets.length === 0) return null;
   return {
@@ -605,6 +694,13 @@ export function isAlertActiveOnDateAndTime(
   // 4. Weekday & explicit holiday/date exclusions stated in notice text
   const excludedDates = extractExcludedDatesMD(textNorm);
   if (excludedDates.includes(queryMD)) {
+    return false;
+  }
+  if (
+    alert.category !== 'daily' &&
+    isCroatianPublicHoliday(queryYear, queryMonth, queryDay) &&
+    EXCLUDES_HOLIDAY_RE.test(textNorm)
+  ) {
     return false;
   }
   if (/\bosim\b[^.;]*\bsubotom\s+i\s+nedjeljom\b/.test(textNorm) && (weekdayBit === 5 || weekdayBit === 6)) {
@@ -1567,12 +1663,35 @@ export function isDailyBulletFinished(
   }
 
   const formatted = formatNoticeText(bullet);
-  const re = /\b([01]?\d|2[0-3]):([0-5]\d)\b/g;
+  // First detect explicit dep–arr pairs (both "20:40–10:30" and "Zurich 20:40 – Zagreb 10:30")
+  // so overnight international runs use today's morning arrival (10:30) rather than
+  // yesterday's evening departure (20:40)!
+  const pairRe =
+    /\b([01]?\d|2[0-3]):([0-5]\d)\s*[–-]\s*(?:[^\d;.,()\n]{1,40}\s+)?([01]?\d|2[0-3]):([0-5]\d)\b/g;
+  const pairEndMins: number[] = [];
+  let hasOvernightPair = false;
+  let pm: RegExpExecArray | null;
+  while ((pm = pairRe.exec(formatted)) !== null) {
+    const depM = Number.parseInt(pm[1], 10) * 60 + Number.parseInt(pm[2], 10);
+    const arrM = Number.parseInt(pm[3], 10) * 60 + Number.parseInt(pm[4], 10);
+    if (depM >= 18 * 60 && arrM <= 14 * 60) {
+      hasOvernightPair = true;
+      pairEndMins.push(arrM);
+    } else {
+      pairEndMins.push(Math.max(depM, arrM));
+    }
+  }
+
   let latestMin = -1;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(formatted)) !== null) {
-    const mins = Number.parseInt(m[1], 10) * 60 + Number.parseInt(m[2], 10);
-    if (mins > latestMin) latestMin = mins;
+  if (pairEndMins.length > 0) {
+    latestMin = Math.max(...pairEndMins);
+  } else {
+    const re = /\b([01]?\d|2[0-3]):([0-5]\d)\b/g;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(formatted)) !== null) {
+      const mins = Number.parseInt(m[1], 10) * 60 + Number.parseInt(m[2], 10);
+      if (mins > latestMin) latestMin = mins;
+    }
   }
   if (latestMin < 0) return false;
 
@@ -1584,7 +1703,7 @@ export function isDailyBulletFinished(
   }
 
   // Don't mark early-morning (00:00–03:30) overnight arrivals as finished if it's still late evening
-  if (latestMin < 210 && nowMinutesOfDay >= 1080) return false;
+  if (!hasOvernightPair && latestMin < 210 && nowMinutesOfDay >= 1080) return false;
   return nowMinutesOfDay - latestMin > graceMin;
 }
 

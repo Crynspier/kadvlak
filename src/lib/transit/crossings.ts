@@ -1,9 +1,21 @@
 import { matchHzppStationToStop } from '../realtime/hzppLive';
 import { computeBaselineDelayAtTarget } from '../realtime/learning';
 import { classifyTrainCategory, isTripActiveOnDate, parseDateStr } from './calendar';
-import type { TrainSnapshot } from './position';
+import type { RailSegmentsMap } from './geometry';
+import {
+  computeTrainSnapshot,
+  type ActiveMapTrain,
+  type TrainSnapshot,
+} from './position';
 import { haversineKm } from './raptor';
-import type { CompactTrip, LiveTrainTelemetry, ScheduleBundle, TrainCategory } from './types';
+import type {
+  CompactTrip,
+  LearnedProfilesBundle,
+  LiveTrainTelemetry,
+  ScheduleBundle,
+  ServiceAlert,
+  TrainCategory,
+} from './types';
 
 export type StationHoldReason =
   | 'crossing'
@@ -34,6 +46,8 @@ export interface OpposingTrainInfo {
   confirmedAtThisStation: boolean;
   /** True only when official live telemetry confirmed the opposing train past this station */
   confirmedCleared: boolean;
+  /** Minimum scheduled run time remaining from the last confirmed earlier stop to this station */
+  minRemainingRunMin: number;
   /** Estimated extra delay (minutes) if opposing train arrives after our scheduled departure */
   mayDelayDepartureMin: number;
 }
@@ -73,12 +87,18 @@ export interface IncomingTurnaroundInfo {
   delayMin: number;
   turnaroundGapMin: number;
   confidence: 'confirmed' | 'probable';
+  /** Distinguishes same physical trainset turnaround vs incompatible-traction hub feeder connection */
+  relation: 'turnaround' | 'feeder';
   unitCode: string | null;
   confirmedStopName: string | null;
   isLiveConfirmed: boolean;
-  /** True while the incoming trainset is still en route to our origin station */
+  /** True ONLY when live telemetry officially confirmed arrival at this station (or finished) */
+  arrivalConfirmed: boolean;
+  /** True when live feed still places the train at an earlier station even past its expected arrival */
+  isOverdueUnconfirmed: boolean;
+  /** True while the incoming trainset/feeder is still en route to our origin station */
   isApproaching: boolean;
-  /** True once the incoming trainset has reached our origin station */
+  /** True once the incoming trainset/feeder has reached our origin station */
   hasArrived: boolean;
 }
 
@@ -362,6 +382,22 @@ function resolveOpposingLiveState(
   const liveDepMin = Math.max(liveArrMin, scheduledDepMin + propagatedDelay);
 
   const confirmedAtThisStation = confirmedPos === posB;
+  const minRemainingRunMin =
+    confirmedPos >= 0 && confirmedPos < posB
+      ? Math.max(2, tripB.a[posB] - tripB.d[confirmedPos])
+      : 0;
+  // Check if fresh passenger GPS proves tripB is STILL approaching posB (hasn't arrived yet)
+  const liveBGps = isToday ? liveB?.passengerGps : null;
+  const liveBGpsFresh = Boolean(
+    liveBGps &&
+      !Number.isNaN(Date.parse(liveBGps.updatedAt)) &&
+      Date.now() - Date.parse(liveBGps.updatedAt) <= 180_000,
+  );
+  const posBApproxFrac = posB / Math.max(1, tripB.s.length - 1);
+  const liveBGpsStillApproaching = Boolean(
+    liveBGpsFresh && liveBGps && liveBGps.alongFrac < posBApproxFrac - 0.015,
+  );
+
   let status: OpposingTrainStatus = 'scheduled';
   if (isToday) {
     if (confirmedCleared) {
@@ -370,6 +406,8 @@ function resolveOpposingLiveState(
       // Once HŽPP confirms the opposing train at this station, it has entered the siding/platform
       // and cleared the incoming single-track block; mark cleared shortly after arrival.
       status = nowMin > liveArrMin + 2 ? 'cleared' : 'at_station';
+    } else if (liveBGpsStillApproaching) {
+      status = 'approaching';
     } else if (nowMin > Math.min(liveDepMin + 1, liveArrMin + 6)) {
       // Never linger past +6 min after estimated arrival (even if opposing train has a long 8-min dwell
       // and HŽPP hasn't updated past the previous station yet).
@@ -405,6 +443,7 @@ function resolveOpposingLiveState(
     status,
     confirmedAtThisStation,
     confirmedCleared,
+    minRemainingRunMin,
     mayDelayDepartureMin,
   };
 }
@@ -434,8 +473,13 @@ export function detectTrainStationHolds(
 
   const { visitsByStop, passingStops } = getActiveStopIndex(bundle, dateStr);
   const timeline = snapshot.timeline;
+  const confirmedPastOrigin =
+    isToday &&
+    (timeline.slice(1).some((st) => Boolean(st.confirmed)) ||
+      Boolean(snapshot.confirmedLastStopIsPassing));
 
-  for (let i = 1; i < tripA.s.length - 1; i++) {
+  for (let i = 0; i < tripA.s.length - 1; i++) {
+    const isOrigin = i === 0;
     const entry = timeline[i];
     if (!entry) continue;
     const sIdx = tripA.s[i];
@@ -443,6 +487,11 @@ export function detectTrainStationHolds(
     const stopA = bundle.stops[sIdx];
     const nextStopA = bundle.stops[nextIdx];
     if (!stopA || !nextStopA) continue;
+
+    // At origin (i === 0), only evaluate dynamic single-track departure crossings
+    // while the train has NOT been confirmed past its origin station (e.g. 3617 holding
+    // in Varaždin while late 3620 clears the single track from Ludbreg/Zbelava).
+    if (isOrigin && (!isToday || confirmedPastOrigin)) continue;
 
     const schedArrA = tripA.a[i];
     const schedDepA = tripA.d[i];
@@ -452,7 +501,7 @@ export function detectTrainStationHolds(
     const effDwell = Math.max(0, Math.round(estDepA - estArrA));
 
     const doubleTrackAhead = isDoubleTrackAhead(stopA.name, nextStopA.name);
-    const isPassingStation = passingStops.has(sIdx);
+    const isPassingStation = isOrigin || passingStops.has(sIdx);
     const visits = visitsByStop.get(sIdx) ?? [];
 
     // Map downstream & upstream stops of A for exact conflict & distinct-branch junction checks
@@ -476,24 +525,39 @@ export function detectTrainStationHolds(
       for (const { trip: tripB, pos: posB } of visits) {
         if (tripB.n === tripA.n || posB <= 0) continue;
 
-        // Find the nearest shared stop ahead of A from which B is arriving (proving opposite travel on the same block)
+        // Find the nearest shared PASSING station (or terminal) ahead of A from which B is arriving,
+        // proving opposite travel on the same single-track block between passing loops!
+        // Never stop early at an unstaffed single-track halt (like Zbelava) where trains cannot pass!
         let nearestSharedPosB = -1;
         let nearestSharedPosA = -1;
+        let fallbackSharedPosB = -1;
+        let fallbackSharedPosA = -1;
         const bStart = Math.max(0, posB - 16);
         for (let kb = posB - 1; kb >= bStart; kb--) {
-          const posA = aheadPosByStopA.get(tripB.s[kb]);
+          const sharedStopIdx = tripB.s[kb];
+          const posA = aheadPosByStopA.get(sharedStopIdx);
           if (posA !== undefined) {
-            nearestSharedPosB = kb;
-            nearestSharedPosA = posA;
-            break;
+            if (fallbackSharedPosB < 0) {
+              fallbackSharedPosB = kb;
+              fallbackSharedPosA = posA;
+            }
+            if (passingStops.has(sharedStopIdx) || kb === 0 || posA === tripA.s.length - 1) {
+              nearestSharedPosB = kb;
+              nearestSharedPosA = posA;
+              break;
+            }
           }
+        }
+        if (nearestSharedPosB < 0 && fallbackSharedPosB >= 0) {
+          nearestSharedPosB = fallbackSharedPosB;
+          nearestSharedPosA = fallbackSharedPosA;
         }
         const comesFromAhead = nearestSharedPosB >= 0;
 
         if (comesFromAhead && !doubleTrackAhead) {
           const schedArrB = tripB.a[posB];
           const isScheduledCrossing =
-            schedDwell >= 3 && schedArrB >= schedArrA - 2 && schedArrB <= schedDepA + 2;
+            !isOrigin && schedDwell >= 3 && schedArrB >= schedArrA - 2 && schedArrB <= schedDepA + 2;
 
           // Quick time & physical time-space conflict filter for dynamic (live-shifted) crossings:
           // 1. Only within a realistic live horizon (stop within next 60 min or current)
@@ -526,26 +590,28 @@ export function detectTrainStationHolds(
             }
           }
 
-          // If our train is still confirmed at stopA past its estimated departure time (not yet
-          // confirmed at any downstream stop), keep evaluating dynamic crossings so a live hold
-          // banner stays visible for the entire wait (e.g. 780 held at Đurđenovac waiting for late 985).
+          // If our train is still confirmed at stopA (or at origin without downstream confirmation)
+          // past its estimated departure time, keep evaluating dynamic crossings so a live hold
+          // banner stays visible for the entire wait (e.g. 780 at Đurđenovac, 3617 at Varaždin).
           const isConfirmedAtStopA =
             isToday &&
             snapshot.runState === 'running' &&
-            snapshot.confirmedLastStopName !== null &&
-            normStopName(snapshot.confirmedLastStopName) === normStopName(stopA.name) &&
+            ((isOrigin && !confirmedPastOrigin) ||
+              (snapshot.confirmedLastStopName !== null &&
+                normStopName(snapshot.confirmedLastStopName) === normStopName(stopA.name))) &&
             nowMin >= estArrA - 2 &&
-            nowMin <= estDepA + 30;
+            nowMin <= estDepA + 40;
 
+          const maxArrivalAheadMin = isOrigin || isConfirmedAtStopA ? 35 : 25;
           const isPotentialLiveCrossing =
             isToday &&
-            snapshot.runState === 'running' &&
+            (snapshot.runState === 'running' || (isOrigin && nowMin >= estDepA - 10)) &&
             (entry.status !== 'passed' || isConfirmedAtStopA) &&
             estArrA - nowMin <= 60 &&
             hasRealLiveShift &&
             blocksPhysicallyOverlap &&
             !hasIntermediatePassingLoop &&
-            approxLiveArrB <= estDepA + 25;
+            approxLiveArrB <= estDepA + maxArrivalAheadMin;
 
           if (!isScheduledCrossing && !isPotentialLiveCrossing) continue;
 
@@ -583,6 +649,8 @@ export function detectTrainStationHolds(
           }
           continue;
         }
+
+        if (isOrigin) continue;
 
         // Check same-direction overtake (slower train dwells >= 4m while faster train passes through)
         if (!comesFromAhead && schedDwell >= 4 && posB < tripB.s.length - 1) {
@@ -685,7 +753,7 @@ export function detectTrainStationHolds(
         estimatedDepMin: estDepA,
         opposingTrain: bestJunctionFeeder.info,
       });
-    } else if (entry.delayMin <= -2 && effDwell >= 2) {
+    } else if (!isOrigin && entry.delayMin <= -2 && effDwell >= 2) {
       byPos.set(i, {
         stopIdx: sIdx,
         tripPos: i,
@@ -699,7 +767,7 @@ export function detectTrainStationHolds(
         estimatedArrMin: estArrA,
         estimatedDepMin: estDepA,
       });
-    } else if (effDwell >= 3) {
+    } else if (!isOrigin && effDwell >= 3) {
       byPos.set(i, {
         stopIdx: sIdx,
         tripPos: i,
@@ -737,21 +805,29 @@ export function detectTrainStationHolds(
     hasFreshPassengerGps && pGps && pGps.speedKmh !== null && pGps.speedKmh >= 10,
   );
 
-  for (let i = 1; i < timeline.length - 1; i++) {
+  for (let i = 0; i < timeline.length - 1; i++) {
     const entry = timeline[i];
     const hold = byPos.get(i);
     if (!hold) continue;
     const gpsLeftThisStation =
       gpsProvesMoving ||
       (hasFreshPassengerGps && haversineKm(snapshot.lat, snapshot.lon, entry.lat, entry.lon) > 0.35);
+    const holdingAtOrigin =
+      i === 0 &&
+      !confirmedPastOrigin &&
+      hold.reason === 'live_crossing' &&
+      Boolean(hold.opposingTrain && hold.opposingTrain.status !== 'cleared' && !hold.opposingTrain.confirmedCleared) &&
+      nowMin >= entry.estimatedDepMin - 2 &&
+      nowMin <= entry.estimatedDepMin + 40;
     const confirmedHoldingForOpposing =
       !gpsLeftThisStation &&
-      confirmedNorm !== null &&
-      confirmedNorm === normStopName(entry.stopName) &&
-      (hold.reason === 'crossing' || hold.reason === 'live_crossing') &&
-      Boolean(hold.opposingTrain && hold.opposingTrain.status !== 'cleared' && !hold.opposingTrain.confirmedCleared) &&
-      nowMin >= entry.estimatedArrMin - 2 &&
-      nowMin <= entry.estimatedDepMin + 30;
+      (holdingAtOrigin ||
+        (confirmedNorm !== null &&
+          confirmedNorm === normStopName(entry.stopName) &&
+          (hold.reason === 'crossing' || hold.reason === 'live_crossing') &&
+          Boolean(hold.opposingTrain && hold.opposingTrain.status !== 'cleared' && !hold.opposingTrain.confirmedCleared) &&
+          nowMin >= entry.estimatedArrMin - 2 &&
+          nowMin <= entry.estimatedDepMin + 35));
     if (!gpsLeftThisStation && (entry.status === 'current' || confirmedHoldingForOpposing) && !currentStopHold) {
       currentStopHold = hold;
     }
@@ -776,13 +852,79 @@ function areCompatibleTurnaroundCategories(a: TrainCategory, b: TrainCategory): 
   return false;
 }
 
+const KOPRIVNICA_DIESEL_BRANCH_HINTS = [
+  'varazdin',
+  'ludbreg',
+  'klostar',
+  'virovitica',
+  'slatina',
+  'osijek',
+  'cakovec',
+  'pitomaca',
+  'bjelovar',
+];
+const KOPRIVNICA_ELECTRIC_TRUNK_HINTS = [
+  'zagreb',
+  'krizevci',
+  'dugo selo',
+  'vrbovec',
+  'botovo',
+  'gyekenyes',
+  'budapest',
+];
+
+function isEmuFamily(family: string | undefined | null): boolean {
+  return family === 'koncar_emu' || family === 'hungarian_emu';
+}
+
+function isDmuFamily(family: string | undefined | null): boolean {
+  return family === 'koncar_dmu' || family === 'macosa_dmu' || family === 'blue_dmu';
+}
+
+function hasIncompatibleTraction(
+  bundle: ScheduleBundle,
+  tripA: CompactTrip,
+  tripB: CompactTrip,
+  liveA: LiveTrainTelemetry | null | undefined,
+  liveB: LiveTrainTelemetry | null | undefined,
+  originStopName: string,
+): boolean {
+  const famA = liveA?.composition?.family;
+  const famB = liveB?.composition?.family;
+  if ((isEmuFamily(famA) && isDmuFamily(famB)) || (isDmuFamily(famA) && isEmuFamily(famB))) {
+    return true;
+  }
+
+  // At Koprivnica, trains arriving on the 25 kV electric trunk (Zagreb/Križevci/Botovo)
+  // cannot physically turn around onto the non-electrified diesel branches (Varaždin / Osijek)
+  // — they are timed passenger feeder connections (veza), not the same physical trainset.
+  const stripDiacritics = (s: string) =>
+    s
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/đ/g, 'd')
+      .trim();
+  if (stripDiacritics(originStopName) === 'koprivnica') {
+    const destA = stripDiacritics(bundle.stops[tripA.s[tripA.s.length - 1]]?.name ?? '');
+    const origB = stripDiacritics(bundle.stops[tripB.s[0]]?.name ?? '');
+    const aIsDiesel = KOPRIVNICA_DIESEL_BRANCH_HINTS.some((h) => destA.includes(h));
+    const bIsElectric = KOPRIVNICA_ELECTRIC_TRUNK_HINTS.some((h) => origB.includes(h));
+    const bIsDiesel = KOPRIVNICA_DIESEL_BRANCH_HINTS.some((h) => origB.includes(h));
+    const aIsElectric = KOPRIVNICA_ELECTRIC_TRUNK_HINTS.some((h) => destA.includes(h));
+    if ((aIsDiesel && bIsElectric) || (aIsElectric && bIsDiesel)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
- * Detects the incoming terminating train that likely (or by exact rolling-stock unitCode,
- * confirmedly) forms a train originating at a station — e.g. `3614 Koprivnica -> Varaždin`
- * arriving 13 min before a Varaždin departure.
+ * Detects the incoming terminating train that forms a train originating at a station
+ * (physical rolling-stock turnaround OR timed hub feeder connection, e.g. `U 973 -> P 3620` at Koprivnica).
  *
  * Returns `null` immediately once our train is confirmed departed past its origin stop
- * (or finished), so finished/unneeded incoming consists automatically disappear from the UI/map.
+ * (or finished), so finished/unneeded incoming cards automatically disappear from the UI/map.
  */
 export function detectIncomingTurnaround(
   bundle: ScheduleBundle,
@@ -814,6 +956,19 @@ export function detectIncomingTurnaround(
       Boolean(snapshot.confirmedLastStopIsPassing));
   if (confirmedPastOrigin) return null;
 
+  // If fresh passenger GPS proves our train already left the origin station, hide incoming card immediately
+  const pGpsA = snapshot.passengerGps;
+  if (
+    isToday &&
+    pGpsA &&
+    !Number.isNaN(Date.parse(pGpsA.updatedAt)) &&
+    Date.now() - Date.parse(pGpsA.updatedAt) <= 180_000 &&
+    ((pGpsA.speedKmh !== null && pGpsA.speedKmh >= 10) ||
+      haversineKm(snapshot.lat, snapshot.lon, snapshot.timeline[0].lat, snapshot.timeline[0].lon) > 0.35)
+  ) {
+    return null;
+  }
+
   const originStopIdx = tripA.s[0];
   const originStop = bundle.stops[originStopIdx];
   if (!originStop) return null;
@@ -823,8 +978,8 @@ export function detectIncomingTurnaround(
   const catA = classifyTrainCategory(tripA.n);
   const unitCodeA = liveA?.composition?.unitCode?.trim() || null;
 
-  // If no exact rolling-stock code is known, respect the confirmed origin departure & +25m cutoff early
-  if (!unitCodeA && (confirmedDepartedOrigin || (isToday && nowMin > originDepEst + 25))) {
+  // Coarse early cutoff (+120m allows long waits for 60-90m delayed feeder/turnaround trains like U 973 -> P 3620)
+  if (!unitCodeA && !originDepNotConfirmed && isToday && nowMin > originDepEst + 120) {
     return null;
   }
 
@@ -850,12 +1005,17 @@ export function detectIncomingTurnaround(
     const exactUnitMatch = Boolean(unitCodeA && unitCodeB && unitCodeA === unitCodeB);
 
     if (!exactUnitMatch) {
-      // Without an exact rolling-stock match, stay conservative: skip mega-hubs and require 5-40m turnaround
+      // Without an exact rolling-stock match, stay conservative: skip mega-hubs and require 5-40m gap
       if (isMajorHub) continue;
       if (gapMin < 5 || gapMin > 40) continue;
       const catB = classifyTrainCategory(tripB.n);
       if (!areCompatibleTurnaroundCategories(catA, catB)) continue;
     }
+
+    const incompatibleTraction =
+      !exactUnitMatch &&
+      hasIncompatibleTraction(bundle, tripA, tripB, liveA, liveB, originStop.name);
+    const relation: 'turnaround' | 'feeder' = incompatibleTraction ? 'feeder' : 'turnaround';
 
     const resolved = resolveOpposingLiveState(
       bundle,
@@ -867,27 +1027,47 @@ export function detectIncomingTurnaround(
       originDepEst,
     );
 
+    const arrivalConfirmed = Boolean(
+      isToday && (resolved.confirmedAtThisStation || resolved.confirmedCleared),
+    );
+    // CRITICAL: NEVER fabricate "arrived" when official live telemetry still places the train at an
+    // earlier station (e.g. U 973 stuck after Sesvete/Vrbovec/Križevci without reaching Koprivnica)!
+    const liveStillEarlier = Boolean(
+      isToday && resolved.isLiveConfirmed && !arrivalConfirmed,
+    );
+    const isOverdueUnconfirmed = Boolean(
+      liveStillEarlier && nowMin >= resolved.liveArrMin,
+    );
+    const effectiveLiveArrMin = isOverdueUnconfirmed
+      ? Math.max(resolved.liveArrMin, Math.round(nowMin + Math.max(2, resolved.minRemainingRunMin)))
+      : resolved.liveArrMin;
+    const effectiveDelayMin = isOverdueUnconfirmed
+      ? Math.max(resolved.delayMin, Math.round(effectiveLiveArrMin - schedArrB))
+      : resolved.delayMin;
+
     const hasArrived = Boolean(
       isToday &&
-        (resolved.confirmedCleared ||
-          resolved.status === 'at_station' ||
-          resolved.status === 'cleared' ||
-          nowMin >= resolved.liveArrMin),
+        (arrivalConfirmed ||
+          (!resolved.isLiveConfirmed &&
+            (resolved.status === 'at_station' ||
+              resolved.status === 'cleared' ||
+              nowMin >= resolved.liveArrMin))),
     );
     const isApproaching = Boolean(
       isToday &&
         !hasArrived &&
-        nowMin >= tripB.d[0] - 2 &&
-        nowMin < resolved.liveArrMin,
+        (isOverdueUnconfirmed ||
+          (nowMin >= tripB.d[0] - 2 && nowMin < effectiveLiveArrMin)),
     );
 
     const bBefore = tripB.s.slice(Math.max(0, posB - 12), posB);
     const reversesSameCorridor = bBefore.some((x) => aheadSetA.has(x));
     const idealGapPenalty = Math.abs(gapMin - 15);
     const score =
-      (exactUnitMatch ? 1000 : 100) +
+      (exactUnitMatch ? 1000 : relation === 'turnaround' ? 120 : 95) +
       (reversesSameCorridor ? 25 : 10) +
-      (isApproaching ? 15 : 0) -
+      (isApproaching ? 20 : 0) +
+      (effectiveDelayMin >= 10 ? 15 : 0) -
       idealGapPenalty;
 
     const info: IncomingTurnaroundInfo = {
@@ -898,13 +1078,16 @@ export function detectIncomingTurnaround(
       stationId: originStop.id,
       stationName: originStop.name,
       scheduledArrMin: schedArrB,
-      liveArrMin: resolved.liveArrMin,
-      delayMin: resolved.delayMin,
+      liveArrMin: effectiveLiveArrMin,
+      delayMin: effectiveDelayMin,
       turnaroundGapMin: gapMin,
       confidence: exactUnitMatch ? 'confirmed' : 'probable',
+      relation,
       unitCode: exactUnitMatch ? unitCodeB : null,
       confirmedStopName: resolved.confirmedStopName,
       isLiveConfirmed: resolved.isLiveConfirmed,
+      arrivalConfirmed,
+      isOverdueUnconfirmed,
       isApproaching,
       hasArrived,
     };
@@ -917,12 +1100,22 @@ export function detectIncomingTurnaround(
   if (!best) return null;
 
   // Apply post-selection cutoffs:
-  // - Non-confirmed (probable) turnarounds hide immediately upon confirmed origin departure or >25m past dep.
-  // - Confirmed exact-unit turnarounds stay visible ONLY while that physical unit is still approaching;
-  //   once it has arrived and our train departed, hide immediately.
+  // - If the incoming train is LIVE-CONFIRMED late and STILL approaching (e.g. U 973 +79m into Koprivnica)
+  //   while our train has NOT been confirmed past origin, keep showing up to +120m!
+  // - Otherwise hide after +25m past departure (or once confirmed departed origin without DEPARTURE_NOT_CONFIRMED).
+  const liveLateApproaching = Boolean(
+    isToday &&
+      best.info.isLiveConfirmed &&
+      best.info.isApproaching &&
+      best.info.liveArrMin > originDepEst - 2,
+  );
   if (best.info.confidence !== 'confirmed') {
-    if (confirmedDepartedOrigin || (isToday && nowMin > originDepEst + 25)) return null;
-  } else if (isToday && nowMin > Math.max(originDepEst + 25, best.info.liveArrMin + 10)) {
+    if (liveLateApproaching) {
+      if (nowMin > Math.max(originDepEst + 120, best.info.liveArrMin + 10)) return null;
+    } else if (confirmedDepartedOrigin || (isToday && nowMin > originDepEst + 25)) {
+      return null;
+    }
+  } else if (isToday && nowMin > Math.max(originDepEst + 120, best.info.liveArrMin + 10)) {
     return null;
   }
 
@@ -996,19 +1189,30 @@ export function resolveActiveHoldPin(
     return bestIdx > pos;
   };
 
-  // 1. Origin turnaround hold: if our confirmed physical trainset hasn't arrived yet and our train
-  //    hasn't been confirmed past origin, keep our marker pinned at the origin station.
+  // 1. Origin turnaround / held-departure pin:
+  //    Hold at origin while a confirmed physical trainset hasn't arrived yet (up to +120m!),
+  //    OR while HŽPP explicitly reports DEPARTURE_NOT_CONFIRMED / confirmed-at-origin awaiting
+  //    a late approaching feeder/turnaround (e.g. P 3620 waiting in Koprivnica for +79m U 973).
+  const isConfirmedAtOriginOnly = Boolean(
+    snapshot.timeline.length > 1 &&
+      !snapshot.timeline.slice(1).some((st) => Boolean(st.confirmed)) &&
+      !passingStopPastPos(0) &&
+      (snapshot.departureNotConfirmed ||
+        (snapshot.confirmedLastStopName !== null &&
+          normStopName(snapshot.confirmedLastStopName) ===
+            normStopName(snapshot.timeline[0].stopName))),
+  );
   if (
     incomingTurnaround &&
-    incomingTurnaround.confidence === 'confirmed' &&
     incomingTurnaround.isApproaching &&
+    (incomingTurnaround.confidence === 'confirmed' || isConfirmedAtOriginOnly) &&
     snapshot.timeline.length > 1 &&
     !snapshot.timeline.slice(1).some((st) => Boolean(st.confirmed)) &&
     !passingStopPastPos(0) &&
     !gpsClearedStation(snapshot.timeline[0].lat, snapshot.timeline[0].lon)
   ) {
     const originEntry = snapshot.timeline[0];
-    const originMaxHold = Math.max(originEntry.scheduledDepMin, originEntry.estimatedDepMin) + 30;
+    const originMaxHold = Math.max(originEntry.scheduledDepMin, originEntry.estimatedDepMin) + 120;
     if (
       nowMin >= originEntry.estimatedDepMin - 1 &&
       nowMin <= Math.min(originMaxHold, incomingTurnaround.liveArrMin + 5)
@@ -1019,7 +1223,7 @@ export function resolveActiveHoldPin(
         stopName: originEntry.stopName,
         lat: originEntry.lat,
         lon: originEntry.lon,
-        reason: 'turnaround',
+        reason: incomingTurnaround.relation === 'feeder' ? 'junction_connection' : 'turnaround',
         waitingForTrainNumber: incomingTurnaround.trainNumber,
         waitingForCategory: incomingTurnaround.category,
         waitingForEtaMin: incomingTurnaround.liveArrMin,
@@ -1028,8 +1232,8 @@ export function resolveActiveHoldPin(
     }
   }
 
-  // 2. Intermediate crossing / junction feeder hold: if the waited-for train has not arrived yet
-  //    and our train has zero downstream confirmation past station `pos`, pin our dot at `pos`.
+  // 2. Origin or intermediate crossing / junction feeder hold: if the waited-for train has not arrived
+  //    yet and our train has zero downstream confirmation past station `pos`, pin our dot at `pos`.
   for (const [pos, hold] of holdsResult.byPos.entries()) {
     if (
       hold.reason !== 'junction_connection' &&
@@ -1050,9 +1254,10 @@ export function resolveActiveHoldPin(
     if (!entry) continue;
     if (gpsClearedStation(entry.lat, entry.lon)) continue;
 
-    const oppStillApproaching = opp.liveArrMin > nowMin - 1;
-    const pushesPastDep = opp.liveArrMin > entry.estimatedDepMin - 1;
-    const maxHoldHere = Math.max(entry.scheduledDepMin, entry.estimatedDepMin) + 25;
+    const oppStillApproaching = opp.liveArrMin > nowMin - 1 || opp.status === 'approaching';
+    const pushesPastDep = opp.liveArrMin > entry.estimatedDepMin - 1 || opp.status === 'approaching';
+    const maxHoldHere =
+      Math.max(entry.scheduledDepMin, entry.estimatedDepMin) + (pos === 0 ? 40 : 30);
     const withinHoldWindow =
       nowMin >= entry.estimatedArrMin - 0.5 &&
       nowMin <= Math.min(maxHoldHere, opp.liveArrMin + 4);
@@ -1074,4 +1279,106 @@ export function resolveActiveHoldPin(
   }
 
   return null;
+}
+
+/**
+ * Computes active crossing/turnaround hold pins across all currently active map trains
+ * (memoize by integer minute + liveByTrain so 1 Hz map ticks apply them in O(N) / ~0.01 ms!).
+ * Prevents head-on single-track phantom departures (e.g. 3617 leaving Varaždin into late 3620)
+ * on HomePage and MapPage, matching TrainPage's hold logic.
+ */
+export function computeActiveHoldPinsByTrain(
+  bundle: ScheduleBundle,
+  activeTrains: ActiveMapTrain[],
+  dateStr: string,
+  nowMin: number,
+  liveByTrain: Record<string, LiveTrainTelemetry>,
+  alerts: ServiceAlert[] = [],
+  railSegments?: RailSegmentsMap | null,
+  learned?: LearnedProfilesBundle | null,
+): Map<string, ActiveHoldPin> {
+  const pins = new Map<string, ActiveHoldPin>();
+  for (const tr of activeTrains) {
+    if (tr.isCurrentlyBus) continue;
+    // Fresh moving passenger GPS always wins over speculative crossing holds
+    if (
+      tr.passengerGps &&
+      !Number.isNaN(Date.parse(tr.passengerGps.updatedAt)) &&
+      Date.now() - Date.parse(tr.passengerGps.updatedAt) <= 180_000 &&
+      tr.passengerGps.speedKmh !== null &&
+      tr.passengerGps.speedKmh >= 10
+    ) {
+      continue;
+    }
+    const snap = computeTrainSnapshot(
+      bundle,
+      tr.tripIndex,
+      dateStr,
+      nowMin,
+      true,
+      alerts,
+      liveByTrain[tr.trainNumber] ?? null,
+      railSegments,
+      { includeTrackCoords: false, learned },
+    );
+    const holds = detectTrainStationHolds(
+      bundle,
+      tr.tripIndex,
+      dateStr,
+      nowMin,
+      true,
+      snap,
+      liveByTrain,
+    );
+    const incoming = detectIncomingTurnaround(
+      bundle,
+      tr.tripIndex,
+      dateStr,
+      nowMin,
+      true,
+      snap,
+      liveByTrain,
+    );
+    const pin = resolveActiveHoldPin(snap, holds, nowMin, true, incoming);
+    if (pin) {
+      pins.set(tr.trainNumber, pin);
+    }
+  }
+  return pins;
+}
+
+export function applyHoldPinsToActiveTrains(
+  trains: ActiveMapTrain[],
+  pins: Map<string, ActiveHoldPin>,
+  lang: 'hr' | 'en' = 'hr',
+): ActiveMapTrain[] {
+  if (pins.size === 0) return trains;
+  return trains.map((tr) => {
+    const pin = pins.get(tr.trainNumber);
+    if (!pin) return tr;
+    // Never pin a train whose own live passenger GPS is moving or has already left the held station
+    if (
+      tr.passengerGps &&
+      !Number.isNaN(Date.parse(tr.passengerGps.updatedAt)) &&
+      Date.now() - Date.parse(tr.passengerGps.updatedAt) <= 180_000 &&
+      ((tr.passengerGps.speedKmh !== null && tr.passengerGps.speedKmh >= 10) ||
+        haversineKm(tr.lat, tr.lon, pin.lat, pin.lon) > 0.35)
+    ) {
+      return tr;
+    }
+    return {
+      ...tr,
+      lat: pin.lat,
+      lon: pin.lon,
+      bearingDeg: null,
+      lastStopName: pin.stopName,
+      lastStopLat: pin.lat,
+      lastStopLon: pin.lon,
+      isCurrentlyBus: false,
+      currentPositionLabel:
+        lang === 'hr'
+          ? `Čeka ${pin.waitingForCategory} ${pin.waitingForTrainNumber} u ${pin.stopName}`
+          : `Holding for ${pin.waitingForCategory} ${pin.waitingForTrainNumber} at ${pin.stopName}`,
+    };
+  });
 }

@@ -1713,6 +1713,13 @@ export function TrainPage() {
                   </div>
                 );
               })()}
+              {snapshot.departureNotConfirmed && !snapshot.passengerGps && (
+                <div className="text-xs text-[var(--status-warn)] font-medium mt-0.5">
+                  {lang === 'hr'
+                    ? `Čeka potvrdu polaska (${snapshot.originName})`
+                    : `Awaiting departure confirmation (${snapshot.originName})`}
+                </div>
+              )}
               {snapshot.confirmedLastStopName && (
                 <div className="text-xs text-[var(--status-ok)] font-medium mt-0.5">
                   {snapshot.confirmedLastStopIsPassing
@@ -2370,41 +2377,74 @@ export function TrainPage() {
 
           {tab === 'stops' && (
             <div key="train-tab-stops" className="card-reveal flex flex-col">
-              {incomingTurnaround && (!scopeRange || scopeRange.startPos === 0 || showBeforeStops) && (
-                <Link
-                  to={`/vlak/${encodeURIComponent(incomingTurnaround.trainNumber)}?date=${encodeURIComponent(dateStr)}`}
-                  className="mb-2 py-2 px-3 rounded-[var(--radius-sm)] border border-[#14B8A6]/40 bg-[#14B8A6]/10 text-xs flex flex-wrap items-center justify-between gap-2 hover:bg-[#14B8A6]/15 transition-colors"
-                >
-                  <span className="text-[var(--fg)] font-medium">
-                    <span style={{ color: theme === 'dark' ? '#5EEAD4' : '#0F766E' }} className="font-semibold">
-                      {incomingTurnaround.confidence === 'confirmed'
-                        ? lang === 'hr'
-                          ? `← Dolazeća garnitura${incomingTurnaround.unitCode ? ` (${incomingTurnaround.unitCode})` : ''}`
-                          : `← Incoming consist${incomingTurnaround.unitCode ? ` (${incomingTurnaround.unitCode})` : ''}`
-                        : lang === 'hr'
-                          ? '← Moguća dolazeća garnitura'
-                          : '← Probable incoming consist'}
-                    </span>
-                    {': '}
-                    <span className="mono font-bold">
-                      {incomingTurnaround.category} {incomingTurnaround.trainNumber}
-                    </span>{' '}
-                    <span className="text-[var(--fg-muted)]">
-                      ({incomingTurnaround.originName} → {incomingTurnaround.stationName})
-                    </span>
-                  </span>
-                  <span className="mono text-[11px] font-semibold text-[var(--fg)] shrink-0">
-                    {incomingTurnaround.hasArrived
+              {incomingTurnaround && (!scopeRange || scopeRange.startPos === 0 || showBeforeStops) && (() => {
+                const inc = incomingTurnaround;
+                const isWarn = inc.isOverdueUnconfirmed || (inc.isApproaching && inc.delayMin >= 5);
+                const labelText =
+                  inc.relation === 'feeder'
+                    ? lang === 'hr'
+                      ? '← Vezni vlak (moguće čekanje veze)'
+                      : '← Feeder train (possible connection hold)'
+                    : inc.confidence === 'confirmed'
                       ? lang === 'hr'
-                        ? `stigao ${formatMinutesHHMM(incomingTurnaround.liveArrMin)}`
-                        : `arrived ${formatMinutesHHMM(incomingTurnaround.liveArrMin)}`
+                        ? `← Dolazeća garnitura${inc.unitCode ? ` (${inc.unitCode})` : ''}`
+                        : `← Incoming consist${inc.unitCode ? ` (${inc.unitCode})` : ''}`
                       : lang === 'hr'
-                        ? `stiže ${formatMinutesHHMM(incomingTurnaround.liveArrMin)}`
-                        : `ETA ${formatMinutesHHMM(incomingTurnaround.liveArrMin)}`}
-                    {incomingTurnaround.delayMin > 0 ? ` (+${incomingTurnaround.delayMin}m)` : ''}
-                  </span>
-                </Link>
-              )}
+                        ? '← Moguća dolazeća garnitura'
+                        : '← Probable incoming consist';
+                const statusText = inc.isOverdueUnconfirmed
+                  ? lang === 'hr'
+                    ? `još nije stigao · oček. ~${formatMinutesHHMM(inc.liveArrMin)}${inc.confirmedStopName ? ` (${inc.confirmedStopName})` : ''}`
+                    : `not yet arrived · ETA ~${formatMinutesHHMM(inc.liveArrMin)}${inc.confirmedStopName ? ` (${inc.confirmedStopName})` : ''}`
+                  : inc.hasArrived
+                    ? inc.arrivalConfirmed
+                      ? lang === 'hr'
+                        ? `stigao ${formatMinutesHHMM(inc.liveArrMin)}`
+                        : `arrived ${formatMinutesHHMM(inc.liveArrMin)}`
+                      : lang === 'hr'
+                        ? `po voznom redu ${formatMinutesHHMM(inc.liveArrMin)}`
+                        : `sched. ${formatMinutesHHMM(inc.liveArrMin)}`
+                    : lang === 'hr'
+                      ? `stiže ~${formatMinutesHHMM(inc.liveArrMin)}${inc.delayMin > 0 ? ` (+${inc.delayMin}m)` : ''}`
+                      : `ETA ~${formatMinutesHHMM(inc.liveArrMin)}${inc.delayMin > 0 ? ` (+${inc.delayMin}m)` : ''}`;
+                return (
+                  <Link
+                    to={`/vlak/${encodeURIComponent(inc.trainNumber)}?date=${encodeURIComponent(dateStr)}`}
+                    className={`mb-2 py-2 px-3 rounded-[var(--radius-sm)] border text-xs flex flex-wrap items-center justify-between gap-2 transition-colors ${
+                      isWarn
+                        ? 'border-[var(--status-warn)]/45 bg-[var(--status-warn-soft)] hover:opacity-90'
+                        : 'border-[#14B8A6]/40 bg-[#14B8A6]/10 hover:bg-[#14B8A6]/15'
+                    }`}
+                  >
+                    <span className="text-[var(--fg)] font-medium">
+                      <span
+                        style={
+                          isWarn
+                            ? undefined
+                            : { color: theme === 'dark' ? '#5EEAD4' : '#0F766E' }
+                        }
+                        className={`font-semibold ${isWarn ? 'text-[var(--status-warn)]' : ''}`}
+                      >
+                        {labelText}
+                      </span>
+                      {': '}
+                      <span className="mono font-bold">
+                        {inc.category} {inc.trainNumber}
+                      </span>{' '}
+                      <span className="text-[var(--fg-muted)]">
+                        ({inc.originName} → {inc.stationName})
+                      </span>
+                    </span>
+                    <span
+                      className={`mono text-[11px] font-semibold shrink-0 ${
+                        isWarn ? 'text-[var(--status-warn)]' : 'text-[var(--fg)]'
+                      }`}
+                    >
+                      {statusText}
+                    </span>
+                  </Link>
+                );
+              })()}
 
               {scopeRange && scopeRange.startPos > 0 && (
                 <button

@@ -77,6 +77,8 @@ export interface TrainSnapshot {
   isLiveConfirmed: boolean;
   /** True ONLY when coordinates come directly from live GPS telemetry (snapped to track) */
   isGpsLive: boolean;
+  /** True when HŽPP explicitly reports DEPARTURE_NOT_CONFIRMED with no downstream station confirmation yet */
+  departureNotConfirmed?: boolean;
   /** Anonymous rail-snapped live GPS telemetry shared by passengers aboard this train */
   passengerGps: PassengerGpsTelemetry | null;
   /** Live rolling-stock / consist composition when reported by GTFS-RT */
@@ -815,11 +817,28 @@ export function computeTrainSnapshot(
   const startMin = computedDep[0];
   const endMin = computedArr[trip.s.length - 1];
 
+  const hasDownstreamConfirmation = Boolean(
+    isOfficialLiveSource &&
+      (effectiveAnchorPos > 0 ||
+        isPassingHzppReport ||
+        live?.finishedAt ||
+        (live?.confirmedStops &&
+          trip.s.slice(1).some((sIdx) => Boolean(live.confirmedStops?.[bundle.stops[sIdx].id])))),
+  );
+  const departureNotConfirmed = Boolean(
+    activeToday &&
+      isOfficialLiveSource &&
+      live?.liveStatus === 'DEPARTURE_NOT_CONFIRMED' &&
+      !hasDownstreamConfirmation,
+  );
+
   let runState: TrainRunState;
   if (!activeToday) {
     runState = 'not_running_today';
   } else if (isLiveConfirmed && live?.finishedAt) {
     runState = 'finished';
+  } else if (departureNotConfirmed) {
+    runState = nowMin >= startMin - 5 ? 'running' : 'upcoming';
   } else if (nowMin < startMin && effectiveAnchorPos <= 0 && !isPassingHzppReport) {
     runState = 'upcoming';
   } else if (nowMin > endMin) {
@@ -837,7 +856,9 @@ export function computeTrainSnapshot(
     if (runState === 'finished') {
       status = 'passed';
     } else if (runState === 'running') {
-      if (effectiveAnchorPos >= 0 && i < effectiveAnchorPos) status = 'passed';
+      if (departureNotConfirmed) {
+        status = i === 0 ? 'current' : 'upcoming';
+      } else if (effectiveAnchorPos >= 0 && i < effectiveAnchorPos) status = 'passed';
       else if (nowMin >= estDep) status = 'passed';
       else if (nowMin >= estArr) status = 'current';
       else status = 'upcoming';
@@ -942,6 +963,21 @@ export function computeTrainSnapshot(
     nextStopName = null;
     nextStopTimeMin = null;
     currentPositionLabel = destStop.name;
+  } else if (runState === 'running' && departureNotConfirmed) {
+    // HŽPP explicitly reports DEPARTURE_NOT_CONFIRMED: keep marker pinned at origin station
+    // instead of gliding down the track (unless live passenger GPS below proves it is rolling!).
+    progressRatio = 0;
+    lat = originStop.lat;
+    lon = originStop.lon;
+    bearingDeg = null;
+    lastStopName = originStop.name;
+    lastStopLat = originStop.lat;
+    lastStopLon = originStop.lon;
+    lastStopTimeMin = startMin;
+    nextStopName = timeline[1]?.stopName ?? null;
+    nextStopTimeMin = timeline[1]?.estimatedArrMin ?? null;
+    currentPositionLabel = originStop.name;
+    segmentSpeedKmh = timeline[1]?.segmentSpeedKmh ?? null;
   } else if (runState === 'running') {
     progressRatio = Math.min(
       1,
@@ -1362,6 +1398,7 @@ export function computeTrainSnapshot(
     provenance,
     isLiveConfirmed,
     isGpsLive,
+    departureNotConfirmed,
     passengerGps,
     composition,
     delayMinutes,
@@ -1435,6 +1472,7 @@ export interface ActiveMapTrain {
   provenance: DataProvenance;
   isLiveConfirmed: boolean;
   isGpsLive?: boolean;
+  departureNotConfirmed?: boolean;
   passengerGps?: PassengerGpsTelemetry | null;
   composition?: TrainComposition | null;
 }
@@ -1522,6 +1560,7 @@ export function getAllActiveTrains(
           provenance: snap.provenance,
           isLiveConfirmed: snap.isLiveConfirmed,
           isGpsLive: snap.isGpsLive,
+          departureNotConfirmed: snap.departureNotConfirmed,
           passengerGps: snap.passengerGps,
           composition: snap.composition,
         },

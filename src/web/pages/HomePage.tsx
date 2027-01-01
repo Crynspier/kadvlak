@@ -19,6 +19,10 @@ import {
   formatMinutesHHMM,
   getZagrebExactMinutes,
 } from '../../lib/transit/calendar';
+import {
+  applyHoldPinsToActiveTrains,
+  computeActiveHoldPinsByTrain,
+} from '../../lib/transit/crossings';
 import { detectLikelyOnboardTrains } from '../../lib/transit/crowdGps';
 import { splitRailAndBusForSlice } from '../../lib/transit/geometry';
 import { computeTrainSnapshot, getAllActiveTrains } from '../../lib/transit/position';
@@ -172,7 +176,7 @@ export function HomePage() {
     [tripLog],
   );
 
-  const activeTrains = useMemo(() => {
+  const rawActiveTrains = useMemo(() => {
     if (!schedule) return [];
     return getAllActiveTrains(
       schedule,
@@ -184,6 +188,35 @@ export function HomePage() {
       learnedProfiles,
     );
   }, [schedule, clock.dateStr, effectiveNowMin, alerts, liveByTrain, railSegments, learnedProfiles]);
+
+  const holdMinuteBucket = Math.floor(effectiveNowMin);
+  const activeHoldPins = useMemo(() => {
+    if (!schedule) return new Map();
+    const baseAtMin = getAllActiveTrains(
+      schedule,
+      clock.dateStr,
+      holdMinuteBucket,
+      alerts,
+      liveByTrain,
+      railSegments,
+      learnedProfiles,
+    );
+    return computeActiveHoldPinsByTrain(
+      schedule,
+      baseAtMin,
+      clock.dateStr,
+      holdMinuteBucket,
+      liveByTrain,
+      alerts,
+      railSegments,
+      learnedProfiles,
+    );
+  }, [schedule, clock.dateStr, holdMinuteBucket, alerts, liveByTrain, railSegments, learnedProfiles]);
+
+  const activeTrains = useMemo(
+    () => applyHoldPinsToActiveTrains(rawActiveTrains, activeHoldPins, lang),
+    [rawActiveTrains, activeHoldPins, lang],
+  );
 
   const selectedMapTrain = useMemo(
     () => activeTrains.find((x) => x.trainNumber === selectedMapTrainNum) ?? null,

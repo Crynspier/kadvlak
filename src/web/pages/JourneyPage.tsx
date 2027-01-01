@@ -1494,23 +1494,53 @@ export function JourneyPage() {
 
                     {legTurnarounds[legIdx] && (() => {
                       const inc = legTurnarounds[legIdx]!;
+                      const isWarn = inc.isOverdueUnconfirmed || (inc.isApproaching && inc.delayMin >= 5);
+                      const labelText =
+                        inc.relation === 'feeder'
+                          ? lang === 'hr'
+                            ? '← Vezni vlak (moguće čekanje veze)'
+                            : '← Feeder train (possible connection hold)'
+                          : inc.confidence === 'confirmed'
+                            ? lang === 'hr'
+                              ? `← Dolazeća garnitura${inc.unitCode ? ` (${inc.unitCode})` : ''}`
+                              : `← Incoming consist${inc.unitCode ? ` (${inc.unitCode})` : ''}`
+                            : lang === 'hr'
+                              ? '← Moguća dolazeća garnitura'
+                              : '← Probable incoming consist';
+                      const statusText = inc.isOverdueUnconfirmed
+                        ? lang === 'hr'
+                          ? `još nije stigao · oček. ~${formatMinutesHHMM(inc.liveArrMin)}${inc.confirmedStopName ? ` (${inc.confirmedStopName})` : ''}`
+                          : `not yet arrived · ETA ~${formatMinutesHHMM(inc.liveArrMin)}${inc.confirmedStopName ? ` (${inc.confirmedStopName})` : ''}`
+                        : inc.hasArrived
+                          ? inc.arrivalConfirmed
+                            ? lang === 'hr'
+                              ? `stigao ${formatMinutesHHMM(inc.liveArrMin)}`
+                              : `arrived ${formatMinutesHHMM(inc.liveArrMin)}`
+                            : lang === 'hr'
+                              ? `po voznom redu ${formatMinutesHHMM(inc.liveArrMin)}`
+                              : `sched. ${formatMinutesHHMM(inc.liveArrMin)}`
+                          : lang === 'hr'
+                            ? `stiže ~${formatMinutesHHMM(inc.liveArrMin)}${inc.delayMin > 0 ? ` (+${inc.delayMin}m)` : ''}`
+                            : `ETA ~${formatMinutesHHMM(inc.liveArrMin)}${inc.delayMin > 0 ? ` (+${inc.delayMin}m)` : ''}`;
                       return (
                         <Link
                           to={`/vlak/${encodeURIComponent(inc.trainNumber)}?date=${encodeURIComponent(dateStr)}`}
-                          className="mt-0.5 px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[#14B8A6]/35 bg-[#14B8A6]/10 text-xs flex flex-wrap items-center justify-between gap-2 hover:bg-[#14B8A6]/15 transition-colors"
+                          className={`mt-0.5 px-2.5 py-1.5 rounded-[var(--radius-sm)] border text-xs flex flex-wrap items-center justify-between gap-2 transition-colors ${
+                            isWarn
+                              ? 'border-[var(--status-warn)]/45 bg-[var(--status-warn-soft)] hover:opacity-90'
+                              : 'border-[#14B8A6]/35 bg-[#14B8A6]/10 hover:bg-[#14B8A6]/15'
+                          }`}
                         >
                           <span className="text-[var(--fg)] font-medium">
                             <span
-                              style={{ color: theme === 'dark' ? '#5EEAD4' : '#0F766E' }}
-                              className="font-semibold"
+                              style={
+                                isWarn
+                                  ? undefined
+                                  : { color: theme === 'dark' ? '#5EEAD4' : '#0F766E' }
+                              }
+                              className={`font-semibold ${isWarn ? 'text-[var(--status-warn)]' : ''}`}
                             >
-                              {inc.confidence === 'confirmed'
-                                ? lang === 'hr'
-                                  ? `← Dolazeća garnitura${inc.unitCode ? ` (${inc.unitCode})` : ''}`
-                                  : `← Incoming consist${inc.unitCode ? ` (${inc.unitCode})` : ''}`
-                                : lang === 'hr'
-                                  ? '← Moguća dolazeća garnitura'
-                                  : '← Probable incoming consist'}
+                              {labelText}
                             </span>
                             {': '}
                             <span className="mono font-bold">
@@ -1520,15 +1550,12 @@ export function JourneyPage() {
                               ({inc.originName} → {inc.stationName})
                             </span>
                           </span>
-                          <span className="mono text-[11px] font-semibold text-[var(--fg)] shrink-0">
-                            {inc.hasArrived
-                              ? lang === 'hr'
-                                ? `stigao ${formatMinutesHHMM(inc.liveArrMin)}`
-                                : `arrived ${formatMinutesHHMM(inc.liveArrMin)}`
-                              : lang === 'hr'
-                                ? `stiže ${formatMinutesHHMM(inc.liveArrMin)}`
-                                : `ETA ${formatMinutesHHMM(inc.liveArrMin)}`}
-                            {inc.delayMin > 0 ? ` (+${inc.delayMin}m)` : ''}
+                          <span
+                            className={`mono text-[11px] font-semibold shrink-0 ${
+                              isWarn ? 'text-[var(--status-warn)]' : 'text-[var(--fg)]'
+                            }`}
+                          >
+                            {statusText}
                           </span>
                         </Link>
                       );

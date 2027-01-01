@@ -3,6 +3,10 @@ import { Link, useNavigate } from 'react-router-dom';
 import { ArrowRight, Bus, Compass, Gauge, MapPin, Search, TrainFront } from 'lucide-react';
 import { formatHumanDate } from '../../lib/i18n';
 import { formatMinutesHHMM, getZagrebExactMinutes, normalizeCroatianText } from '../../lib/transit/calendar';
+import {
+  applyHoldPinsToActiveTrains,
+  computeActiveHoldPinsByTrain,
+} from '../../lib/transit/crossings';
 import { detectLikelyOnboardTrains } from '../../lib/transit/crowdGps';
 import { splitRailAndBusForSlice } from '../../lib/transit/geometry';
 import { computeTrainSnapshot, getAllActiveTrains } from '../../lib/transit/position';
@@ -74,7 +78,7 @@ export function MapPage() {
 
   const effectiveMin = needsLiveTicker ? liveExactMin : clock.minutesOfDay;
 
-  const allActive = useMemo(() => {
+  const rawAllActive = useMemo(() => {
     if (!schedule) return [];
     return getAllActiveTrains(
       schedule,
@@ -86,6 +90,35 @@ export function MapPage() {
       learnedProfiles,
     );
   }, [schedule, clock.dateStr, effectiveMin, alerts, liveByTrain, railSegments, learnedProfiles]);
+
+  const holdMinuteBucket = Math.floor(effectiveMin);
+  const activeHoldPins = useMemo(() => {
+    if (!schedule) return new Map();
+    const baseAtMin = getAllActiveTrains(
+      schedule,
+      clock.dateStr,
+      holdMinuteBucket,
+      alerts,
+      liveByTrain,
+      railSegments,
+      learnedProfiles,
+    );
+    return computeActiveHoldPinsByTrain(
+      schedule,
+      baseAtMin,
+      clock.dateStr,
+      holdMinuteBucket,
+      liveByTrain,
+      alerts,
+      railSegments,
+      learnedProfiles,
+    );
+  }, [schedule, clock.dateStr, holdMinuteBucket, alerts, liveByTrain, railSegments, learnedProfiles]);
+
+  const allActive = useMemo(
+    () => applyHoldPinsToActiveTrains(rawAllActive, activeHoldPins, lang),
+    [rawAllActive, activeHoldPins, lang],
+  );
 
   const filterCounts = useMemo(() => {
     let fast = 0;

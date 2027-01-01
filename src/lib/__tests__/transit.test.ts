@@ -40,6 +40,8 @@ import {
   validateAndSnapPassengerPing,
 } from '../transit/crowdGps';
 import {
+  applyHoldPinsToActiveTrains,
+  computeActiveHoldPinsByTrain,
   detectIncomingTurnaround,
   detectTrainStationHolds,
   resolveActiveHoldPin,
@@ -2494,5 +2496,161 @@ describe('Delay distribution statistics & car-by-car UIC consist decoding', () =
       '581': liveVt581,
     });
     expect(holdsVt1942.currentStopHold).toBeNull();
+
+    // 12. Real-world Dec 30 regressions:
+    // (a) DEPARTURE_NOT_CONFIRMED keeps P 3620 pinned at Koprivnica even 60+ min past scheduled departure
+    // (b) U 973 -> P 3620 at Koprivnica is classified as a `feeder` (electric trunk -> diesel branch),
+    //     NEVER fabricates `hasArrived: true` while live-confirmed at Sesvete/Križevci past 20:08,
+    //     and remains tracked across an 80-min wait!
+    // (c) Single-track origin departure crossing (`3617` leaving Varaždin into late `3620` at Zbelava)
+    //     pins `3617` cleanly at Varaždin on MapPage/HomePage via `computeActiveHoldPinsByTrain`!
+    const kcVzBundle: ScheduleBundle = {
+      ...podravskaBundle,
+      stops: [
+        { id: 's-zg', name: 'Zagreb Glavni kolodvor', lat: 45.8045, lon: 15.9788 },
+        { id: 's-kz', name: 'Križevci', lat: 46.017, lon: 16.544 },
+        { id: 's-kc', name: 'Koprivnica', lat: 46.1655, lon: 16.8176 },
+        { id: 's-lu', name: 'Ludbreg', lat: 46.256, lon: 16.615 },
+        { id: 's-zb', name: 'Zbelava', lat: 46.289, lon: 16.404 },
+        { id: 's-vz', name: 'Varaždin', lat: 46.307, lon: 16.345 },
+      ],
+      trips: [
+        {
+          n: '973',
+          r: 0,
+          b: 1,
+          w: 1,
+          s: [0, 1, 2],
+          a: [1120, 1177, 1208], // Zagreb 18:40 -> Križevci 19:37 -> Koprivnica 20:08
+          d: [1120, 1178, 1208],
+          c: [[20261201, 20270131, 127]],
+          km: 90,
+        },
+        {
+          n: '3620',
+          r: 0,
+          b: 1,
+          w: 1,
+          s: [2, 3, 4, 5],
+          a: [1239, 1262, 1286, 1292], // Koprivnica 20:39 -> Ludbreg 21:02 -> Zbelava 21:26 -> Varaždin 21:32
+          d: [1239, 1263, 1286, 1292],
+          c: [[20261201, 20270131, 127]],
+          km: 47.5,
+        },
+        {
+          n: '3617',
+          r: 0,
+          b: 1,
+          w: 1,
+          s: [5, 4, 3, 2],
+          a: [1338, 1344, 1366, 1388], // Varaždin 22:18 -> Zbelava 22:24 -> Ludbreg 22:46 -> Koprivnica 23:08
+          d: [1338, 1344, 1366, 1388],
+          c: [[20261201, 20270131, 127]],
+          km: 47.5,
+        },
+      ],
+    };
+
+    const liveKc2024: Record<string, any> = {
+      '973': {
+        trainNumber: '973',
+        delayMinutes: 0,
+        lat: null,
+        lon: null,
+        confirmedStopName: 'Zagreb Glavni kolodvor',
+        provenance: 'live_hzpp',
+        updatedAt: '2026-12-30T19:24:00Z',
+      },
+    };
+    const snap3620At2024 = computeTrainSnapshot(kcVzBundle, 1, '2026-12-30', 1224, true, [], null);
+    const incAt2024 = detectIncomingTurnaround(
+      kcVzBundle,
+      1,
+      '2026-12-30',
+      1224,
+      true,
+      snap3620At2024,
+      liveKc2024,
+    );
+    expect(incAt2024).not.toBeNull();
+    expect(incAt2024!.relation).toBe('feeder');
+    expect(incAt2024!.hasArrived).toBe(false);
+    expect(incAt2024!.isOverdueUnconfirmed).toBe(true);
+    expect(incAt2024!.isApproaching).toBe(true);
+
+    const liveKc2104: Record<string, any> = {
+      '973': {
+        trainNumber: '973',
+        delayMinutes: 79,
+        lat: null,
+        lon: null,
+        confirmedStopName: 'Križevci',
+        provenance: 'live_hzpp',
+        updatedAt: '2026-12-30T20:04:00Z',
+      },
+      '3620': {
+        trainNumber: '3620',
+        delayMinutes: 25,
+        lat: null,
+        lon: null,
+        confirmedStopName: 'Koprivnica',
+        liveStatus: 'DEPARTURE_NOT_CONFIRMED',
+        provenance: 'live_hzpp',
+        updatedAt: '2026-12-30T20:04:00Z',
+      },
+    };
+    const snap3620At2104 = computeTrainSnapshot(
+      kcVzBundle,
+      1,
+      '2026-12-30',
+      1264,
+      true,
+      [],
+      liveKc2104['3620'],
+    );
+    expect(snap3620At2104.departureNotConfirmed).toBe(true);
+    expect(snap3620At2104.runState).toBe('running');
+    expect(snap3620At2104.currentPositionLabel).toBe('Koprivnica');
+    expect(snap3620At2104.lat).toBeCloseTo(46.1655, 3);
+    const incAt2104 = detectIncomingTurnaround(
+      kcVzBundle,
+      1,
+      '2026-12-30',
+      1264,
+      true,
+      snap3620At2104,
+      liveKc2104,
+    );
+    expect(incAt2104).not.toBeNull();
+    expect(incAt2104!.trainNumber).toBe('973');
+    expect(incAt2104!.delayMin).toBe(79);
+    expect(incAt2104!.isApproaching).toBe(true);
+
+    const liveVz2222: Record<string, any> = {
+      '3620': {
+        trainNumber: '3620',
+        delayMinutes: 60, // Ludbreg 22:02 -> Zbelava 22:26 -> Varaždin 22:32
+        lat: null,
+        lon: null,
+        confirmedStopName: 'Ludbreg',
+        provenance: 'live_hzpp',
+        updatedAt: '2026-12-30T21:22:00Z',
+      },
+    };
+    const activeAt2222 = getAllActiveTrains(kcVzBundle, '2026-12-30', 1342, [], liveVz2222);
+    const pinsAt2222 = computeActiveHoldPinsByTrain(
+      kcVzBundle,
+      activeAt2222,
+      '2026-12-30',
+      1342,
+      liveVz2222,
+    );
+    expect(pinsAt2222.get('3617')?.stopName).toBe('Varaždin');
+    expect(pinsAt2222.get('3617')?.waitingForTrainNumber).toBe('3620');
+    const heldMapTrains = applyHoldPinsToActiveTrains(activeAt2222, pinsAt2222, 'hr');
+    const m3617 = heldMapTrains.find((t) => t.trainNumber === '3617');
+    expect(m3617?.lat).toBeCloseTo(46.307, 3);
+    expect(m3617?.lon).toBeCloseTo(16.345, 3);
+    expect(m3617?.currentPositionLabel).toContain('Varaždin');
   });
 });

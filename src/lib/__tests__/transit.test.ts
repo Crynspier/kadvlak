@@ -2610,8 +2610,6 @@ describe('Delay distribution statistics & car-by-car UIC consist decoding', () =
     );
     expect(snap3620At2104.departureNotConfirmed).toBe(true);
     expect(snap3620At2104.runState).toBe('running');
-    expect(snap3620At2104.currentPositionLabel).toBe('Koprivnica');
-    expect(snap3620At2104.lat).toBeCloseTo(46.1655, 3);
     const incAt2104 = detectIncomingTurnaround(
       kcVzBundle,
       1,
@@ -2625,6 +2623,80 @@ describe('Delay distribution statistics & car-by-car UIC consist decoding', () =
     expect(incAt2104!.trainNumber).toBe('973');
     expect(incAt2104!.delayMin).toBe(79);
     expect(incAt2104!.isApproaching).toBe(true);
+    // P 3620 IS held at Koprivnica specifically because live feeder U 973 hasn't arrived yet!
+    const holds3620At2104 = detectTrainStationHolds(
+      kcVzBundle,
+      1,
+      '2026-12-30',
+      1264,
+      true,
+      snap3620At2104,
+      liveKc2104,
+    );
+    const pin3620At2104 = resolveActiveHoldPin(
+      snap3620At2104,
+      holds3620At2104,
+      1264,
+      true,
+      incAt2104,
+    );
+    expect(pin3620At2104?.stopName).toBe('Koprivnica');
+    expect(pin3620At2104?.waitingForTrainNumber).toBe('973');
+
+    // Conversely, if U 973 ALREADY arrived (no unarrived feeder/crossing), DEPARTURE_NOT_CONFIRMED alone
+    // must NOT freeze P 3620 at Koprivnica once it should have departed!
+    const liveKcArrived: Record<string, any> = {
+      '973': {
+        trainNumber: '973',
+        delayMinutes: 0,
+        lat: null,
+        lon: null,
+        confirmedStopName: 'Koprivnica',
+        finishedAt: '2026-12-30T19:08:00Z',
+        provenance: 'live_hzpp',
+        updatedAt: '2026-12-30T19:08:00Z',
+      },
+      '3620': {
+        trainNumber: '3620',
+        delayMinutes: 0,
+        lat: null,
+        lon: null,
+        confirmedStopName: 'Koprivnica',
+        liveStatus: 'DEPARTURE_NOT_CONFIRMED',
+        provenance: 'live_hzpp',
+        updatedAt: '2026-12-30T19:45:00Z',
+      },
+    };
+    const snap3620Normal = computeTrainSnapshot(
+      kcVzBundle,
+      1,
+      '2026-12-30',
+      1250, // 20:50 (11 min after 20:39)
+      true,
+      [],
+      liveKcArrived['3620'],
+    );
+    expect(snap3620Normal.currentPositionLabel).toBe('Koprivnica → Ludbreg');
+    const incNormal = detectIncomingTurnaround(
+      kcVzBundle,
+      1,
+      '2026-12-30',
+      1250,
+      true,
+      snap3620Normal,
+      liveKcArrived,
+    );
+    expect(incNormal).toBeNull();
+    const holdsNormal = detectTrainStationHolds(
+      kcVzBundle,
+      1,
+      '2026-12-30',
+      1250,
+      true,
+      snap3620Normal,
+      liveKcArrived,
+    );
+    expect(resolveActiveHoldPin(snap3620Normal, holdsNormal, 1250, true, incNormal)).toBeNull();
 
     const liveVz2222: Record<string, any> = {
       '3620': {

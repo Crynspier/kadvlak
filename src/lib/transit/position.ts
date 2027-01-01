@@ -837,11 +837,9 @@ export function computeTrainSnapshot(
     runState = 'not_running_today';
   } else if (isLiveConfirmed && live?.finishedAt) {
     runState = 'finished';
-  } else if (departureNotConfirmed) {
-    runState = nowMin >= startMin - 5 ? 'running' : 'upcoming';
   } else if (nowMin < startMin && effectiveAnchorPos <= 0 && !isPassingHzppReport) {
     runState = 'upcoming';
-  } else if (nowMin > endMin) {
+  } else if (nowMin > endMin && !departureNotConfirmed) {
     runState = 'finished';
   } else {
     runState = 'running';
@@ -856,9 +854,7 @@ export function computeTrainSnapshot(
     if (runState === 'finished') {
       status = 'passed';
     } else if (runState === 'running') {
-      if (departureNotConfirmed) {
-        status = i === 0 ? 'current' : 'upcoming';
-      } else if (effectiveAnchorPos >= 0 && i < effectiveAnchorPos) status = 'passed';
+      if (effectiveAnchorPos >= 0 && i < effectiveAnchorPos) status = 'passed';
       else if (nowMin >= estDep) status = 'passed';
       else if (nowMin >= estArr) status = 'current';
       else status = 'upcoming';
@@ -963,21 +959,6 @@ export function computeTrainSnapshot(
     nextStopName = null;
     nextStopTimeMin = null;
     currentPositionLabel = destStop.name;
-  } else if (runState === 'running' && departureNotConfirmed) {
-    // HŽPP explicitly reports DEPARTURE_NOT_CONFIRMED: keep marker pinned at origin station
-    // instead of gliding down the track (unless live passenger GPS below proves it is rolling!).
-    progressRatio = 0;
-    lat = originStop.lat;
-    lon = originStop.lon;
-    bearingDeg = null;
-    lastStopName = originStop.name;
-    lastStopLat = originStop.lat;
-    lastStopLon = originStop.lon;
-    lastStopTimeMin = startMin;
-    nextStopName = timeline[1]?.stopName ?? null;
-    nextStopTimeMin = timeline[1]?.estimatedArrMin ?? null;
-    currentPositionLabel = originStop.name;
-    segmentSpeedKmh = timeline[1]?.segmentSpeedKmh ?? null;
   } else if (runState === 'running') {
     progressRatio = Math.min(
       1,

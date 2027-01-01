@@ -1713,7 +1713,7 @@ export function TrainPage() {
                   </div>
                 );
               })()}
-              {snapshot.departureNotConfirmed && !snapshot.passengerGps && (
+              {snapshot.departureNotConfirmed && activeHoldPin && !snapshot.passengerGps && (
                 <div className="text-xs text-[var(--status-warn)] font-medium mt-0.5">
                   {lang === 'hr'
                     ? `Čeka potvrdu polaska (${snapshot.originName})`

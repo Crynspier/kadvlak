@@ -992,29 +992,42 @@ export function detectIncomingTurnaround(
   let best: { info: IncomingTurnaroundInfo; score: number } | null = null;
 
   for (const { trip: tripB, tripIndex: tripIndexB, pos: posB } of visits) {
-    if (tripB.n === tripA.n) continue;
-    // Must terminate at our origin station
-    if (posB !== tripB.s.length - 1 || posB < 1) continue;
-
+    if (tripB.n === tripA.n || posB < 1) continue;
+    const isTerminatingHere = posB === tripB.s.length - 1;
     const schedArrB = tripB.a[posB];
     const gapMin = schedDepA - schedArrB;
     if (gapMin < 3 || gapMin > 65) continue;
 
+    // Also detect distinct-branch through-train feeders arriving at this hub shortly before
+    // our departure (e.g. B 780 Osijek -> Koprivnica -> Zagreb feeding into P 3620 Koprivnica -> Varaždin),
+    // surfaced ONLY when live-confirmed late & still approaching so normal departures stay clean.
+    const isDistinctBranchThroughFeeder =
+      !isTerminatingHere &&
+      !isMajorHub &&
+      gapMin >= 4 &&
+      gapMin <= 35 &&
+      !tripB.s.slice(0, posB).some((x) => aheadSetA.has(x)) &&
+      !tripB.s.slice(posB + 1).some((x) => aheadSetA.has(x));
+    if (!isTerminatingHere && !isDistinctBranchThroughFeeder) continue;
+
     const liveB = isToday ? liveByTrain[tripB.n] : null;
     const unitCodeB = liveB?.composition?.unitCode?.trim() || null;
-    const exactUnitMatch = Boolean(unitCodeA && unitCodeB && unitCodeA === unitCodeB);
+    const exactUnitMatch = Boolean(
+      isTerminatingHere && unitCodeA && unitCodeB && unitCodeA === unitCodeB,
+    );
 
     if (!exactUnitMatch) {
       // Without an exact rolling-stock match, stay conservative: skip mega-hubs and require 5-40m gap
       if (isMajorHub) continue;
-      if (gapMin < 5 || gapMin > 40) continue;
+      if (isTerminatingHere && (gapMin < 5 || gapMin > 40)) continue;
       const catB = classifyTrainCategory(tripB.n);
-      if (!areCompatibleTurnaroundCategories(catA, catB)) continue;
+      if (isTerminatingHere && !areCompatibleTurnaroundCategories(catA, catB)) continue;
     }
 
     const incompatibleTraction =
-      !exactUnitMatch &&
-      hasIncompatibleTraction(bundle, tripA, tripB, liveA, liveB, originStop.name);
+      isDistinctBranchThroughFeeder ||
+      (!exactUnitMatch &&
+        hasIncompatibleTraction(bundle, tripA, tripB, liveA, liveB, originStop.name));
     const relation: 'turnaround' | 'feeder' = incompatibleTraction ? 'feeder' : 'turnaround';
 
     const resolved = resolveOpposingLiveState(
@@ -1060,11 +1073,22 @@ export function detectIncomingTurnaround(
           (nowMin >= tripB.d[0] - 2 && nowMin < effectiveLiveArrMin)),
     );
 
+    // Through-train feeders are only relevant when live-confirmed late & still approaching past our dep window
+    if (
+      isDistinctBranchThroughFeeder &&
+      !(resolved.isLiveConfirmed && isApproaching && effectiveLiveArrMin > originDepEst - 2)
+    ) {
+      continue;
+    }
+
     const bBefore = tripB.s.slice(Math.max(0, posB - 12), posB);
     const reversesSameCorridor = bBefore.some((x) => aheadSetA.has(x));
     const idealGapPenalty = Math.abs(gapMin - 15);
+    const activelyBlockingDep =
+      resolved.isLiveConfirmed && isApproaching && effectiveLiveArrMin > originDepEst - 2;
     const score =
       (exactUnitMatch ? 1000 : relation === 'turnaround' ? 120 : 95) +
+      (activelyBlockingDep ? 220 : 0) +
       (reversesSameCorridor ? 25 : 10) +
       (isApproaching ? 20 : 0) +
       (effectiveDelayMin >= 10 ? 15 : 0) -
@@ -1119,15 +1143,14 @@ export function detectIncomingTurnaround(
     return null;
   }
 
-  // If the incoming consist already arrived long ago and our train has already departed by schedule
-  // (without DEPARTURE_NOT_CONFIRMED), don't show a stale "arrived HH:MM" card while en route.
+  // If the incoming consist/feeder already arrived and our train should have departed,
+  // don't keep showing a stale "arrived HH:MM" card once en route (even if HŽPP forgot to clear DEPARTURE_NOT_CONFIRMED).
   if (
     isToday &&
     snapshot.runState === 'running' &&
-    !originDepNotConfirmed &&
     best.info.hasArrived &&
     !best.info.isApproaching &&
-    (confirmedDepartedOrigin || nowMin >= originDepEst + 3)
+    (confirmedDepartedOrigin || nowMin >= originDepEst + (originDepNotConfirmed ? 5 : 3))
   ) {
     return null;
   }
@@ -1189,23 +1212,23 @@ export function resolveActiveHoldPin(
     return bestIdx > pos;
   };
 
-  // 1. Origin turnaround / held-departure pin:
-  //    Hold at origin while a confirmed physical trainset hasn't arrived yet (up to +120m!),
-  //    OR while HŽPP explicitly reports DEPARTURE_NOT_CONFIRMED / confirmed-at-origin awaiting
-  //    a late approaching feeder/turnaround (e.g. P 3620 waiting in Koprivnica for +79m U 973).
-  const isConfirmedAtOriginOnly = Boolean(
-    snapshot.timeline.length > 1 &&
-      !snapshot.timeline.slice(1).some((st) => Boolean(st.confirmed)) &&
-      !passingStopPastPos(0) &&
-      (snapshot.departureNotConfirmed ||
-        (snapshot.confirmedLastStopName !== null &&
-          normStopName(snapshot.confirmedLastStopName) ===
-            normStopName(snapshot.timeline[0].stopName))),
+  // 1. Origin turnaround / unarrived feeder hold:
+  //    NEVER pin a normal departing train at its origin station when no connecting/turnaround train
+  //    is late; ONLY hold at origin while:
+  //    (a) a confirmed physical trainset (`confidence === 'confirmed'`) is still approaching, OR
+  //    (b) a live-confirmed late feeder train (e.g. U 973 +79m or late B 780 into Koprivnica)
+  //        has NOT arrived yet and our train has zero downstream HŽPP confirmation!
+  const feederStillHoldingOrigin = Boolean(
+    incomingTurnaround &&
+      incomingTurnaround.relation === 'feeder' &&
+      incomingTurnaround.isLiveConfirmed &&
+      incomingTurnaround.isApproaching &&
+      incomingTurnaround.liveArrMin > (snapshot.timeline[0]?.estimatedDepMin ?? 0) - 1,
   );
   if (
     incomingTurnaround &&
     incomingTurnaround.isApproaching &&
-    (incomingTurnaround.confidence === 'confirmed' || isConfirmedAtOriginOnly) &&
+    (incomingTurnaround.confidence === 'confirmed' || feederStillHoldingOrigin) &&
     snapshot.timeline.length > 1 &&
     !snapshot.timeline.slice(1).some((st) => Boolean(st.confirmed)) &&
     !passingStopPastPos(0) &&

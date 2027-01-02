@@ -1009,7 +1009,7 @@ export function StatusPage() {
                     const renderInlineTokens = (
                       text: string,
                       roles: Map<string, InlineTrainRole>,
-                      targetDateStr?: string,
+                      rawBulletText: string,
                     ) => {
                       const tokenRe =
                         /\(\d{2}:\d{2}[–-]\d{2}:\d{2}\)|\b([01]?\d|2[0-3]):([0-5]\d)\b|(?<![\d.:])\b(\d{3,5})\b(?![\d:]|\.\d)/g;
@@ -1049,35 +1049,43 @@ export function StatusPage() {
                         }
                       };
 
-                      return parts.map((p, i) =>
-                        typeof p === 'string' ? (
-                          <span key={i}>{p}</span>
-                        ) : p.kind === 'time' ? (
-                          <span
-                            key={`t-${p.key}`}
-                            className="mono font-medium text-[var(--fg)] whitespace-nowrap"
-                          >
-                            {p.value}
-                          </span>
-                        ) : (
+                      return parts.map((p, i) => {
+                        if (typeof p === 'string') return <span key={i}>{p}</span>;
+                        if (p.kind === 'time') {
+                          return (
+                            <span
+                              key={`t-${p.key}`}
+                              className="mono font-medium text-[var(--fg)] whitespace-nowrap"
+                            >
+                              {p.value}
+                            </span>
+                          );
+                        }
+                        const role = roles.get(p.value);
+                        const verifiedDate = resolveAlertLinkDateStr(
+                          alert,
+                          rawBulletText,
+                          clock.dateStr,
+                          {
+                            trainNumber: p.value,
+                            expectBus: role === 'bus',
+                            schedule,
+                          },
+                        );
+                        return (
                           <Link
                             key={`${p.value}-${p.key}`}
-                            to={buildTrainHref(p.value, targetDateStr)}
-                            className={`mono font-semibold hover:underline ${roleClass(roles.get(p.value))}`}
+                            to={buildTrainHref(p.value, verifiedDate)}
+                            className={`mono font-semibold hover:underline ${roleClass(role)}`}
                           >
                             {p.value}
                           </Link>
-                        ),
-                      );
+                        );
+                      });
                     };
 
                     const renderLinkedBullet = (rawText: string) => {
                       const text = formatNoticeDisplayText(rawText);
-                      const bulletDateStr = resolveAlertLinkDateStr(
-                        alert,
-                        rawText,
-                        clock.dateStr,
-                      );
                       const roles =
                         allowedTrainSet.size > 0
                           ? classifyBulletTrainRoles(text, alert.trainNumbers)
@@ -1096,11 +1104,11 @@ export function StatusPage() {
                         if (entries.length > 0) {
                           return (
                             <>
-                              <span>{renderInlineTokens(introPart, roles, bulletDateStr)}</span>
+                              <span>{renderInlineTokens(introPart, roles, rawText)}</span>
                               <div className="mt-1 pl-2.5 border-l-2 border-[var(--border)] flex flex-col gap-0.5">
                                 {entries.map((entry, idx) => (
                                   <div key={idx}>
-                                    {renderInlineTokens(entry, roles, bulletDateStr)}
+                                    {renderInlineTokens(entry, roles, rawText)}
                                   </div>
                                 ))}
                               </div>
@@ -1109,7 +1117,7 @@ export function StatusPage() {
                         }
                       }
 
-                      return renderInlineTokens(text, roles, bulletDateStr);
+                      return renderInlineTokens(text, roles, rawText);
                     };
 
                     if (alert.category === 'daily') {
@@ -1529,6 +1537,11 @@ export function StatusPage() {
                             alert,
                             chip.note,
                             clock.dateStr,
+                            {
+                              trainNumber: chip.trainNumber,
+                              expectBus: chip.kind === 'bus' || chip.kind === 'bus_to_train',
+                              schedule,
+                            },
                           );
                           const chipHref = (tn: string) =>
                             chipDateStr !== clock.dateStr

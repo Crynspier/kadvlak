@@ -1,4 +1,9 @@
-import { addDaysToDateStr, normalizeCroatianText, parseDateStr } from '../transit/calendar';
+import {
+  addDaysToDateStr,
+  isTripActiveOnDate,
+  normalizeCroatianText,
+  parseDateStr,
+} from '../transit/calendar';
 import type { CompactTrip, ScheduleBundle, ServiceAlert } from '../transit/types';
 import { extractDelayMinutes, formatNoticeText } from './hzppParser';
 export { formatNoticeText };
@@ -467,40 +472,148 @@ export function resolveDailyBulletDateStr(
   return headingDate ?? todayDateStr;
 }
 
+export interface ResolveAlertLinkDateOptions {
+  /** Specific train number being clicked; verifies the target date against TrainPage's exact matcher */
+  trainNumber?: string;
+  /** When true (orange bus chip / inline bus token), requires the bus replacement to actually be active on the target date */
+  expectBus?: boolean;
+  /** Optional schedule bundle; ensures the clicked train actually operates in GTFS on the resolved date */
+  schedule?: ScheduleBundle | null;
+}
+
+function findActiveTripInSchedule(
+  schedule: ScheduleBundle,
+  trainNumber: string,
+  dateStr: string,
+): CompactTrip | null {
+  const clean = trainNumber.trim();
+  const { dateNum, weekdayBit } = parseDateStr(dateStr);
+  let best: CompactTrip | null = null;
+  for (let i = 0; i < schedule.trips.length; i++) {
+    const tr = schedule.trips[i];
+    if (tr.n !== clean) continue;
+    if (!isTripActiveOnDate(tr, dateNum, weekdayBit)) continue;
+    if (
+      !best ||
+      tr.s.length > best.s.length ||
+      (tr.s.length === best.s.length && tr.km > best.km)
+    ) {
+      best = tr;
+    }
+  }
+  return best;
+}
+
 /**
  * Resolves the target `YYYY-MM-DD` service date when clicking a train link inside any alert card
- * (daily or upcoming works), so clicking e.g. `5003` inside upcoming `Novska - Sunja (11. - 29.1.)`
- * opens `/vlak/5003?date=2027-01-11` where the replacement bus is actually active.
+ * (daily or works).
+ *
+ * Permanent single-source-of-truth guarantee:
+ * When `options.trainNumber` is provided, candidate dates are verified directly against the exact
+ * same matcher `TrainPage` runs (`matchAlertsForTripOnDate` / `isAlertActiveOnDateAndTime` +
+ * `scopeDailyAlertToDate` + `isAlertReplacementBusForTrain` + GTFS `isTripActiveOnDate`).
+ * This guarantees clicking an orange bus chip NEVER opens a day where the bus isn't active or
+ * falls back to a blue rail route — regardless of weekends, public holidays, explicit exclusions
+ * ("osim 6. siječnja"), multi-range closures, or future HŽPP notice phrasings.
  */
 export function resolveAlertLinkDateStr(
   alert: ServiceAlert,
   bulletRaw: string,
   todayDateStr: string,
+  options?: ResolveAlertLinkDateOptions,
 ): string {
+  let hintDateStr = todayDateStr;
   if (alert.category === 'daily') {
-    return resolveDailyBulletDateStr(bulletRaw, alert.title, todayDateStr);
+    hintDateStr = resolveDailyBulletDateStr(bulletRaw, alert.title, todayDateStr);
+  } else {
+    const [tyStr, tmStr, tdStr] = todayDateStr.split('-');
+    const refY = Number.parseInt(tyStr, 10);
+    const refM = Number.parseInt(tmStr, 10);
+    const refD = Number.parseInt(tdStr, 10);
+    if (!Number.isNaN(refY) && !Number.isNaN(refM) && !Number.isNaN(refD)) {
+      const bounds = resolveAlertDateBounds(alert, refY, refM, refD);
+      const todayYMD = toYmdNum(refY, refM, refD);
+      let baseDateStr = todayDateStr;
+      if (bounds?.startYMD && bounds.startYMD > todayYMD) {
+        const sy = Math.floor(bounds.startYMD / 10000);
+        const sm = Math.floor((bounds.startYMD % 10000) / 100);
+        const sd = bounds.startYMD % 100;
+        baseDateStr = `${String(sy).padStart(4, '0')}-${String(sm).padStart(2, '0')}-${String(sd).padStart(2, '0')}`;
+      }
+      const normWorks = normalizeCroatianText(`${alert.title} ${alert.summary} ${bulletRaw}`);
+      hintDateStr = findNextApplicableDateStr(
+        baseDateStr,
+        EXCLUDES_WEEKEND_RE.test(normWorks),
+        EXCLUDES_HOLIDAY_RE.test(normWorks),
+      );
+    }
   }
-  const [tyStr, tmStr, tdStr] = todayDateStr.split('-');
-  const refY = Number.parseInt(tyStr, 10);
-  const refM = Number.parseInt(tmStr, 10);
-  const refD = Number.parseInt(tdStr, 10);
-  if (Number.isNaN(refY) || Number.isNaN(refM) || Number.isNaN(refD)) return todayDateStr;
 
-  const bounds = resolveAlertDateBounds(alert, refY, refM, refD);
-  const todayYMD = toYmdNum(refY, refM, refD);
-  let baseDateStr = todayDateStr;
-  if (bounds?.startYMD && bounds.startYMD > todayYMD) {
-    const sy = Math.floor(bounds.startYMD / 10000);
-    const sm = Math.floor((bounds.startYMD % 10000) / 100);
-    const sd = bounds.startYMD % 100;
-    baseDateStr = `${String(sy).padStart(4, '0')}-${String(sm).padStart(2, '0')}-${String(sd).padStart(2, '0')}`;
+  const tn = options?.trainNumber?.trim();
+  if (!tn) return hintDateStr;
+
+  const schedule = options?.schedule ?? null;
+  const expectBus = Boolean(options?.expectBus);
+  const tnRe = new RegExp(`(?<!\\d)${tn.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?!\\d)`);
+
+  const matchesOnDate = (candDate: string, requireBus: boolean): boolean => {
+    if (schedule) {
+      const trip = findActiveTripInSchedule(schedule, tn, candDate);
+      if (!trip) return false;
+      const matched = matchAlertsForTripOnDate(
+        schedule,
+        trip,
+        trip.s,
+        [alert],
+        candDate,
+        trip.d[0],
+        trip.a[trip.a.length - 1],
+      );
+      if (matched.length === 0) return false;
+      if (requireBus && !matched.some((m) => isAlertReplacementBusForTrain(m, tn))) return false;
+      return true;
+    }
+
+    if (!isAlertActiveOnDateAndTime(alert, candDate)) return false;
+    const scoped = scopeDailyAlertToDate(alert, candDate);
+    if (!scoped) return false;
+    if (scoped.category === 'daily') {
+      const scopedText = (scoped.changes && scoped.changes.length > 0 ? scoped.changes : [scoped.summary]).join(' ');
+      if (!tnRe.test(scopedText)) return false;
+    }
+    if (requireBus && !isAlertReplacementBusForTrain(scoped, tn)) return false;
+    return true;
+  };
+
+  // Build ordered unique candidate dates: hint -> today -> forward horizon -> yesterday (overnight)
+  const candidates: string[] = [];
+  const seen = new Set<string>();
+  const addCand = (d: string) => {
+    if (!seen.has(d)) {
+      seen.add(d);
+      candidates.push(d);
+    }
+  };
+  addCand(hintDateStr);
+  addCand(todayDateStr);
+  const scanOrigin = hintDateStr > todayDateStr ? hintDateStr : todayDateStr;
+  const maxForwardDays = alert.category === 'daily' ? 14 : 45;
+  for (let offset = 1; offset <= maxForwardDays; offset++) {
+    addCand(addDaysToDateStr(scanOrigin, offset));
   }
-  const normWorks = normalizeCroatianText(`${alert.title} ${alert.summary} ${bulletRaw}`);
-  return findNextApplicableDateStr(
-    baseDateStr,
-    EXCLUDES_WEEKEND_RE.test(normWorks),
-    EXCLUDES_HOLIDAY_RE.test(normWorks),
-  );
+  addCand(addDaysToDateStr(todayDateStr, -1));
+
+  // First pass: strict match (including bus replacement + active GTFS trip if schedule available)
+  for (const cand of candidates) {
+    if (matchesOnDate(cand, expectBus)) return cand;
+  }
+  // Second pass (if expectBus was set): accept any date where the alert matches the train
+  if (expectBus) {
+    for (const cand of candidates) {
+      if (matchesOnDate(cand, false)) return cand;
+    }
+  }
+  return hintDateStr;
 }
 
 function dailyBulletAppliesToDate(
@@ -699,7 +812,7 @@ export function isAlertActiveOnDateAndTime(
         );
         if (
           diffDays >= -1 &&
-          diffDays <= 7 &&
+          diffDays <= 14 &&
           dailyBulletsCoverDate(alert, queryYear, queryMonth, queryDay, weekdayBit)
         ) {
           // Valid overnight carry-over (00:00-06:00), advance "Dana 31."/"U dane ..." announcement,

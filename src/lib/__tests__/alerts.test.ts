@@ -1387,10 +1387,65 @@ describe('semantic Croatian daily-notice train classification', () => {
     expect(isDailyBulletFinished(bullet415, 14 * 60 + 45, 30, '2027-01-01', jan1Daily.title)).toBe(true);
     expect(isDailyBulletFinished(bullet415, 9 * 60 + 30, 30, '2027-01-01', jan1Daily.title)).toBe(false);
 
-    // (c) On Saturday Jan 2, 2027 (or holiday Jan 1), clicking a standing Mon-Fri ("od ponedjeljka do petka, osim blagdana")
-    //     orange bus chip like 3604 MUST resolve to Monday 2027-01-04 (where the bus actually runs, NOT a blue rail route!)
+    // (c) Permanent single-source-of-truth invariant:
+    //     When resolveAlertLinkDateStr is given { trainNumber, expectBus: true, schedule },
+    //     it verifies the target date directly against TrainPage's exact matcher + GTFS operating calendar —
+    //     handling weekends, public holidays (Jan 1, Jan 6), explicit exclusions ("osim 6. siječnja"),
+    //     multi-range closures ("od 11. do 15. te od 18. do 22."), and weekday-only vs Sunday-only trains!
     expect(resolveDailyBulletDateStr(bullet3604, jan1Daily.title, '2027-01-02')).toBe('2027-01-04');
     expect(resolveDailyBulletDateStr(bullet3604, jan1Daily.title, '2027-01-01')).toBe('2027-01-04');
     expect(matchAlertsForTripOnDate(miniJan1, miniJan1.trips[1], [0, 1], [jan1Daily], '2027-01-04')).toHaveLength(1);
+
+    // Works notice with explicit holiday exclusion ("osim 6. siječnja") + multi-range dates + Sunday-only train:
+    const trickySchedule: ScheduleBundle = {
+      ...miniJan1,
+      trips: [
+        // 5004 runs Mon-Fri only (bitmask 31)
+        { n: '5004', r: 0, b: 0, w: 0, s: [0, 1], a: [660, 711], d: [660, 711], c: [[20261201, 20270131, 31]], km: 40 },
+        // 5099 runs Sundays only (bitmask 64)
+        { n: '5099', r: 0, b: 0, w: 0, s: [0, 1], a: [660, 711], d: [660, 711], c: [[20261201, 20270131, 64]], km: 40 },
+      ],
+    };
+    const jan6ExcludedWorks: ServiceAlert = {
+      ...novskaAlert,
+      id: 'hzpp-works-jan6-excl',
+      title: 'Sunja - Novska (4. - 29.1.)',
+      summary:
+        'Zbog radova pruga je zatvorena od 4. do 29. siječnja 2027., osim 6. siječnja te subotom i nedjeljom, od 09:00 do 16:00 sati. Putnike prevoze autobusi umjesto vlakova: 5004 Sunja 11:00 – Novska 11:51.',
+      changes: [],
+      trainNumbers: ['5004'],
+      validFrom: '4.',
+      validTo: '29.1.',
+    };
+    // Clicked ON Jan 6 (explicitly excluded by "osim 6. siječnja") -> skips Jan 6 and lands on Thu Jan 7!
+    const dateOnJan6 = resolveAlertLinkDateStr(jan6ExcludedWorks, jan6ExcludedWorks.summary, '2027-01-06', {
+      trainNumber: '5004',
+      expectBus: true,
+      schedule: trickySchedule,
+    });
+    expect(dateOnJan6).toBe('2027-01-07');
+    expect(
+      matchAlertsForTripOnDate(trickySchedule, trickySchedule.trips[0], [0, 1], [jan6ExcludedWorks], dateOnJan6),
+    ).toHaveLength(1);
+
+    // Works notice starting Monday Jan 11 for a Sunday-only train (5099) -> skips Mon-Sat to Sun Jan 17!
+    const sundayWorks: ServiceAlert = {
+      ...novskaAlert,
+      id: 'hzpp-works-sun',
+      title: 'Sunja - Novska (11. - 29.1.)',
+      summary:
+        'Zbog radova pruga je zatvorena od 11. do 29. siječnja 2027. Putnike prevoze autobusi umjesto vlaka 5099 Sunja 11:00 – Novska 11:51.',
+      changes: [],
+      trainNumbers: ['5099'],
+      validFrom: '11.',
+      validTo: '29.1.',
+      timeWindow: undefined,
+    };
+    const dateForSundayTrain = resolveAlertLinkDateStr(sundayWorks, sundayWorks.summary, '2027-01-02', {
+      trainNumber: '5099',
+      expectBus: true,
+      schedule: trickySchedule,
+    });
+    expect(dateForSundayTrain).toBe('2027-01-17');
   });
 });

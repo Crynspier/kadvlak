@@ -1386,5 +1386,11 @@ describe('semantic Croatian daily-notice train classification', () => {
     expect(resolveDailyBulletDateStr(bullet5201Jan, jan1Daily.title, '2027-01-01')).toBe('2027-01-04');
     expect(isDailyBulletFinished(bullet415, 14 * 60 + 45, 30, '2027-01-01', jan1Daily.title)).toBe(true);
     expect(isDailyBulletFinished(bullet415, 9 * 60 + 30, 30, '2027-01-01', jan1Daily.title)).toBe(false);
+
+    // (c) On Saturday Jan 2, 2027 (or holiday Jan 1), clicking a standing Mon-Fri ("od ponedjeljka do petka, osim blagdana")
+    //     orange bus chip like 3604 MUST resolve to Monday 2027-01-04 (where the bus actually runs, NOT a blue rail route!)
+    expect(resolveDailyBulletDateStr(bullet3604, jan1Daily.title, '2027-01-02')).toBe('2027-01-04');
+    expect(resolveDailyBulletDateStr(bullet3604, jan1Daily.title, '2027-01-01')).toBe('2027-01-04');
+    expect(matchAlertsForTripOnDate(miniJan1, miniJan1.trips[1], [0, 1], [jan1Daily], '2027-01-04')).toHaveLength(1);
   });
 });

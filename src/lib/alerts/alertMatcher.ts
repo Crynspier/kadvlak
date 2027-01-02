@@ -293,6 +293,29 @@ export function isCroatianPublicHoliday(year: number, month: number, day: number
 }
 
 const EXCLUDES_HOLIDAY_RE = /\b(?:osim|izuzev)[^.;\n]*\bblagdan\w*\b/;
+const EXCLUDES_WEEKEND_RE =
+  /\b(?:od\s+ponedjeljka\s+do\s+petka|(?:osim|izuzev)[^.;\n]*\b(?:subot\w*|vikend\w*))\b/;
+
+function findNextApplicableDateStr(
+  startDateStr: string,
+  excludesWeekend: boolean,
+  excludesHoliday: boolean,
+): string {
+  if (!excludesWeekend && !excludesHoliday) return startDateStr;
+  for (let offset = 0; offset <= 10; offset++) {
+    const cand = offset === 0 ? startDateStr : addDaysToDateStr(startDateStr, offset);
+    const [yStr, mStr, dStr] = cand.split('-');
+    const y = Number.parseInt(yStr, 10);
+    const m = Number.parseInt(mStr, 10);
+    const d = Number.parseInt(dStr, 10);
+    if (Number.isNaN(y) || Number.isNaN(m) || Number.isNaN(d)) return startDateStr;
+    const { weekdayBit } = parseDateStr(cand);
+    if (excludesWeekend && (weekdayBit === 5 || weekdayBit === 6)) continue;
+    if (excludesHoliday && isCroatianPublicHoliday(y, m, d)) continue;
+    return cand;
+  }
+  return startDateStr;
+}
 
 /**
  * Extracts an explicit single calendar date from bullets prefixed with "Dana 31. prosinca..."
@@ -427,9 +450,16 @@ export function resolveDailyBulletDateStr(
     return (nextUpcoming ?? resolved[0]).str;
   }
 
-  // 3. Recurring / multi-day bullets ("od ponedjeljka do petka", "Od 14 do 31.") -> today
+  // 3. Recurring / multi-day bullets ("od ponedjeljka do petka, osim blagdana") -> today if active,
+  //    else next active working day (e.g. Saturday 2027-01-02 -> Monday 2027-01-04) so clicking an
+  //    orange bus chip on a weekend/holiday opens a day where the replacement bus actually runs!
   if (RECURRING_BULLET_RE.test(bulletRaw)) {
-    return todayDateStr;
+    const normB = normalizeCroatianText(bulletRaw);
+    return findNextApplicableDateStr(
+      todayDateStr,
+      EXCLUDES_WEEKEND_RE.test(normB),
+      EXCLUDES_HOLIDAY_RE.test(normB),
+    );
   }
 
   // 4. Undated single-day bullet inside "Dnevne obavijesti za 29. prosinca 2026." -> heading date
@@ -458,13 +488,19 @@ export function resolveAlertLinkDateStr(
 
   const bounds = resolveAlertDateBounds(alert, refY, refM, refD);
   const todayYMD = toYmdNum(refY, refM, refD);
+  let baseDateStr = todayDateStr;
   if (bounds?.startYMD && bounds.startYMD > todayYMD) {
     const sy = Math.floor(bounds.startYMD / 10000);
     const sm = Math.floor((bounds.startYMD % 10000) / 100);
     const sd = bounds.startYMD % 100;
-    return `${String(sy).padStart(4, '0')}-${String(sm).padStart(2, '0')}-${String(sd).padStart(2, '0')}`;
+    baseDateStr = `${String(sy).padStart(4, '0')}-${String(sm).padStart(2, '0')}-${String(sd).padStart(2, '0')}`;
   }
-  return todayDateStr;
+  const normWorks = normalizeCroatianText(`${alert.title} ${alert.summary} ${bulletRaw}`);
+  return findNextApplicableDateStr(
+    baseDateStr,
+    EXCLUDES_WEEKEND_RE.test(normWorks),
+    EXCLUDES_HOLIDAY_RE.test(normWorks),
+  );
 }
 
 function dailyBulletAppliesToDate(
@@ -663,10 +699,11 @@ export function isAlertActiveOnDateAndTime(
         );
         if (
           diffDays >= -1 &&
-          diffDays <= 3 &&
+          diffDays <= 7 &&
           dailyBulletsCoverDate(alert, queryYear, queryMonth, queryDay, weekdayBit)
         ) {
-          // Valid overnight carry-over (00:00-06:00) or advance "Dana 31. prosinca..." announcement
+          // Valid overnight carry-over (00:00-06:00), advance "Dana 31."/"U dane ..." announcement,
+          // or weekend/holiday click-through onto the next weekday Mon-Fri standing bus
         } else {
           return false;
         }
